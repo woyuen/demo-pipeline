@@ -17,7 +17,9 @@
 #   SAST_BLOCKING=false  record findings without failing (legacy adoption);
 #                        anything else runs with --error
 # One rule set built by ci/semgrep-rules.sh serves both modes: the mode is
-# only --error. The report is reports/semgrep.sarif, written in both modes.
+# only --error. A second --config adds the repository-owned rules in
+# ci/semgrep/ (the GitLab CI image pinning rule). The report is
+# reports/semgrep.sarif, written in both modes.
 # The verdict is the scanner's exit code: 0 clean, 1 findings in blocking
 # mode, >= 2 scan error (fails closed).
 set -eu
@@ -34,8 +36,20 @@ fi
 if [ "${SAST_BLOCKING:-true}" != false ]; then
   set -- --error "$@"
 fi
+# The rule set must be a real file: an empty value would become the current
+# directory to Semgrep, which then tries to parse any YAML it finds (a lockfile
+# for instance) and fails with an opaque PatternParseError.
+rules=$(ci/semgrep-rules.sh) || {
+  echo "sast: cannot build the rule set (ci/semgrep-rules.sh failed)" >&2
+  exit 1
+}
+if [ -z "$rules" ] || [ ! -s "$rules" ]; then
+  echo "sast: rule set is missing or empty ('$rules')" >&2
+  exit 1
+fi
 set -- scan \
-  --config "$(ci/semgrep-rules.sh)" \
+  --config "$rules" \
+  --config "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/semgrep/pipeline-images.yml" \
   --metrics=off --no-rewrite-rule-ids --sarif --output reports/semgrep.sarif \
   --exclude '*.md' \
   "$@"

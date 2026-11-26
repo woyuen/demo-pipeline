@@ -5,3 +5,7 @@
 [tools]
 "pipx:semgrep" = "1.187.0"
 "pipx:kingfisher-bin" = "2.6.0"
+# GitLab CI adapter schema validation (pre-commit, globbed to *gitlab-ci*.yml).
+"pipx:check-jsonschema" = "0.39.0"
+# Shell script test runner (spec/), aqua-pinned like the other binaries.
+shellspec = "0.28.1"

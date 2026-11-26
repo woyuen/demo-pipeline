@@ -19,6 +19,9 @@ pre-commit:
     sast:
       # Staged files only (lefthook omits staged deletions and quotes paths).
       run: mise exec -- ci/sast.sh {staged_files}
+    gitlab-ci-schema:
+      glob: ["*gitlab-ci*.yml", "ci/templates/*.yml"]
+      run: mise exec -- check-jsonschema --builtin-schema vendor.gitlab-ci {staged_files}
 
 pre-push:
   commands:

@@ -1,10 +1,13 @@
 #!/bin/sh
-# Digest guard (design D9): validates that every image reference used by the
-# gates is an immutable identity — tag plus sha256 digest.
+# Digest guard (design D9): validates that every image reference the build and
+# the scanners rely on is an immutable identity — tag plus sha256 digest.
 #
 # Validates both sources of image identity:
-#   1. every entry in ci/tool-images.env (SEMGREP_IMAGE, KINGFISHER_IMAGE, ...)
+#   1. every entry in ci/tool-images.env (NODE_IMAGE, SEMGREP_IMAGE, ...)
 #   2. every FROM line in the Dockerfile, including ARG pins referenced there
+#
+# The pipeline's own `image:` lines are covered by the repository-owned Semgrep
+# rule (ci/semgrep/pipeline-images.yml) through ci/sast.sh, not here.
 #
 # Fails closed: a missing file, a missing or malformed entry, or a bare tag is
 # an error, never a warning. Paths can be overridden for testing:
@@ -38,10 +41,10 @@ else
     require_digest "$value" "$key (ci/tool-images.env)" || status=1
   done <"$CI_TOOL_IMAGES_FILE"
   if [ "$entries" -eq 0 ]; then
-    echo "no pinned images in $CI_TOOL_IMAGES_FILE (expected SEMGREP_IMAGE and KINGFISHER_IMAGE)" >&2
+    echo "no pinned images in $CI_TOOL_IMAGES_FILE" >&2
     status=1
   fi
-  for required in SEMGREP_IMAGE KINGFISHER_IMAGE; do
+  for required in NODE_IMAGE SEMGREP_IMAGE KINGFISHER_IMAGE; do
     if ! grep -qE "^${required}=" "$CI_TOOL_IMAGES_FILE"; then
       echo "missing pinned image entry: $required in ci/tool-images.env" >&2
       status=1

@@ -16,14 +16,15 @@ CI-only.
 The only supported interface is the pnpm scripts below. Documentation, hooks,
 and CI call these scripts — never the underlying tools directly.
 
-| Command          | Behavior                                                |
-| ---------------- | ------------------------------------------------------- |
-| `pnpm lint`      | Biome check: format verification plus lint rules        |
-| `pnpm typecheck` | TypeScript strict check; emits nothing                  |
-| `pnpm test`      | Vitest run; hermetic (offline, in-process, no listener) |
-| `pnpm build`     | Compiles the production artifact into `dist/`           |
-| `pnpm start`     | Development watch server running the TypeScript sources |
-| `pnpm serve`     | Runs the built artifact (`node dist/server.js`)         |
+| Command           | Behavior                                                |
+| ----------------- | ------------------------------------------------------- |
+| `pnpm lint`       | Biome check: format verification plus lint rules        |
+| `pnpm typecheck`  | TypeScript strict check; emits nothing                  |
+| `pnpm test`       | Vitest run; hermetic (offline, in-process, no listener) |
+| `pnpm test:shell` | ShellSpec run over `spec/` (the `ci/` shell scripts)    |
+| `pnpm build`      | Compiles the production artifact into `dist/`           |
+| `pnpm start`      | Development watch server running the TypeScript sources |
+| `pnpm serve`      | Runs the built artifact (`node dist/server.js`)         |
 
 `pnpm format` writes formatting instead of only checking it.
 
@@ -40,7 +41,9 @@ pnpm hooks:install
 
 - `pre-commit` (every commit), in parallel: `pnpm lint`, `pnpm typecheck`,
   the secret scan over the exact staged content (`ci/secrets.sh --staged`),
-  and the static analysis over the staged files (`ci/sast.sh {staged_files}`).
+  the static analysis over the staged files (`ci/sast.sh {staged_files}`),
+  and — when a `*gitlab-ci*.yml` file is staged — its GitLab CI schema check
+  (`check-jsonschema --builtin-schema vendor.gitlab-ci`).
 - `pre-push` (every push), in parallel: the same checks diff-aware plus
   `pnpm test`. Both gates receive `BASELINE_COMMIT`, resolved locally by
   `ci/baseline-commit.sh` (merge-base of `origin/main` and `HEAD`) — the
@@ -66,15 +69,59 @@ pnpm hooks:install
   plus `github/codeql-action/upload-sarif` with `reports/semgrep.sarif`.
 - Reports: `reports/kingfisher.sarif`, `reports/semgrep.sarif` (gitignored) —
   the same files CI uploads as artifacts.
+- Scan scope: the secret scan skips the paths listed in the committed
+  `.kingfisherignore` at the repository root — one glob per line, `#` comments
+  and blank lines ignored. Write a bare path without a trailing slash
+  (`reports`, not `reports/`); Kingfisher matches whole path components and
+  never reads `.gitignore`. The file is the only source of the scan scope, and
+  a missing or empty file fails the gate instead of scanning the whole
+  checkout, so a credential the environment writes (the CI runner's clone
+  credential in `.git/config`) never blocks a pipeline.
 - Never bypass the gate: `--no-verify` and skipping a scan are not acceptable
   ways to get green. Fix the cause.
 
 The scanners are local binaries pinned through `mise.toml` (`semgrep`,
-`kingfisher`) — run `mise install` after cloning. The secret scanner makes no
+`kingfisher`, `check-jsonschema`, `shellspec`) — run `mise install` after
+cloning. The secret scanner makes no
 outbound call (live validation disabled); the Semgrep rules are downloaded
 once from the official semgrep-rules repository at the digest recorded in
 `ci/semgrep-rules.list` and cached in `.semgrep-cache/` (shared with CI,
 refreshed at most every 3 days). Container images are CI-only.
+
+## CI pipeline (GitLab)
+
+`.gitlab-ci.yml` is a thin provider adapter: every job body is a single call
+to a `pnpm` script or a `ci/` script, so local and CI run the same commands.
+Four ordered stages:
+
+| Stage     | Real jobs now                      | Deferred (never scheduled)               |
+| --------- | ---------------------------------- | ---------------------------------------- |
+| `check`   | `lint`, `secrets`, `check-digests` | `iac` (Trivy IaC → SARIF)                |
+| `build`   | `build`, `test`, `sast`            | `sca` (Trivy SCA → SARIF)                |
+| `package` | —                                  | `docker-build` (pushed image digest)     |
+| `secure`  | —                                  | `container-scan`, `dast`, `supply-chain` |
+
+- The secret and analysis jobs run over the changes since a baseline:
+  `BASELINE_COMMIT="$(ci/baseline-commit.sh)" ci/secrets.sh` / `ci/sast.sh`.
+  On a merge-request pipeline the baseline is `CI_MERGE_REQUEST_DIFF_BASE_SHA`;
+  otherwise the trunk merge-base; when none resolves the scan covers
+  everything. An all-zero commit id is never used.
+- `reports/kingfisher.sarif` and `reports/semgrep.sarif` are published as
+  artifacts even on failure, so a failing gate keeps its evidence.
+- `check-digests` runs `ci/check-digests.sh` over the pinned image file and the
+  Dockerfile base images: a bare tag fails the pipeline.
+- The pipeline's own `image:` lines must be `tag@sha256` or a `$VAR`; a
+  repository-owned Semgrep rule (`ci/semgrep/pipeline-images.yml`, added as a
+  second config to the SAST gate) fails the scan on a bare or floating tag.
+- Deferred jobs are declared in their final stage with `rules: [{ when: never }]`
+  and a TODO naming their future artifact, so they never run and never fail a
+  green pipeline. Their tool images are not yet pinned in `ci/tool-images.env`.
+- The adapter is schema-checked in `pre-commit` (staged `*gitlab-ci*.yml`), so
+  a malformed pipeline is caught before it reaches the provider.
+- Node jobs (`lint`, `build`, `test`) extend a hidden `.node` template that
+  installs the pinned pnpm and runs a frozen `pnpm ci` against the committed
+  lockfile, caching the store across pipelines. Scanner and shell-only guard
+  jobs do not extend it, so they never install Node dependencies.
 
 ## Health contract
 
@@ -172,8 +219,9 @@ by `ci/check-digests.sh`. To update a pin:
    `docker buildx imagetools inspect <registry/image:tag>` and read the
    multi-arch index `Digest`.
 2. Update the reference — the two `ARG` pins at the top of the `Dockerfile`
-   (build stage, distroless runtime) or the entry in `ci/tool-images.env`
-   (Semgrep, Kingfisher) — and commit the change for review.
+   (build stage, distroless runtime), the entry in `ci/tool-images.env`
+   (Semgrep, Kingfisher), or every job `image:` line in `.gitlab-ci.yml` that
+   reuses the Node build image — and commit the change for review.
 3. Re-run the gates it feeds: `ci/check-digests.sh`, `pnpm lint`,
    `pnpm typecheck`, `pnpm test`, `pnpm build`, then rebuild the image and
    rerun the scanners without a baseline (`ci/secrets.sh`, `ci/sast.sh`):

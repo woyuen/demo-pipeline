@@ -26,6 +26,10 @@ the pipeline, its gates, and the security behaviors they prove are the deliverab
   YAML only wires them together.
 - All code, comments, commits, and OpenSpec artifacts are written in English.
 
+## Communication
+
+- Prefer short, synthetic answers. Expand only when explicitly asked.
+
 ## Domain and security behaviors
 
 - Routes: `POST /auth/register`, `POST /auth/login`, `GET /notes/:id` (owner),

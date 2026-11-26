@@ -1,0 +1,65 @@
+#!/bin/sh
+# Hermetic specs for the digest guard (ci/check-digests.sh): it proves that the
+# pinned image file and the Dockerfile base images are immutable tag@sha256
+# identities, and rejects a bare tag. The pipeline's own `image:` lines are
+# covered by the Semgrep rule (ci/semgrep/pipeline-images.yml), not here.
+
+. "$SHELLSPEC_PROJECT_ROOT/spec/spec_helper.sh"
+
+DIGEST="@sha256:$(printf 'a%.0s' $(seq 1 64))"
+GUARD="$REPO_ROOT/ci/check-digests.sh"
+
+write_valid_tool_images() {
+  cat >"$1" <<EOF
+NODE_IMAGE=node:26.13.1-bookworm-slim$DIGEST
+SEMGREP_IMAGE=semgrep/semgrep:1.187.0$DIGEST
+KINGFISHER_IMAGE=ghcr.io/mongodb/kingfisher:2.6.0$DIGEST
+EOF
+}
+
+write_valid_dockerfile() {
+  cat >"$1" <<EOF
+ARG NODE_BUILD_IMAGE=node:26.13.1$DIGEST
+FROM \${NODE_BUILD_IMAGE} AS build
+FROM gcr.io/distroless/nodejs26:nonroot$DIGEST
+EOF
+}
+
+Describe 'ci/check-digests.sh'
+  BeforeEach 'FIXTURES="$SHELLSPEC_TMPBASE/fixtures"; mkdir -p "$FIXTURES"
+    TOOL_IMAGES="$FIXTURES/tool-images.env"; DOCKERFILE="$FIXTURES/Dockerfile"
+    write_valid_tool_images "$TOOL_IMAGES"; write_valid_dockerfile "$DOCKERFILE"'
+
+  It 'passes when tool images and Dockerfile are pinned'
+    When run env CI_TOOL_IMAGES_FILE="$TOOL_IMAGES" DOCKERFILE_PATH="$DOCKERFILE" sh "$GUARD"
+    The status should be success
+  End
+
+  It 'rejects a bare tag in the pinned image file'
+    printf 'NODE_IMAGE=node:26.13.1-bookworm-slim\n' >"$TOOL_IMAGES"
+    When run env CI_TOOL_IMAGES_FILE="$TOOL_IMAGES" DOCKERFILE_PATH="$DOCKERFILE" sh "$GUARD"
+    The status should be failure
+    The stderr should include "NODE_IMAGE"
+  End
+
+  It 'rejects a bare tag in a Dockerfile FROM line'
+    printf 'FROM node:26.13.1 AS build\n' >"$DOCKERFILE"
+    When run env CI_TOOL_IMAGES_FILE="$TOOL_IMAGES" DOCKERFILE_PATH="$DOCKERFILE" sh "$GUARD"
+    The status should be failure
+    The stderr should include "Dockerfile"
+  End
+
+  It 'rejects a missing required entry'
+    printf 'SEMGREP_IMAGE=semgrep/semgrep:1.187.0%s\n' "$DIGEST" >"$TOOL_IMAGES"
+    When run env CI_TOOL_IMAGES_FILE="$TOOL_IMAGES" DOCKERFILE_PATH="$DOCKERFILE" sh "$GUARD"
+    The status should be failure
+    The stderr should include "missing pinned image entry"
+  End
+
+  It 'rejects an unresolvable ARG in a Dockerfile FROM line'
+    printf 'FROM ${MISSING_ARG} AS build\n' >"$DOCKERFILE"
+    When run env CI_TOOL_IMAGES_FILE="$TOOL_IMAGES" DOCKERFILE_PATH="$DOCKERFILE" sh "$GUARD"
+    The status should be failure
+    The stderr should include "unresolvable"
+  End
+End

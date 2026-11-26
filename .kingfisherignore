@@ -1,0 +1,21 @@
+# Paths the secret scan never reads (ci/secrets.sh passes one --exclude per
+# entry). Grammar: one glob per line, `#` comments, blank lines ignored.
+# Write a bare path without a trailing slash: Kingfisher matches whole path
+# components (`reports` works, `reports/` does not) and never reads
+# .gitignore, so this file is the only source of the scan scope.
+#
+# Every entry below is generated or owned by tooling, never authored source:
+# .git              version-control internals, including the clone credential
+#                   the CI runner writes into .git/config
+# reports           this gate's own SARIF output (--output reports/...)
+# .semgrep-cache    downloaded semgrep-rules, whose secret fixtures match by
+#                   construction
+# node_modules      dependency tree
+# dist              build output
+# coverage          test coverage output
+.git
+reports
+.semgrep-cache
+node_modules
+dist
+coverage

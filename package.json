@@ -13,6 +13,7 @@
     "format": "biome format --write .",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
+    "test:shell": "mise exec -- shellspec",
     "build": "tsc -p tsconfig.build.json && tsc -p tsconfig.build.json --noEmit",
     "start": "tsx watch src/server.ts",
     "serve": "NODE_ENV=production node dist/server.js",

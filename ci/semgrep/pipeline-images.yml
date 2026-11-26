@@ -1,0 +1,28 @@
+# Repository-owned Semgrep rules for the GitLab CI adapter. Wired into
+# ci/sast.sh as a second --config, so the same scan (hook and CI) enforces
+# them. They are YAML-targeted; ci/sast.sh excludes non-YAML sources from
+# this config's reach by virtue of `languages: [yaml]`.
+
+rules:
+  # Every `image:` the pipeline pulls must be an immutable identity:
+  # tag@sha256. A variable reference ($VAR) is accepted because the root
+  # `variables:` block is what carries the pinned digest.
+  - id: gitlab-ci-image-tag-digest
+    languages: [yaml]
+    message: >-
+      Every pipeline `image:` must be pinned as tag@sha256 (a bare or floating
+      tag is rejected). Reference a variable that holds the pinned digest, or
+      pin the literal directly.
+    severity: ERROR
+    metadata:
+      category: security
+      technology: [gitlab-ci]
+    patterns:
+      - pattern-either:
+          - pattern: "image: $VAL"
+          - pattern: |
+              image:
+                name: $VAL
+      - metavariable-regex:
+          metavariable: $VAL
+          regex: '^(?!\$)"?[^"\s]+"?(?<!@sha256:[0-9a-f]{64})$'

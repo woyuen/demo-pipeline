@@ -14,12 +14,32 @@
 #                        full git history and working tree
 #   SECRETS_BLOCKING=false  record findings without failing (observe-only);
 #                        anything else: blocking
+# Scan scope: every path listed in .kingfisherignore at the repository root is
+# skipped (one --exclude per line, `#` comments and blank lines ignored). The
+# script carries no exclusion pattern of its own, and a missing or empty file
+# fails closed instead of scanning the whole checkout unfiltered.
 # Report: reports/kingfisher.sarif, written in every mode. A scan error fails
 # closed in every mode, as does a findings exit whose report went missing.
 set -eu
 
 cd "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 mkdir -p reports
+
+ignore_file=.kingfisherignore
+if [ ! -f "$ignore_file" ] || [ ! -r "$ignore_file" ]; then
+  echo "secrets: missing or unreadable scan scope file '$ignore_file'" >&2
+  exit 1
+fi
+excludes=
+for entry in $(sed -e 's/[[:space:]]*$//' -e '/^[[:space:]]*#/d' -e '/^$/d' "$ignore_file"); do
+  excludes="$excludes
+--exclude
+$entry"
+done
+if [ -z "$excludes" ]; then
+  echo "secrets: '$ignore_file' lists no path to exclude" >&2
+  exit 1
+fi
 
 staged=false
 if [ "${1:-}" = --staged ]; then
@@ -39,6 +59,9 @@ if [ "$staged" = true ] && [ -n "${BASELINE_COMMIT:-}" ]; then
 fi
 
 set -- scan . --no-validate --format sarif --output reports/kingfisher.sarif
+# Word splitting is the point: the newline-separated list becomes arguments.
+# shellcheck disable=SC2086
+set -- "$@" $excludes
 if [ "$staged" = true ]; then
   set -- "$@" --staged
 fi

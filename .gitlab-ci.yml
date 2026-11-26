@@ -1,0 +1,52 @@
+# GitLab CI adapter (thin provider layer), root file.
+#
+# Every job body lives in an included module under ci/templates/ and is a
+# single call to a pnpm script or a provider-agnostic script under ci/, so
+# local and CI run the same commands. This root file only declares the ordered
+# stages, the image variables, and the includes — no scan or gate logic.
+#
+# Images are defined once here and referenced as $VAR in the modules (DRY).
+# The values are the digest-pinned references from ci/tool-images.env.
+# ci/check-digests.sh validates the pinned file and the Dockerfile base images;
+# the repository-owned Semgrep rule (ci/semgrep/pipeline-images.yml) refuses any
+# pipeline `image:` that is neither a $VAR nor a tag@sha256 identity.
+
+stages:
+  - check
+  - build
+  - package
+  - secure
+
+variables:
+  NODE_IMAGE: "node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9"
+  SEMGREP_IMAGE: "semgrep/semgrep:1.187.0@sha256:0c8dfa7aa1ca8c50233ec9110e8cd88d139dedd603d56507493f74c6f4b3e062"
+  KINGFISHER_IMAGE: "ghcr.io/mongodb/kingfisher:2.6.0@sha256:6752e3542e7d9c5e72dfeac093c745e59ab2bd04bfdf59b1d8ae2915510a8111"
+
+default:
+  interruptible: true
+
+# Shared setup for every Node.js job, pulled in with `extends: .node`.
+# Node 26 ships without Corepack (the Dockerfile says the same): install the
+# exact pinned pnpm, keep its store inside the project so GitLab can cache it,
+# then a frozen install against the committed lockfile. Non-Node jobs (the
+# scanner images and the shell-only guards) do not extend it.
+.node:
+  image: $NODE_IMAGE
+  variables:
+    PNPM_STORE_DIR: ".pnpm-store"
+  before_script:
+    - npm install --global pnpm@12.21.0
+    - pnpm config set store-dir "$PNPM_STORE_DIR"
+    - pnpm ci
+  cache:
+    key:
+      files:
+        - pnpm-lock.yaml
+    paths:
+      - .pnpm-store
+    policy: pull-push
+
+include:
+  - local: ci/templates/check.yml
+  - local: ci/templates/build.yml
+  - local: ci/templates/deferred.yml

@@ -1,0 +1,33 @@
+# Stage: check — lint, secret scan, and the digest / reference guards.
+
+# Biome format verification plus lint, through the pinned command surface.
+lint:
+  extends: .node
+  stage: check
+  script:
+    - pnpm lint
+
+# Kingfisher over the changes since the baseline, offline (live validation
+# disabled). Runs on the pinned scanner image, no Node install. Produces
+# reports/kingfisher.sarif, kept even on failure.
+secrets:
+  stage: check
+  # The Kingfisher image's ENTRYPOINT is `kingfisher`, which would swallow the
+  # job's shell (`kingfisher sh -c ...`). Clear it so the script runs in sh.
+  image:
+    name: $KINGFISHER_IMAGE
+    entrypoint: [""]
+  script:
+    - BASELINE_COMMIT="$(ci/baseline-commit.sh)" ci/secrets.sh
+  artifacts:
+    when: always
+    paths:
+      - reports/kingfisher.sarif
+
+# Prove every image is an immutable tag@sha256 (tool images, Dockerfile base
+# images, and every image: line in this adapter and its includes). Shell only.
+check-digests:
+  stage: check
+  image: $NODE_IMAGE
+  script:
+    - ci/check-digests.sh

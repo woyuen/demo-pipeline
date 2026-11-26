@@ -1,0 +1,40 @@
+# Stage: build — production artifact, tests, and static analysis.
+
+# Production artifact into dist/, through the pinned command surface.
+build:
+  extends: .node
+  stage: build
+  script:
+    - pnpm build
+
+# Hermetic test suite, through the pinned command surface.
+test:
+  extends: .node
+  stage: build
+  script:
+    - pnpm test
+
+# Semgrep over the changes since the baseline. Runs on the pinned scanner
+# image, no Node install. Produces reports/semgrep.sarif, kept even on failure.
+#
+# The official image ships Python without PyYAML, which the rule-set filter in
+# ci/semgrep-rules.sh needs. It is installed with the image's own package
+# manager at run time: the image is Alpine-based, so pip is blocked by PEP 668
+# (externally managed environment) and apk is the intended path. The version is
+# the one the image's repositories currently carry - apk refuses any other - so
+# it is a tracking pin, not an integrity pin: a package is not an image and
+# carries no digest. This is a documented exception to the local/CI image
+# parity, not a change to the pinned image itself.
+sast:
+  stage: build
+  image: $SEMGREP_IMAGE
+  variables:
+    PYYAML_VERSION: "6.0.3-r0"
+  before_script:
+    - apk add --no-cache "py3-yaml=${PYYAML_VERSION}"
+  script:
+    - BASELINE_COMMIT="$(ci/baseline-commit.sh)" ci/sast.sh
+  artifacts:
+    when: always
+    paths:
+      - reports/semgrep.sarif

@@ -77,7 +77,7 @@ for group in $SEMGREP_RULES_GROUPS; do
 done
 rm -f "$tmp_tar"
 
-python3 - "$cache" "$SEMGREP_RULES_TECHNOLOGIES" <<'PYEOF'
+if ! python3 - "$cache" "$SEMGREP_RULES_TECHNOLOGIES" <<'PYEOF'
 import json
 import sys
 from pathlib import Path
@@ -133,6 +133,10 @@ if not rules:
     print("rules: no rule matched; adjust groups/technologies", file=sys.stderr)
     sys.exit(1)
 PYEOF
+then
+  echo "rules: cannot build the rule set (python3 filter failed; is PyYAML installed?)" >&2
+  exit 1
+fi
 
 {
   echo "sha=$sha"

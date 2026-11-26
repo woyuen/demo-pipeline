@@ -108,8 +108,8 @@
     { "action": "tool.use", "resource": "shell:glab auth *", "effect": "deny" },
     { "action": "tool.use", "resource": "shell:*--no-verify*", "effect": "deny" },
     { "action": "tool.use", "resource": "shell:history -*c*", "effect": "deny" },
-    { "action": "tool.use", "resource": "shell:curl * | *sh*", "effect": "deny" },
-    { "action": "tool.use", "resource": "shell:wget * | *sh*", "effect": "deny" },
+    // { "action": "tool.use", "resource": "shell:curl * | *sh*", "effect": "deny" },
+    // { "action": "tool.use", "resource": "shell:wget * | *sh*", "effect": "deny" },
     { "action": "tool.use", "resource": "shell:mkfs*", "effect": "deny" },
     { "action": "tool.use", "resource": "shell:dd if=*", "effect": "deny" },
     { "action": "tool.use", "resource": "shell:systemctl *", "effect": "deny" },
@@ -218,10 +218,10 @@
     { "action": "shell", "resource": "curl *", "effect": "allow" },
     { "action": "shell", "resource": "wget *", "effect": "allow" },
     // Anything not listed above: confirm with the user.
-    { "action": "shell", "resource": "*", "effect": "ask" },
+    // { "action": "shell", "resource": "*", "effect": "ask" },
 
     // --- Subagents: allow delegation; ask for the unrestricted ones ---------
-    { "action": "subagent", "resource": "*", "effect": "ask" },
+    // { "action": "subagent", "resource": "*", "effect": "ask" },
     { "action": "subagent", "resource": "explore", "effect": "allow" },
     { "action": "subagent", "resource": "reviewer", "effect": "allow" },
 

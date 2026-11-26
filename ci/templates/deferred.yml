@@ -1,0 +1,55 @@
+# Stages: package and secure — deferred jobs.
+#
+# Tooling for these stages is not implemented yet. Each job is declared in its
+# final position but never scheduled (job-level `rules: [{ when: never }]`), so
+# a green pipeline stays green. The comment names the artifact it will produce.
+# Their tool images are intentionally NOT pinned in ci/tool-images.env yet.
+
+# Trivy IaC/config scan. Final artifact: the Trivy SARIF.
+iac:
+  stage: check
+  rules:
+    - when: never
+  script:
+    - 'echo "TODO: Trivy IaC scan -> Trivy SARIF (not implemented yet)" >&2; exit 1'
+
+# Trivy dependency scan (SCA). Final artifact: the Trivy SARIF.
+sca:
+  stage: build
+  rules:
+    - when: never
+  script:
+    - 'echo "TODO: Trivy dependency scan -> Trivy SARIF (not implemented yet)" >&2; exit 1'
+
+# Build and push the production image. Final artifact: the pushed image digest.
+docker-build:
+  stage: package
+  rules:
+    - when: never
+  script:
+    - 'echo "TODO: build and push the container image digest (not implemented yet)" >&2; exit 1'
+
+# Trivy image scan. Final artifact: the Trivy SARIF.
+container-scan:
+  stage: secure
+  rules:
+    - when: never
+  script:
+    - 'echo "TODO: Trivy image scan -> Trivy SARIF (not implemented yet)" >&2; exit 1'
+
+# OWASP ZAP baseline passive scan. Final artifact: the ZAP report.
+dast:
+  stage: secure
+  rules:
+    - when: never
+  script:
+    - 'echo "TODO: OWASP ZAP baseline scan -> ZAP report (not implemented yet)" >&2; exit 1'
+
+# Syft SBOM (SPDX + CycloneDX), VEX (OpenVEX + CycloneDX VEX) and Cosign
+# attestation + signature linked to the image digest.
+supply-chain:
+  stage: secure
+  rules:
+    - when: never
+  script:
+    - 'echo "TODO: Syft SBOM (SPDX + CycloneDX), VEX (OpenVEX + CycloneDX VEX), Cosign attestation + signature (not implemented yet)" >&2; exit 1'
