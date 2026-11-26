@@ -1,0 +1,176 @@
+schema: spec-driven
+
+# ---------------------------------------------------------------------------
+# Project context
+# ---------------------------------------------------------------------------
+# This project is a deliberately small demo whose point is the pipeline, not
+# the product. Context below captures irreversible or non-obvious constraints
+# that an agent cannot infer from the code.
+context: |
+  Project: demo-pipeline - a deliberately small Node.js API used to demonstrate a
+  secure software supply chain end to end.
+
+  Language
+  - All code, comments, commit messages, documentation, and OpenSpec artifacts are written in English.
+  - The user may converse in other languages; the artifacts and the code stay in English.
+
+  Product scope (keep it small - KISS)
+  - Private notes / private documents domain, just large enough to demonstrate the
+    OWASP Top 10 risks that matter for this demo: Broken Access Control (IDOR and
+    privilege escalation), Injection, and Cryptographic Failures.
+  - Endpoint surface (the definite route list and payload contracts live in specs):
+    POST /auth/register (public), POST /auth/login (public, issues a JWT),
+    GET /notes/:id (authenticated owner only), DELETE /admin/users/:id (admin only).
+  - The security behaviors themselves are the product contract: passwords are stored
+    with a slow salted hash (bcrypt/argon2), SQL is parameterized, a user can never
+    read another user's note, and a non-admin can never delete a user.
+  - JWT secret and every credential come from the environment at runtime; none is
+    committed, hardcoded, or defaulted to a usable value.
+  - Out of scope: refresh tokens, logout/revocation, email verification, password
+    reset, rate limiting, frontend, multi-tenancy, note listing/updates beyond the
+    listed routes.
+
+  Backend stack (fixed - do not substitute)
+  - Node.js LTS, TypeScript (strict mode), ES modules.
+  - express for HTTP, SQLite (better-sqlite3) for persistence.
+  - Password hashing (bcrypt or argon2), JWT (jsonwebtoken or equivalent), and input
+    validation (Zod) at every boundary; versions are pinned and SCA-scanned.
+  - Shipped as a production Dockerfile image (multi-stage, non-root user, slim runtime).
+  - All tests through supertest against the express app; no HTTP process is spawned in tests.
+
+  Package manager: pnpm
+  - Lockfile committed. Scripts are pinned and used identically locally and in CI:
+    pnpm lint, pnpm test, pnpm build, pnpm typecheck, pnpm start.
+  - CI and any artifact tooling must call these scripts, never raw tool invocations
+    (no direct tsc/biome/vitest in CI, hooks, docs, or ad-hoc commands), so the
+    command surface stays identical across providers.
+
+  Bootstrap
+  - Scaffolding (pnpm project, TS strict, ESM, Biome, Vitest, lefthook, tsconfig,
+    .gitignore, Dockerfile, migrations skeleton, initial health check) is its own
+    first change, delivered TDD-style with a trivial green test before anything else.
+  - No application feature is implemented before that bootstrap change is complete.
+
+  Code quality (KISS, DRY, SOLID)
+  - Small, focused modules; one responsibility per layer (HTTP, service, data access).
+  - No premature abstraction; extract shared code only when a second caller exists.
+  - Dependency inversion at boundaries (data access and external calls behind interfaces)
+    so higher layers can be tested without I/O.
+
+  Testing (TDD, test pyramid)
+  - Strict red-green-refactor: no production code without a failing test first.
+  - Pyramid: many unit tests, fewer integration tests (express app + temporary on-disk SQLite),
+    few end-to-end tests (full lifecycle of the API contract).
+  - Tests are hermetic: no network, no wall-clock/random dependence, no shared mutable
+    files across tests. Use an ephemeral database per test, injected clock, and injected
+    IDs/seeds. A test that cannot run offline and deterministically is a defect.
+    A JWT verified at a fixed wall-clock time is not hermetic: inject the clock or
+    assert only against tokens signed with an injected test secret and known times.
+  - Security behaviors are mandatory tests, not optional: cross-user note reads return
+    not-found/forbidden (IDOR), non-admin admin routes return forbidden (privilege
+    escalation), SQL injection payloads are stored/queried literally without error,
+    and passwords never appear in responses or logs.
+  - Adding a dependency or a dormant skip is never an acceptable way to make a test pass.
+
+  Pre-commit (lefthook)
+  - Fast hooks (staged files only): pnpm lint (Biome), Kingfisher secret scanning in
+    offline mode (pinned rules, no outbound calls), and Semgrep SAST (pinned config
+    revision), plus pnpm typecheck.
+  - Pre-push runs the fast gate: pnpm lint, pnpm typecheck, pnpm test, plus Kingfisher
+    and Semgrep. Heavy gates (Trivy, Syft, ZAP, Cosign) run in CI only.
+  - Hooks must never hide a failing check.
+
+  CI pipeline
+  - Target provider is GitLab CI, but pipeline logic is provider-agnostic:
+    provider-specific YAML is a thin adapter that only calls scripts in ci/ (plain shell)
+    and the pnpm scripts; wiring another provider (e.g. GitHub Actions) must require
+    no change to the scanning, SBOM, signing, or test steps themselves.
+  - "Stages: SAST (Semgrep), SCA (Trivy with its vulnerability DB downloaded in a prior job
+    and cached/passed explicitly), secret scanning (Kingfisher, offline), SBOM + VEX
+    (Syft emits the SBOM in both SPDX and CycloneDX; VEX is produced in both OpenVEX and
+    CycloneDX VEX, and OpenVEX tooling filters Trivy findings), DAST (OWASP ZAP baseline
+    passive scan against the built image), signing (Cosign)."
+  - Target registry is the GitLab Container Registry; image push and Cosign signing use
+    GitLab OIDC id_tokens. The registry is reached only through the provider adapter.
+  - No long-lived registry credentials: images and artifacts are signed and pushed with
+    OIDC workload identity (GitLab ID tokens exchanged for short-lived credentials).
+    Pipeline variables may hold configuration, never secrets or registry passwords.
+  - Gate blocking policy: CRITICAL/HIGH findings from SCA (Trivy) and DAST (ZAP) block
+    unless a signed VEX statement justifies them; MEDIUM/LOW are reported without
+    blocking. The gate exit codes and severity thresholds live in the provider-agnostic
+    ci/ scripts.
+  - OIDC trust is narrowed to the project and the default branch: the subject claim must
+    identify this project and the protected/default branch (not a wildcard across
+    projects or all refs), and the issuer/audience are fixed values documented in design.
+  - SBOM (SPDX + CycloneDX) and VEX (OpenVEX + CycloneDX VEX) are attached to the image
+    and signed with Cosign attestations, linked to the image digest.
+  - DAST is deterministic: the built image runs against a seeded fixture database on a
+    fixed port, the pipeline waits on a health check before scanning, and ZAP's baseline
+    passive scan targets only those routes.
+
+  Container images (including tool images)
+  - Every pulled image is referenced by immutable identity: human-readable tag PLUS
+    the sha256 digest (e.g. semgrep/semgrep:1.XX@sha256:<64 hex>). A bare tag is never
+    acceptable, even for "official" images; a floating tag like latest is never allowed.
+  - Local development uses the exact same tool images as CI for Semgrep and Kingfisher,
+    at the same digest. The digest lives in one shared source (a single file consumed by
+    both the provider YAML and the local scripts) so local and CI can never drift.
+  - Tool images are pull-only for scanning: mount the repository read-only when possible
+    and never let a scanner container write into the project or the host.
+  - Updating a digest is an explicit, reviewable change: bump the tag, resolve the new
+    digest, and re-run every gate it feeds.
+
+  Language conventions
+  - API: JSON over HTTP, plurals for collections, explicit versioned path prefixes (e.g. /v1),
+    machine-readable error bodies, correct status codes.
+  - SQL: parameterized queries only; schema changes through ordered, forward-only migrations.
+
+  Things to avoid
+  - Do not add enterprise concerns (auth, queues, caching layers, microservices) to demo security.
+  - Do not weaken a check (disable a rule without justification, skip a scan, pin a
+    vulnerable version) to make CI green. Gate failures are the product here.
+
+# ---------------------------------------------------------------------------
+# Per-artifact rules
+# ---------------------------------------------------------------------------
+rules:
+  proposal:
+    - State explicitly what the pipeline and the product do NOT cover (out of scope).
+    - Every security tool introduced (Semgrep, Trivy, Kingfisher, Syft, ZAP, Cosign) must name the artifact it produces.
+    - Mark any change to an existing public API route as BREAKING.
+  specs:
+    - The API contract (routes, payloads, status codes, machine-readable error format) is defined here before implementation; the context fixes only the domain and its security behaviors.
+    - Describe observable API and pipeline behavior (status codes, exit codes, produced files, gate outcomes), not library or module names.
+    - Every security behavior (IDOR, privilege escalation, injection, password storage) needs its own scenario with the exact expected outcome.
+    - Every security gate requirement must state which outcome blocks the pipeline and which outcome reports without blocking.
+    - Traceability requirements must name the identifiers involved (image digest, SBOM in both SPDX and CycloneDX, VEX in both OpenVEX and CycloneDX, attestation, signature) and their linkage.
+    - Scenarios must be testable offline and deterministically; no wall-clock or network-dependent expected values.
+  design:
+    - Document the unit/integration/e2e split and why each test lives at that level.
+    - "Name every pinned version or digest (tool image, ruleset revision, Node LTS major) and how it is updated."
+    - "Every container image reference must include both a tag and its sha256 digest; state the single shared source of those digests."
+    - "Show how local Semgrep and Kingfisher runs consume the same image digests as CI."
+    - "Document the provider adapter boundary: which files are provider-specific and which files are provider-agnostic scripts."
+    - "Describe the OIDC trust flow (issuer, audience, subject claim) and what happens when token exchange fails."
+    - List rejected alternatives for tool choices and container/hardening decisions.
+  tasks:
+    - Each task is a single red-green-refactor increment, or a single pipeline gate, verifiable by a named command.
+    - Security-gate tasks must include a verification that the gate fails on a deliberately bad sample, not only that it passes on clean code.
+    - No task may defer lint, tests, or documentation for its own scope to a later group.
+
+# ---------------------------------------------------------------------------
+# Per-operation guidance
+# ---------------------------------------------------------------------------
+operations:
+  apply:
+    guidance:
+      - "Work strictly test-first: write the failing test, run it, then the minimal implementation, then refactor with tests green."
+      - Run pnpm lint, pnpm typecheck, pnpm test, and pnpm build before marking any task complete; report the actual command output.
+      - Use only the pnpm scripts; never call tsc/biome/vitest or other tools directly.
+      - Never bypass hooks (no --no-verify) or disable a security rule to move forward; fix the cause.
+      - Keep pipeline scripts in ci/ provider-agnostic and all shells POSIX-compatible.
+      - Prefer the smallest change that satisfies the spec; leave deferred ideas out of the code.
+  archive:
+    guidance:
+      - Confirm every pipeline gate has been observed both passing and failing on its deliberate sample before archiving.
+      - Note any pinned version or digest that will need a refresh cadence after archive.

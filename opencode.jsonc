@@ -1,0 +1,204 @@
+{
+  // ---------------------------------------------------------------------------
+  // OpenCode project configuration (V2 format).
+  // Docs: https://opencode.ai/docs/permissions and https://opencode.ai/docs/policies
+  //
+  // Design: permissive by default for this project so the build/test/lint/scanner
+  // loop runs without prompts. Two short hard-deny lists keep the host intact and
+  // secrets unreadable. Anything not explicitly listed falls back to `ask`.
+  // ---------------------------------------------------------------------------
+  "$schema": "https://opencode.ai/config.json",
+
+  // ---------------------------------------------------------------------------
+  // Hard denials: cannot be lifted by "Allow always" or by a later `ask`.
+  // ---------------------------------------------------------------------------
+  "policies": [
+    // --- Secrets: never read, never edit -----------------------------------------
+    // Covers both the read tool and shell readers. Exceptions are allowed below.
+    { "action": "tool.use", "resource": "read:*/.env", "effect": "deny" },
+    { "action": "tool.use", "resource": "read:*/*.env", "effect": "deny" },
+    { "action": "tool.use", "resource": "read:*/.env.*", "effect": "deny" },
+    { "action": "tool.use", "resource": "read:*/*.env.*", "effect": "deny" },
+    { "action": "tool.use", "resource": "edit:*/.env", "effect": "deny" },
+    { "action": "tool.use", "resource": "edit:*/*.env", "effect": "deny" },
+    { "action": "tool.use", "resource": "edit:*/.env.*", "effect": "deny" },
+    { "action": "tool.use", "resource": "edit:*/*.env.*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:* .env", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:* .env.*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:* *.env", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:* *.env.*", "effect": "deny" },
+    { "action": "tool.use", "resource": "read:*/.ssh/*", "effect": "deny" },
+    { "action": "tool.use", "resource": "edit:*/.ssh/*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:* */.ssh/*", "effect": "deny" },
+    { "action": "tool.use", "resource": "read:*/.gnupg/*", "effect": "deny" },
+    { "action": "tool.use", "resource": "read:*/.aws/*", "effect": "deny" },
+    { "action": "tool.use", "resource": "read:*/.kube/*", "effect": "deny" },
+    { "action": "tool.use", "resource": "read:*/.docker/config.json", "effect": "deny" },
+    { "action": "tool.use", "resource": "read:*/.npmrc", "effect": "deny" },
+    { "action": "tool.use", "resource": "read:*/.netrc", "effect": "deny" },
+    { "action": "tool.use", "resource": "read:*/.git-credentials", "effect": "deny" },
+    { "action": "tool.use", "resource": "read:*/.pypirc", "effect": "deny" },
+    { "action": "tool.use", "resource": "read:*/*.pem", "effect": "deny" },
+    { "action": "tool.use", "resource": "read:*/*.key", "effect": "deny" },
+    { "action": "tool.use", "resource": "read:*/*.p12", "effect": "deny" },
+    { "action": "tool.use", "resource": "read:*/*.pfx", "effect": "deny" },
+    { "action": "tool.use", "resource": "read:*/*.jks", "effect": "deny" },
+    { "action": "tool.use", "resource": "read:*/*.keystore", "effect": "deny" },
+    { "action": "tool.use", "resource": "read:*/*.kdbx", "effect": "deny" },
+    { "action": "tool.use", "resource": "read:*/*.secret*", "effect": "deny" },
+    { "action": "tool.use", "resource": "read:*/*credentials*.json", "effect": "deny" },
+    { "action": "tool.use", "resource": "read:*/*service-account*.json", "effect": "deny" },
+    // Printing the process environment leaks every injected secret at once.
+    { "action": "tool.use", "resource": "shell:printenv*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:env *", "effect": "deny" },
+    // Exceptions: templates and test fixtures are legitimately readable.
+    { "action": "tool.use", "resource": "read:*/.env.example", "effect": "allow" },
+    { "action": "tool.use", "resource": "read:*.env.example", "effect": "allow" },
+    { "action": "tool.use", "resource": "read:*/.env.sample", "effect": "allow" },
+    { "action": "tool.use", "resource": "read:*.env.sample", "effect": "allow" },
+    { "action": "tool.use", "resource": "read:*/.env.template", "effect": "allow" },
+    { "action": "tool.use", "resource": "read:*.env.template", "effect": "allow" },
+    { "action": "tool.use", "resource": "edit:*/.env.example", "effect": "allow" },
+    { "action": "tool.use", "resource": "edit:*.env.example", "effect": "allow" },
+    { "action": "tool.use", "resource": "edit:*/.env.sample", "effect": "allow" },
+    { "action": "tool.use", "resource": "edit:*.env.sample", "effect": "allow" },
+    { "action": "tool.use", "resource": "edit:*/.env.template", "effect": "allow" },
+    { "action": "tool.use", "resource": "edit:*.env.template", "effect": "allow" },
+    { "action": "tool.use", "resource": "read:*test*/fixtures/*", "effect": "allow" },
+    { "action": "tool.use", "resource": "read:*/*.env.test", "effect": "allow" },
+
+    // --- Outside the workspace: only the usual working areas are reachable ------
+    { "action": "tool.use", "resource": "external_directory:*", "effect": "deny" },
+    { "action": "tool.use", "resource": "external_directory:/tmp/opencode/*", "effect": "allow" },
+
+    // --- Destructive shell: the only hard blocks left ----------------------------
+    { "action": "tool.use", "resource": "shell:sudo *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:doas *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:*rm -rf /*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:rm -rf *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:rm -fr *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:git push --force*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:git reset --hard*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:git clean -*f*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:git filter-branch*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:git config --global*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:gh auth *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:glab auth *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:*--no-verify*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:history -*c*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:curl * | *sh*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:wget * | *sh*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:mkfs*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:dd if=*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:systemctl *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:shutdown*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:reboot*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:docker system prune*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:docker volume rm*", "effect": "deny" }
+  ],
+
+  // ---------------------------------------------------------------------------
+  // Everyday permissions: everything the project needs runs without prompts.
+  // ---------------------------------------------------------------------------
+  "permissions": [
+    // --- File tools: free inside the project -----------------------------------
+    { "action": "read", "resource": "*", "effect": "allow" },
+    { "action": "glob", "resource": "*", "effect": "allow" },
+    { "action": "grep", "resource": "*", "effect": "allow" },
+    { "action": "edit", "resource": "*", "effect": "allow" },
+    { "action": "edit", "resource": ".git/*", "effect": "deny" },
+    { "action": "edit", "resource": "node_modules/*", "effect": "deny" },
+
+    // --- Shell: allowed by default; prompts only for the unknown --------------
+    // Package manager, toolchain, test, lint, hooks, planning.
+    { "action": "shell", "resource": "pnpm *", "effect": "allow" },
+    { "action": "shell", "resource": "pnpx *", "effect": "allow" },
+    { "action": "shell", "resource": "npx *", "effect": "allow" },
+    { "action": "shell", "resource": "node *", "effect": "allow" },
+    { "action": "shell", "resource": "tsc *", "effect": "allow" },
+    { "action": "shell", "resource": "tsx *", "effect": "allow" },
+    { "action": "shell", "resource": "biome *", "effect": "allow" },
+    { "action": "shell", "resource": "vitest *", "effect": "allow" },
+    { "action": "shell", "resource": "lefthook *", "effect": "allow" },
+    { "action": "shell", "resource": "openspec *", "effect": "allow" },
+    // Security tooling used locally and mirrored by the CI pipeline.
+    { "action": "shell", "resource": "semgrep *", "effect": "allow" },
+    { "action": "shell", "resource": "trivy *", "effect": "allow" },
+    { "action": "shell", "resource": "kingfisher *", "effect": "allow" },
+    { "action": "shell", "resource": "syft *", "effect": "allow" },
+    { "action": "shell", "resource": "grype *", "effect": "allow" },
+    { "action": "shell", "resource": "cosign *", "effect": "allow" },
+    { "action": "shell", "resource": "vexctl *", "effect": "allow" },
+    { "action": "shell", "resource": "zap-*", "effect": "allow" },
+    { "action": "shell", "resource": "yq *", "effect": "allow" },
+    { "action": "shell", "resource": "jq *", "effect": "allow" },
+    // Containers: build, run, inspect, clean up this project's images.
+    { "action": "shell", "resource": "docker *", "effect": "allow" },
+    { "action": "shell", "resource": "docker compose *", "effect": "allow" },
+    { "action": "shell", "resource": "podman *", "effect": "allow" },
+    // Git: daily flow, inspection, commits. History rewriting stays hard-denied.
+    { "action": "shell", "resource": "git *", "effect": "allow" },
+    { "action": "shell", "resource": "gh *", "effect": "allow" },
+    { "action": "shell", "resource": "glab *", "effect": "allow" },
+    // Shell utilities for exploring and scripting.
+    { "action": "shell", "resource": "ls *", "effect": "allow" },
+    { "action": "shell", "resource": "pwd", "effect": "allow" },
+    { "action": "shell", "resource": "cat *", "effect": "allow" },
+    { "action": "shell", "resource": "head *", "effect": "allow" },
+    { "action": "shell", "resource": "tail *", "effect": "allow" },
+    { "action": "shell", "resource": "wc *", "effect": "allow" },
+    { "action": "shell", "resource": "less *", "effect": "allow" },
+    { "action": "shell", "resource": "grep *", "effect": "allow" },
+    { "action": "shell", "resource": "rg *", "effect": "allow" },
+    { "action": "shell", "resource": "fd *", "effect": "allow" },
+    { "action": "shell", "resource": "find *", "effect": "allow" },
+    { "action": "shell", "resource": "tree *", "effect": "allow" },
+    { "action": "shell", "resource": "which *", "effect": "allow" },
+    { "action": "shell", "resource": "echo *", "effect": "allow" },
+    { "action": "shell", "resource": "mkdir *", "effect": "allow" },
+    { "action": "shell", "resource": "touch *", "effect": "allow" },
+    { "action": "shell", "resource": "cp *", "effect": "allow" },
+    { "action": "shell", "resource": "mv *", "effect": "allow" },
+    { "action": "shell", "resource": "rm *", "effect": "allow" },
+    { "action": "shell", "resource": "diff *", "effect": "allow" },
+    { "action": "shell", "resource": "sort *", "effect": "allow" },
+    { "action": "shell", "resource": "uniq *", "effect": "allow" },
+    { "action": "shell", "resource": "xargs *", "effect": "allow" },
+    { "action": "shell", "resource": "bash -c *", "effect": "allow" },
+    { "action": "shell", "resource": "sh -c *", "effect": "allow" },
+    // Network fetches an agent may reasonably need (docs, assets, tool images).
+    { "action": "shell", "resource": "curl *", "effect": "allow" },
+    { "action": "shell", "resource": "wget *", "effect": "allow" },
+    // Anything not listed above: confirm with the user.
+    { "action": "shell", "resource": "*", "effect": "ask" },
+
+    // --- Subagents: allow delegation; ask for the unrestricted ones ---------
+    { "action": "subagent", "resource": "*", "effect": "ask" },
+    { "action": "subagent", "resource": "explore", "effect": "allow" },
+    { "action": "subagent", "resource": "reviewer", "effect": "allow" },
+
+    // --- Questions, Code Mode, web search: allowed ---------------------------
+    { "action": "question", "resource": "*", "effect": "allow" },
+    { "action": "execute", "resource": "*", "effect": "allow" },
+    { "action": "websearch", "resource": "*", "effect": "allow" },
+    { "action": "webfetch", "resource": "*", "effect": "allow" }
+  ],
+
+  // ---------------------------------------------------------------------------
+  // Read-only reviewer subagent: reviews changes without touching the workspace.
+  // ---------------------------------------------------------------------------
+  "agents": {
+    "reviewer": {
+      "description": "Reviews changes for correctness, security, and missing tests (read-only)",
+      "mode": "subagent",
+      "system": "Review the current changes. Report findings in severity order with file and line references. Do not modify files.",
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "shell", "resource": "*", "effect": "deny" }
+      ]
+    }
+  },
+
+  // Keep undo/revert available: snapshots of tracked project files.
+  "snapshots": true
+}
