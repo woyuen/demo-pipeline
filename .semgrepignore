@@ -1,0 +1,8 @@
+# Semgrep scan scope for the gate and the rule self-test. When this file is
+# present it replaces the default template entirely (the default excludes
+# tests/, which the rule fixtures under semgrep/tests/ need scanned).
+# Generated and report outputs stay out of every scan.
+node_modules/
+dist/
+coverage/
+reports/

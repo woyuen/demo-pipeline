@@ -1,0 +1,7 @@
+# Local hook scanner binaries (design D9): the hooks run these directly; the
+# container images in ci/tool-images.env are CI-only. The mise pipx backend
+# does not support checksum verification, so these pins are version-only;
+# versions are kept at parity with the CI images.
+[tools]
+"pipx:semgrep" = "1.187.0"
+"pipx:kingfisher-bin" = "2.6.0"

@@ -1,0 +1,38 @@
+{
+  "name": "demo-pipeline",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Deliberately small Node.js/TypeScript API for private notes, built to demonstrate a secure software supply chain end to end.",
+  "type": "module",
+  "engines": {
+    "node": "^26.13.1"
+  },
+  "packageManager": "pnpm@12.21.0",
+  "scripts": {
+    "lint": "biome check .",
+    "format": "biome format --write .",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "build": "tsc -p tsconfig.build.json && tsc -p tsconfig.build.json --noEmit",
+    "start": "tsx watch src/server.ts",
+    "serve": "NODE_ENV=production node dist/server.js",
+    "db:migrate": "node dist/db/migrate.js",
+    "hooks:install": "lefthook install"
+  },
+  "dependencies": {
+    "express": "5.3.0",
+    "helmet": "8.3.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.8",
+    "@types/express": "5.0.6",
+    "@types/node": "26.6.6",
+    "@types/supertest": "7.2.1",
+    "lefthook": "2.2.2",
+    "supertest": "7.3.2",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2",
+    "vitest": "5.1.1"
+  }
+}

@@ -1,0 +1,11 @@
+# Semgrep rules source (design D16): the official semgrep-rules repository.
+# Groups are repository directories; the download script filters rules into a
+# blocking set and an advisory set (see ci/semgrep-rules.sh).
+# SEMGREP_RULES_SHA pins the commit digest — empty means follow the default
+# branch, with the shared cache refreshing at most every 3 days.
+# SEMGREP_RULES_TECHNOLOGIES keeps only rules that target this stack (rules
+# declaring none are kept; react/vue/browser/electron rules drop out).
+SEMGREP_RULES_REPO=https://github.com/semgrep/semgrep-rules
+SEMGREP_RULES_SHA=311ca4e9ba59d700624539bf658e3d29b134ee77
+SEMGREP_RULES_GROUPS="javascript typescript dockerfile generic yaml"
+SEMGREP_RULES_TECHNOLOGIES="nodejs node.js express typescript javascript jwt postgres mysql sqlite docker dockerfile"

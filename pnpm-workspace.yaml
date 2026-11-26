@@ -1,0 +1,20 @@
+# Supply-chain policy (design D15, adapted to pnpm 12 settings, which are read
+# from this file and no longer from .npmrc):
+# - `pnpm add` saves exact versions (saveExact);
+# - Node engines ranges are enforced (engineStrict);
+# - dependency lifecycle scripts are blocked and every package carrying build
+#   scripts needs an explicit ruling below (strictDepBuilds defaults to true
+#   and is written here for clarity);
+# - releases younger than one week are not installed (minimumReleaseAge,
+#   operator decision 2026-11-26, overriding the design D14 note).
+saveExact: true
+engineStrict: true
+strictDepBuilds: true
+minimumReleaseAge: 10080
+allowBuilds:
+  # lefthook's postinstall only auto-installs git hooks; hooks are installed
+  # explicitly by developers with `pnpm hooks:install` instead.
+  lefthook: false
+  # esbuild ships its platform binary as an optional dependency; the
+  # postinstall is an optional optimization that is never required.
+  esbuild: false

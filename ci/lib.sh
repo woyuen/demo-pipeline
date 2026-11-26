@@ -1,0 +1,60 @@
+# Shared helpers for the provider-agnostic gate scripts under ci/.
+# Sourced, never executed. POSIX shell only. A container runtime and pinned
+# image references are prerequisites, not optional features: every helper
+# fails with a message naming what is missing.
+
+# Repository root, resolved from the entry script that sources this file.
+CI_REPO_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+
+# Default location of the single source of image identity (design D9).
+CI_TOOL_IMAGES_FILE="${CI_TOOL_IMAGES_FILE:-$CI_REPO_ROOT/ci/tool-images.env}"
+
+# require_cmd NAME
+# Fails (returns 1) when NAME is not an available command, naming it.
+require_cmd() {
+  if ! command -v "$1" >/dev/null 2>&1; then
+    echo "missing prerequisite: command '$1' is not available" >&2
+    return 1
+  fi
+}
+
+# require_digest REFERENCE LABEL
+# Validates REFERENCE as an immutable image identity: a tag plus a sha256
+# digest (`...:tag@sha256:<64 lowercase hex>`). Fails, naming LABEL, when the
+# reference is empty, a bare tag, or otherwise malformed.
+require_digest() {
+  _ref=${1:-}
+  _label=${2:-image reference}
+  if [ -z "$_ref" ]; then
+    echo "missing pinned image: $_label" >&2
+    return 1
+  fi
+  case $_ref in
+    *'${'*)
+      echo "unresolved pinned image for $_label: '$_ref'" >&2
+      return 1
+      ;;
+  esac
+  if ! printf '%s\n' "$_ref" | grep -Eq ':[^/@[:space:]]+@sha256:[0-9a-f]{64}$'; then
+    echo "malformed pinned image for $_label: '$_ref' (expected ...:tag@sha256:<64 hex>, bare tags are rejected)" >&2
+    return 1
+  fi
+}
+
+# image_for NAME
+# Reads NAME_IMAGE (for example SEMGREP_IMAGE) from the pinned image file and
+# prints the reference. Fails, naming the entry, when the file, the entry, or
+# its digest is missing or malformed.
+image_for() {
+  _name=$1
+  _var=${_name}_IMAGE
+  if [ ! -f "$CI_TOOL_IMAGES_FILE" ]; then
+    echo "missing pinned image file: $CI_TOOL_IMAGES_FILE" >&2
+    return 1
+  fi
+  _ref=$(grep -E "^${_var}=" "$CI_TOOL_IMAGES_FILE" | tail -n 1 | cut -d= -f2-)
+  if ! require_digest "$_ref" "$_var (ci/tool-images.env)"; then
+    return 1
+  fi
+  printf '%s\n' "$_ref"
+}

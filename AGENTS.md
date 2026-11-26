@@ -8,6 +8,13 @@ the pipeline, its gates, and the security behaviors they prove are the deliverab
 
 - Test-first, always: failing test (red), minimal implementation (green), then
   refactor with tests still green. No production code without a failing test.
+- Simplest first: go for the smallest solution that does the job and add
+  complexity only when nothing simpler works; every moving part must earn
+  its place.
+- Prefer existing tools: before writing code, check whether a mainstream
+  tool or library already solves the problem and propose using it.
+  Re-implementing what the ecosystem already provides must be the justified
+  exception, not the default.
 - Tests are hermetic: no network, no wall-clock or randomness dependence, no
   shared mutable state. Inject clock, IDs, and database paths.
 - Before proposing a change, run `pnpm lint`, `pnpm typecheck`, `pnpm test`, and

@@ -48,6 +48,22 @@
     { "action": "tool.use", "resource": "read:*/*.secret*", "effect": "deny" },
     { "action": "tool.use", "resource": "read:*/*credentials*.json", "effect": "deny" },
     { "action": "tool.use", "resource": "read:*/*service-account*.json", "effect": "deny" },
+    // The same secret paths, denied for shell readers too.
+    { "action": "tool.use", "resource": "shell:* */.aws/*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:* */.kube/*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:* */.gnupg/*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:* */.docker/config.json", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:* */.netrc", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:* */.git-credentials", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:* */.pypirc", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:* *.pem", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:* *.key", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:* *.p12", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:* *.pfx", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:* *.jks", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:* *.keystore", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:* *.kdbx", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:* *credentials*.json", "effect": "deny" },
     // Printing the process environment leaks every injected secret at once.
     { "action": "tool.use", "resource": "shell:printenv*", "effect": "deny" },
     { "action": "tool.use", "resource": "shell:env *", "effect": "deny" },
@@ -66,6 +82,12 @@
     { "action": "tool.use", "resource": "edit:*.env.template", "effect": "allow" },
     { "action": "tool.use", "resource": "read:*test*/fixtures/*", "effect": "allow" },
     { "action": "tool.use", "resource": "read:*/*.env.test", "effect": "allow" },
+    // ci/tool-images.env is the single source of scanner image identity: it
+    // holds public image digests (tag@sha256:...), never credential material.
+    { "action": "tool.use", "resource": "read:ci/tool-images.env", "effect": "allow" },
+    { "action": "tool.use", "resource": "edit:ci/tool-images.env", "effect": "allow" },
+    { "action": "tool.use", "resource": "shell:cat ci/tool-images.env", "effect": "allow" },
+    { "action": "tool.use", "resource": "shell:* ci/tool-images.env", "effect": "allow" },
 
     // --- Outside the workspace: only the usual working areas are reachable ------
     { "action": "tool.use", "resource": "external_directory:*", "effect": "deny" },
@@ -136,7 +158,9 @@
     { "action": "shell", "resource": "docker *", "effect": "allow" },
     { "action": "shell", "resource": "docker compose *", "effect": "allow" },
     { "action": "shell", "resource": "podman *", "effect": "allow" },
-    // Git: daily flow, inspection, commits. History rewriting stays hard-denied.
+    // Git: daily flow, inspection, commits. History rewriting stays hard-denied;
+    // pushes go through the user first (AGENTS.md).
+    { "action": "shell", "resource": "git push*", "effect": "ask" },
     { "action": "shell", "resource": "git *", "effect": "allow" },
     { "action": "shell", "resource": "gh *", "effect": "allow" },
     { "action": "shell", "resource": "glab *", "effect": "allow" },
@@ -163,6 +187,30 @@
     { "action": "shell", "resource": "diff *", "effect": "allow" },
     { "action": "shell", "resource": "sort *", "effect": "allow" },
     { "action": "shell", "resource": "uniq *", "effect": "allow" },
+    // --- Read-only inspection: no side effects, always allow ---
+    { "action": "shell", "resource": "stat *", "effect": "allow" },
+    { "action": "shell", "resource": "file *", "effect": "allow" },
+    { "action": "shell", "resource": "du *", "effect": "allow" },
+    { "action": "shell", "resource": "sed -n *", "effect": "allow" },
+    { "action": "shell", "resource": "sh -n *", "effect": "allow" },
+    { "action": "shell", "resource": "bash -n *", "effect": "allow" },
+    { "action": "shell", "resource": "command -v *", "effect": "allow" },
+    { "action": "shell", "resource": "type *", "effect": "allow" },
+    { "action": "shell", "resource": "pgrep *", "effect": "allow" },
+    { "action": "shell", "resource": "git diff*", "effect": "allow" },
+    { "action": "shell", "resource": "git show*", "effect": "allow" },
+    { "action": "shell", "resource": "git log*", "effect": "allow" },
+    { "action": "shell", "resource": "git status*", "effect": "allow" },
+    // --- Normal development actions: reversible, project-scoped ---
+    { "action": "shell", "resource": "mktemp *", "effect": "allow" },
+    { "action": "shell", "resource": "chmod *", "effect": "allow" },
+    { "action": "shell", "resource": "sed *", "effect": "allow" },
+    { "action": "shell", "resource": "tar *", "effect": "allow" },
+    { "action": "shell", "resource": "printf *", "effect": "allow" },
+    { "action": "shell", "resource": "kill *", "effect": "allow" },
+    { "action": "shell", "resource": "mise *", "effect": "allow" },
+    { "action": "shell", "resource": "ci/*.sh", "effect": "allow" },
+    { "action": "shell", "resource": "ci/*.sh *", "effect": "allow" },
     { "action": "shell", "resource": "xargs *", "effect": "allow" },
     { "action": "shell", "resource": "bash -c *", "effect": "allow" },
     { "action": "shell", "resource": "sh -c *", "effect": "allow" },

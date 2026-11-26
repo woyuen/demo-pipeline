@@ -1,3 +1,18 @@
 node_modules
 .env*
 !.env.example*
+
+# Build and test outputs
+dist/
+coverage/
+
+# Scanner reports and caches
+reports/
+.semgrep-cache*/
+
+# Local runtime artifacts
+*.log
+*.db
+*.db-journal
+*.db-wal
+*.db-shm

@@ -1,0 +1,36 @@
+# Each check runs in parallel (lefthook default); the composition lives here
+# (operator decision 2026-11-26). The gates themselves are minimal ci/
+# scripts that only rely on the scanner binary, so CI imports them as-is
+# inside the official images; locally `mise exec --` provisions the pinned
+# binaries, and the diff-scan baseline — free from the platform in CI, not
+# locally — is resolved by ci/baseline-commit.sh and injected as
+# BASELINE_COMMIT. Blocking is tuned per context with SAST_BLOCKING /
+# SECRETS_BLOCKING.
+pre-commit:
+  commands:
+    lint:
+      run: pnpm lint
+    typecheck:
+      run: pnpm typecheck
+    secrets:
+      # Exact staged content: Kingfisher diffs a temporary commit synthesized
+      # from the index against HEAD.
+      run: mise exec -- ci/secrets.sh --staged
+    sast:
+      # Staged files only (lefthook omits staged deletions and quotes paths).
+      run: mise exec -- ci/sast.sh {staged_files}
+
+pre-push:
+  commands:
+    lint:
+      run: pnpm lint
+    typecheck:
+      run: pnpm typecheck
+    test:
+      run: pnpm test
+    secrets:
+      # Diff-aware: findings on changes since the trunk merge-base only;
+      # full history when no baseline resolves.
+      run: BASELINE_COMMIT="$(ci/baseline-commit.sh)" mise exec -- ci/secrets.sh
+    sast:
+      run: BASELINE_COMMIT="$(ci/baseline-commit.sh)" mise exec -- ci/sast.sh

@@ -1,0 +1,21 @@
+# Keep the build context minimal: only package.json, pnpm-lock.yaml,
+# pnpm-workspace.yaml, tsconfig*.json, src/ and migrations/ are used.
+.git
+.env*
+.npmrc
+.nvmrc
+biome.json
+ci
+coverage
+dist
+node_modules
+openspec
+opencode.jsonc
+reports
+test
+*.log
+*.md
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
