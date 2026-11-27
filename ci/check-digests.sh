@@ -44,7 +44,7 @@ else
     echo "no pinned images in $CI_TOOL_IMAGES_FILE" >&2
     status=1
   fi
-  for required in NODE_IMAGE SEMGREP_IMAGE KINGFISHER_IMAGE; do
+  for required in NODE_IMAGE SEMGREP_IMAGE KINGFISHER_IMAGE TRIVY_IMAGE; do
     if ! grep -qE "^${required}=" "$CI_TOOL_IMAGES_FILE"; then
       echo "missing pinned image entry: $required in ci/tool-images.env" >&2
       status=1

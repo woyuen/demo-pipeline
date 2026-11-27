@@ -94,20 +94,50 @@ refreshed at most every 3 days). Container images are CI-only.
 to a `pnpm` script or a `ci/` script, so local and CI run the same commands.
 Four ordered stages:
 
-| Stage     | Real jobs now                      | Deferred (never scheduled)               |
-| --------- | ---------------------------------- | ---------------------------------------- |
-| `check`   | `lint`, `secrets`, `check-digests` | `iac` (Trivy IaC → SARIF)                |
-| `build`   | `build`, `test`, `sast`            | `sca` (Trivy SCA → SARIF)                |
-| `package` | —                                  | `docker-build` (pushed image digest)     |
-| `secure`  | —                                  | `container-scan`, `dast`, `supply-chain` |
+| Stage     | Real jobs now                                        | Deferred (never scheduled)               |
+| --------- | ---------------------------------------------------- | ---------------------------------------- |
+| `check`   | `lint`, `secrets`, `check-digests`, `iac`, `vuln-db` | —                                        |
+| `build`   | `build`, `test`, `sast`, `sca`                       | —                                        |
+| `package` | —                                                    | `docker-build` (pushed image digest)     |
+| `secure`  | —                                                    | `container-scan`, `dast`, `supply-chain` |
 
 - The secret and analysis jobs run over the changes since a baseline:
   `BASELINE_COMMIT="$(ci/baseline-commit.sh)" ci/secrets.sh` / `ci/sast.sh`.
   On a merge-request pipeline the baseline is `CI_MERGE_REQUEST_DIFF_BASE_SHA`;
   otherwise the trunk merge-base; when none resolves the scan covers
   everything. An all-zero commit id is never used.
-- `reports/kingfisher.sarif` and `reports/semgrep.sarif` are published as
-  artifacts even on failure, so a failing gate keeps its evidence.
+- `sca` runs `ci/sca.sh`: a Trivy dependency scan of the graph declared by
+  the committed lockfile and manifest. `iac` runs `ci/iac.sh`: a Trivy
+  configuration scan (`trivy config`) over the build and deployment
+  configuration shipped with the build — the container build definition, the
+  pipeline definitions and the SQL migration files are inside the scan scope;
+  the pinned Trivy rule set detects Dockerfile, Kubernetes, Terraform,
+  CloudFormation, Helm and Ansible formats (the migration SQL produces no
+  findings under it). Documentation (`*.md`), tooling caches and generated
+  outputs are outside the scan scope. Both block on
+  CRITICAL/HIGH findings (`TRIVY_BLOCKING_SEVERITY`, one shared threshold)
+  that no VEX statement justifies (`VEX_FILE`; a configured path that does
+  not exist fails closed), report MEDIUM/LOW without blocking, and treat a
+  scan that could not run as an error that blocks in every mode. Each writes
+  a full-severity JSON (`reports/trivy-sca.json`, `reports/trivy-iac.json`)
+  plus the published SARIF.
+- `vuln-db` prefetches the Trivy vulnerability database into `.trivycache/`,
+  cached for 18 hours (`ci/vuln-db.sh`: a stamp beside the database marks the
+  last download; older or missing means download). `sca` declares the same
+  `trivy-db` cache with a pull-only policy, consumes it through
+  `TRIVY_CACHE_DIR` with `--skip-db-update`, and fails closed when the cache
+  holds no database — a scan that could not run never passes as clean. The
+  `iac` scan needs no database.
+- Both Trivy gates read their exclusion list from the committed
+  `.trivyignore` at the repository root and pass it explicitly to every scan
+  (`--ignorefile`): one entry per line (a `CVE-…` or misconfiguration check
+  id), `#` comments and blank lines allowed, every entry with its
+  justification beside it. An empty file is valid (nothing ignored); a
+  missing file fails both gates instead of scanning unfiltered, and the
+  gates carry no ignore entry of their own.
+- `reports/kingfisher.sarif`, `reports/semgrep.sarif`, `reports/trivy-sca.sarif`
+  and `reports/trivy-iac.sarif` are published as artifacts even on failure,
+  so a failing gate keeps its evidence.
 - `check-digests` runs `ci/check-digests.sh` over the pinned image file and the
   Dockerfile base images: a bare tag fails the pipeline.
 - The pipeline's own `image:` lines must be `tag@sha256` or a `$VAR`; a
@@ -115,13 +145,18 @@ Four ordered stages:
   second config to the SAST gate) fails the scan on a bare or floating tag.
 - Deferred jobs are declared in their final stage with `rules: [{ when: never }]`
   and a TODO naming their future artifact, so they never run and never fail a
-  green pipeline. Their tool images are not yet pinned in `ci/tool-images.env`.
+  green pipeline. Their tool images — everything the container build, the
+  container scan, DAST and the supply-chain jobs will need — are not yet
+  pinned in `ci/tool-images.env`; Trivy is pinned there for the real `sca`
+  and `iac` jobs (the future `container-scan` job will reuse the same
+  reference).
 - The adapter is schema-checked in `pre-commit` (staged `*gitlab-ci*.yml`), so
   a malformed pipeline is caught before it reaches the provider.
 - Node jobs (`lint`, `build`, `test`) extend a hidden `.node` template that
   installs the pinned pnpm and runs a frozen `pnpm ci` against the committed
-  lockfile, caching the store across pipelines. Scanner and shell-only guard
-  jobs do not extend it, so they never install Node dependencies.
+  lockfile, caching the store across pipelines. The scanner and shell-only
+  guard jobs (`secrets`, `sast`, `iac`, `sca`, `vuln-db`, `check-digests`)
+  do not extend it, so they never install Node dependencies.
 
 ## Health contract
 
@@ -220,12 +255,18 @@ by `ci/check-digests.sh`. To update a pin:
    multi-arch index `Digest`.
 2. Update the reference — the two `ARG` pins at the top of the `Dockerfile`
    (build stage, distroless runtime), the entry in `ci/tool-images.env`
-   (Semgrep, Kingfisher), or every job `image:` line in `.gitlab-ci.yml` that
-   reuses the Node build image — and commit the change for review.
+   (Semgrep, Kingfisher, Trivy — `aquasec/trivy` serves the `sca` and `iac`
+   jobs), or every job `image:` line in `.gitlab-ci.yml` that reuses the Node
+   build image — and commit the change for review.
 3. Re-run the gates it feeds: `ci/check-digests.sh`, `pnpm lint`,
    `pnpm typecheck`, `pnpm test`, `pnpm build`, then rebuild the image and
    rerun the scanners without a baseline (`ci/secrets.sh`, `ci/sast.sh`):
-   full history for secrets, whole tree for static analysis.
+   full history for secrets, whole tree for static analysis. For a Trivy
+   bump, rerun both Trivy gates inside the new pinned image
+   (`ci/sca.sh` with a prefetched `TRIVY_CACHE_DIR`, `ci/iac.sh`) — clean on
+   this repository — and once on a deliberately vulnerable lockfile and a
+   deliberately misconfigured Dockerfile, so the verdict path is proven
+   against the new scanner version.
 
 Local scanner binaries follow the same discipline through `mise.toml`: bump
 the version (and checksum, where the backend supports one), run

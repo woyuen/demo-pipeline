@@ -31,3 +31,21 @@ check-digests:
   image: $NODE_IMAGE
   script:
     - ci/check-digests.sh
+
+# Trivy IaC/config scan over the build and deployment configuration shipped
+# with the build (Dockerfile, pipeline definitions, migration SQL). Uses
+# bundled checks, so it needs no vulnerability database and declares no
+# cache, and blocks on CRITICAL/HIGH findings that no VEX statement
+# justifies. Produces reports/trivy-iac.sarif, kept even on failure. The
+# image's ENTRYPOINT is `trivy` — cleared so the script runs in sh.
+iac:
+  stage: check
+  image:
+    name: $TRIVY_IMAGE
+    entrypoint: [""]
+  script:
+    - ci/iac.sh
+  artifacts:
+    when: always
+    paths:
+      - reports/trivy-iac.sarif

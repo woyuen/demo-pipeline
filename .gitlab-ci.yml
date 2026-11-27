@@ -21,6 +21,7 @@ variables:
   NODE_IMAGE: "node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9"
   SEMGREP_IMAGE: "semgrep/semgrep:1.187.0@sha256:0c8dfa7aa1ca8c50233ec9110e8cd88d139dedd603d56507493f74c6f4b3e062"
   KINGFISHER_IMAGE: "ghcr.io/mongodb/kingfisher:2.6.0@sha256:6752e3542e7d9c5e72dfeac093c745e59ab2bd04bfdf59b1d8ae2915510a8111"
+  TRIVY_IMAGE: "aquasec/trivy:0.76.2@sha256:6fa071ef8daa2e58b90cbf1710bedca91adbb3bf98693533226f442035b836a6"
 
 default:
   interruptible: true
@@ -49,4 +50,5 @@ default:
 include:
   - local: ci/templates/check.yml
   - local: ci/templates/build.yml
+  - local: ci/templates/vuln-db.yml
   - local: ci/templates/deferred.yml

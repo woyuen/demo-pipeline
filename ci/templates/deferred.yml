@@ -5,22 +5,6 @@
 # a green pipeline stays green. The comment names the artifact it will produce.
 # Their tool images are intentionally NOT pinned in ci/tool-images.env yet.
 
-# Trivy IaC/config scan. Final artifact: the Trivy SARIF.
-iac:
-  stage: check
-  rules:
-    - when: never
-  script:
-    - 'echo "TODO: Trivy IaC scan -> Trivy SARIF (not implemented yet)" >&2; exit 1'
-
-# Trivy dependency scan (SCA). Final artifact: the Trivy SARIF.
-sca:
-  stage: build
-  rules:
-    - when: never
-  script:
-    - 'echo "TODO: Trivy dependency scan -> Trivy SARIF (not implemented yet)" >&2; exit 1'
-
 # Build and push the production image. Final artifact: the pushed image digest.
 docker-build:
   stage: package

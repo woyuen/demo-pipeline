@@ -38,3 +38,33 @@ sast:
     when: always
     paths:
       - reports/semgrep.sarif
+
+# Trivy dependency scan (SCA) of the committed lockfile and manifest. Runs
+# after the vuln-db prefetch (`needs` guarantees ordering; a `needs:` edge
+# does not transfer a cache, so the same trivy-db cache is declared with a
+# pull-only policy) and blocks on CRITICAL/HIGH findings that no VEX
+# statement justifies. Produces reports/trivy-sca.sarif, kept even on
+# failure. The image's ENTRYPOINT is `trivy` — cleared so the script runs in
+# sh.
+sca:
+  stage: build
+  image:
+    name: $TRIVY_IMAGE
+    entrypoint: [""]
+  needs:
+    - vuln-db
+  variables:
+    TRIVY_CACHE_DIR: ".trivycache"
+  script:
+    - ci/sca.sh
+  cache:
+    key: trivy-db
+    # The paths are what make the entry restorable: a pull-only cache without
+    # them is silently dropped by the runner (no "Restoring cache" step).
+    paths:
+      - .trivycache/
+    policy: pull
+  artifacts:
+    when: always
+    paths:
+      - reports/trivy-sca.sarif

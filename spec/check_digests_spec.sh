@@ -14,6 +14,7 @@ write_valid_tool_images() {
 NODE_IMAGE=node:26.13.1-bookworm-slim$DIGEST
 SEMGREP_IMAGE=semgrep/semgrep:1.187.0$DIGEST
 KINGFISHER_IMAGE=ghcr.io/mongodb/kingfisher:2.6.0$DIGEST
+TRIVY_IMAGE=aquasec/trivy:0.76.2$DIGEST
 EOF
 }
 

@@ -1,0 +1,23 @@
+# Vulnerability-database prefetch for the SCA gate (design D3): downloads the
+# Trivy vulnerability database once per 18-hour window into .trivycache/ and
+# shares it with the sca job through the trivy-db cache (a `needs:` edge does
+# not transfer a cache, so the sca job pulls the same key itself). The job
+# applies no severity threshold of its own: it only makes the database
+# available, and its failure fails the pipeline. No artifacts.
+
+vuln-db:
+  stage: check
+  # The Trivy image's ENTRYPOINT is `trivy`, which would swallow the job's
+  # shell (`trivy sh -c ...`). Clear it so the script runs in sh.
+  image:
+    name: $TRIVY_IMAGE
+    entrypoint: [""]
+  variables:
+    TRIVY_CACHE_DIR: ".trivycache"
+  script:
+    - ci/vuln-db.sh
+  cache:
+    key: trivy-db
+    paths:
+      - .trivycache/
+    policy: pull-push
