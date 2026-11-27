@@ -90,11 +90,25 @@ context: |
     (Syft emits the SBOM in both SPDX and CycloneDX; VEX is produced in both OpenVEX and
     CycloneDX VEX, and OpenVEX tooling filters Trivy findings), DAST (OWASP ZAP baseline
     passive scan against the built image), signing (Cosign)."
-  - Target registry is the GitLab Container Registry; image push and Cosign signing use
-    GitLab OIDC id_tokens. The registry is reached only through the provider adapter.
-  - No long-lived registry credentials: images and artifacts are signed and pushed with
-    OIDC workload identity (GitLab ID tokens exchanged for short-lived credentials).
-    Pipeline variables may hold configuration, never secrets or registry passwords.
+  - Target registry is the GitLab Container Registry; the registry is reached
+    only through the provider adapter.
+  - No long-lived registry credentials: every registry authentication (staging
+    push, image scan, promotion) uses the per-job, platform-provided
+    CI_REGISTRY_USER / CI_REGISTRY_PASSWORD pair, which GitLab mints for the
+    job and revokes when the job ends. The registry token endpoint
+    authenticates HTTP Basic credentials only, so an OIDC id_token exchange
+    for registry credentials is not supported by the platform; Cosign keyless
+    signing (the deferred supply-chain stage) still uses GitLab OIDC
+    id_tokens. Pipeline variables may hold configuration, never secrets or
+    registry passwords.
+  - The pipeline flow is stage, scan, promote: the build job pushes the image
+    to <registry image path>:staging and records the digest the registry
+    retains, the scan consumes that digest from the registry, and the
+    promotion — only after the scan passed — publishes the same digest under
+    the immutable <commit SHA> tag, failing closed when the retained digest
+    differs from the scanned one. The staged image sits in the access-
+    controlled project registry during the scan window; the published
+    reference never exists before the gate.
   - Gate blocking policy: CRITICAL/HIGH findings from SCA (Trivy) and DAST (ZAP) block
     unless a signed VEX statement justifies them; MEDIUM/LOW are reported without
     blocking. The gate exit codes and severity thresholds live in the provider-agnostic

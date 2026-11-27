@@ -94,13 +94,72 @@ refreshed at most every 3 days). Container images are CI-only.
 to a `pnpm` script or a `ci/` script, so local and CI run the same commands.
 Four ordered stages:
 
-| Stage     | Real jobs now                                        | Deferred (never scheduled)               |
-| --------- | ---------------------------------------------------- | ---------------------------------------- |
-| `check`   | `lint`, `secrets`, `check-digests`, `iac`, `vuln-db` | —                                        |
-| `build`   | `build`, `test`, `sast`, `sca`                       | —                                        |
-| `package` | —                                                    | `docker-build` (pushed image digest)     |
-| `secure`  | —                                                    | `container-scan`, `dast`, `supply-chain` |
+| Stage     | Real jobs now                                        | Deferred (never scheduled) |
+| --------- | ---------------------------------------------------- | -------------------------- |
+| `check`   | `lint`, `secrets`, `check-digests`, `iac`, `vuln-db` | —                          |
+| `build`   | `build`, `test`, `sast`, `sca`                       | —                          |
+| `package` | `docker-build`                                       | —                          |
+| `secure`  | `container-scan`, `docker-promote`                   | `dast`, `supply-chain`     |
 
+The image flow is **stage → scan → promote** (design D1):
+
+```
+docker-build (buildah image)   container-scan (trivy image)   docker-promote (buildah image)
+----------------------------   ----------------------------   -------------------------------
+build the image                scan <registry>@sha256:D       pull <registry>@sha256:D
+push <registry>:staging        block on CRITICAL/HIGH         push <registry>:<commit SHA>
+record digest D                write reports/trivy-image.*    verify retained digest == D
+```
+
+First full run on GitLab: the initial pipeline blocked at `container-scan` on
+the two `fix_deferred` libssl HIGHs of the distroless base (the gate working
+as designed); with `vex/openvex.json` justifying them, the following run
+published `<registry image path>:<commit SHA>` with promoted digest
+`sha256:ad6899902d4360618e4cad6463e4ba7c88723a2fee4e2e52b3d6a3a71d5efdd5`,
+re-read from the registry and compared against the scanned digest by
+`ci/docker-promote.sh` before it exited 0.
+
+- The guarantee: the published `<commit SHA>` tag is created only by the
+  promotion, which runs only when the scan passed, and it is verified to hold
+  exactly the digest the scan consumed. The `staging` tag is the
+  intra-pipeline handoff only; every step after the push addresses the image
+  by digest, so a concurrent pipeline overwriting `staging` cannot change
+  what is scanned or published.
+- `docker-build` runs `ci/docker-build.sh` in the pinned buildah image (no
+  daemon, `STORAGE_DRIVER=vfs`, chroot isolation, storage scoped to the
+  project directory): it builds the `Dockerfile`, pushes
+  `<CI_REGISTRY_IMAGE>:staging` with the per-job ephemeral credentials (the
+  password on standard input), and records the digest the registry retained
+  (`buildah push --digestfile`) in `reports/image-digest.txt` and
+  `reports/image.env` — published even when the job fails, the dotenv report
+  injecting `IMAGE_DIGEST` into the jobs that depend on it. It fails closed,
+  naming the missing prerequisite, when the `Dockerfile`, the build tool, the
+  registry configuration or the credentials are absent, or when the build,
+  the login, the push or the digest fails.
+- `container-scan` runs `ci/container-scan.sh` in the pinned Trivy image:
+  three passes (verdict / full JSON / SARIF) over
+  `<CI_REGISTRY_IMAGE>@sha256:$IMAGE_DIGEST` with the prefetched database
+  (`--skip-db-update` — a missing database fails closed), the committed
+  `.trivyignore` and the committed `vex/openvex.json` (`VEX_FILE`), blocking
+  on CRITICAL/HIGH that no VEX statement justifies, reporting MEDIUM/LOW, and
+  treating a scan that could not run as an error that blocks in every mode.
+  The per-job registry credentials reach the scanner through its documented
+  `TRIVY_USERNAME` / `TRIVY_PASSWORD` variables, never as arguments. A VEX
+  statement (`status: not_affected`) must name the affected **package PURL**
+  (an image-level product id does not match) and carries its justification in
+  `detail`; the current statements cover the two `fix_deferred` OpenSSL QUIC
+  CVEs of the distroless base (`CVE-2026-107494`, `CVE-2026-124709`): the
+  runtime serves HTTP/1.1 over TCP and never executes the QUIC server path,
+  and the upstream severity is Low. Re-review them on every base-image bump.
+- `docker-promote` runs `ci/docker-promote.sh` in the pinned buildah image:
+  it pulls the staged image **by digest**, pushes
+  `<CI_REGISTRY_IMAGE>:<CI_COMMIT_SHA>`, re-reads the digest the registry
+  retains for that tag, and fails closed naming both digests when it differs
+  from the scanned digest. `needs: [docker-build, container-scan]` makes it
+  run only after a passing scan; `dependencies: [docker-build]` hands it the
+  digest, not the scan reports. It publishes
+  `reports/pushed-image-digest.txt` and `reports/pushed-image.env` (even on
+  failure, as failure evidence).
 - The secret and analysis jobs run over the changes since a baseline:
   `BASELINE_COMMIT="$(ci/baseline-commit.sh)" ci/secrets.sh` / `ci/sast.sh`.
   On a merge-request pipeline the baseline is `CI_MERGE_REQUEST_DIFF_BASE_SHA`;
@@ -123,11 +182,11 @@ Four ordered stages:
   plus the published SARIF.
 - `vuln-db` prefetches the Trivy vulnerability database into `.trivycache/`,
   cached for 18 hours (`ci/vuln-db.sh`: a stamp beside the database marks the
-  last download; older or missing means download). `sca` declares the same
-  `trivy-db` cache with a pull-only policy, consumes it through
-  `TRIVY_CACHE_DIR` with `--skip-db-update`, and fails closed when the cache
-  holds no database — a scan that could not run never passes as clean. The
-  `iac` scan needs no database.
+  last download; older or missing means download). `sca` and `container-scan`
+  declare the same `trivy-db` cache with a pull-only policy, consume it
+  through `TRIVY_CACHE_DIR` with `--skip-db-update`, and fail closed when the
+  cache holds no database — a scan that could not run never passes as clean.
+  The `iac` scan needs no database.
 - Both Trivy gates read their exclusion list from the committed
   `.trivyignore` at the repository root and pass it explicitly to every scan
   (`--ignorefile`): one entry per line (a `CVE-…` or misconfiguration check
@@ -135,9 +194,12 @@ Four ordered stages:
   justification beside it. An empty file is valid (nothing ignored); a
   missing file fails both gates instead of scanning unfiltered, and the
   gates carry no ignore entry of their own.
-- `reports/kingfisher.sarif`, `reports/semgrep.sarif`, `reports/trivy-sca.sarif`
-  and `reports/trivy-iac.sarif` are published as artifacts even on failure,
-  so a failing gate keeps its evidence.
+- `reports/kingfisher.sarif`, `reports/semgrep.sarif`, `reports/trivy-sca.sarif`,
+  `reports/trivy-iac.sarif`, `reports/trivy-image.sarif`,
+  `reports/image-digest.txt`, `reports/image.env`,
+  `reports/pushed-image-digest.txt` and `reports/pushed-image.env` are
+  published as artifacts (the digest pairs even when their job fails), so a
+  failing gate keeps its evidence and later stages share it.
 - `check-digests` runs `ci/check-digests.sh` over the pinned image file and the
   Dockerfile base images: a bare tag fails the pipeline.
 - The pipeline's own `image:` lines must be `tag@sha256` or a `$VAR`; a
@@ -145,18 +207,33 @@ Four ordered stages:
   second config to the SAST gate) fails the scan on a bare or floating tag.
 - Deferred jobs are declared in their final stage with `rules: [{ when: never }]`
   and a TODO naming their future artifact, so they never run and never fail a
-  green pipeline. Their tool images — everything the container build, the
-  container scan, DAST and the supply-chain jobs will need — are not yet
-  pinned in `ci/tool-images.env`; Trivy is pinned there for the real `sca`
-  and `iac` jobs (the future `container-scan` job will reuse the same
-  reference).
+  green pipeline. Their tool images — everything DAST and the supply-chain
+  jobs will need (ZAP, Syft, Cosign) — are not pinned in `ci/tool-images.env`;
+  Trivy is pinned there for the real `sca`, `iac` and `container-scan` jobs,
+  and buildah for the real `docker-build` and `docker-promote` jobs.
+- `vexctl` (OpenVEX CLI, mise-pinned `aqua:openvex/vexctl` with release
+  checksum verification) authors the statements of `vex/openvex.json` by hand.
+  To justify a new finding, add a statement naming the affected package PURL
+  as trivy reports it, then re-run the scan locally (the trial commands above)
+  to confirm the matcher accepts it before pushing:
+
+  ```sh
+  mise exec -- vexctl add -i vex/openvex.json \
+    "pkg:deb/debian/<package>@<version>?arch=amd64&distro=debian-13.8" \
+    CVE-XXXX-XXXX not_affected \
+    --justification vulnerable_code_not_in_execute_path \
+    --impact-statement "<why this product is not affected, with the evidence>"
+  mise exec -- vexctl list status       # valid statuses
+  mise exec -- vexctl list justification # valid justifications
+  ```
 - The adapter is schema-checked in `pre-commit` (staged `*gitlab-ci*.yml`), so
   a malformed pipeline is caught before it reaches the provider.
 - Node jobs (`lint`, `build`, `test`) extend a hidden `.node` template that
   installs the pinned pnpm and runs a frozen `pnpm ci` against the committed
   lockfile, caching the store across pipelines. The scanner and shell-only
-  guard jobs (`secrets`, `sast`, `iac`, `sca`, `vuln-db`, `check-digests`)
-  do not extend it, so they never install Node dependencies.
+  guard jobs (`secrets`, `sast`, `iac`, `sca`, `vuln-db`, `check-digests`,
+  `docker-build`, `container-scan`, `docker-promote`) do not extend it, so
+  they never install Node dependencies.
 
 ## Health contract
 
@@ -245,6 +322,112 @@ Distroless constraints to know before debugging:
 - Debugging relies on `docker logs` (the startup line and uncaught errors) or
   an ephemeral debug container attached to the running one.
 
+### Image digest identity
+
+buildah normalizes the image manifest on every copy, measured on the pinned
+`buildah/stable:v1.41.5` image: the storage-record digest
+(`buildah inspect --format '{{.FromImageDigest}}'`), the digest of an exported
+Docker archive, and the digest the registry retains are three different
+values. The authoritative identity is therefore what the registry retains,
+which `buildah push --digestfile` reports — verified against a live registry's
+`Docker-Content-Digest` during the trial:
+
+| measured hop                                    | digest              |
+| ----------------------------------------------- | ------------------- |
+| storage record of the built image               | `bf6ec2a7…`         |
+| manifest in an exported `docker-archive`        | `45d9ded2…`         |
+| manifest in an exported `oci-archive`           | `83ee873d…`         |
+| registry `Docker-Content-Digest` after the push | `83ee873d…`         |
+| `buildah push --digestfile` content             | `83ee873d…` (equal) |
+
+The pipeline flow is **stage → scan → promote**: the build job pushes the image
+to `<registry image path>:staging`, records the registry-retained digest in
+`reports/image-digest.txt` and `reports/image.env`, the scan job scans
+`<registry image path>@sha256:<digest>` from the registry, and the promotion
+job — only after the scan passed — pulls the staged image **by digest** and
+publishes it under `<registry image path>:<commit SHA>`, re-reading the
+retained digest and failing closed on any mismatch. Every step after the
+staging push addresses the image by digest, so the floating `staging` tag is
+only the intra-pipeline handoff.
+
+Local verification commands (executed during the trial; in CI the registry
+credentials are the per-job ephemeral `CI_REGISTRY_USER` /
+`CI_REGISTRY_PASSWORD` GitLab provides, and `ci/docker-build.sh` reads them
+from the environment):
+
+```sh
+# a throwaway TLS registry (digest-pinned image, self-signed CA)
+docker run -d --name trial-registry -p 127.0.0.1:5000:5000 \
+  -e REGISTRY_HTTP_ADDR=0.0.0.0:5000 \
+  -e REGISTRY_HTTP_TLS_CERTIFICATE=/certs/registry.crt \
+  -e REGISTRY_HTTP_TLS_KEY=/certs/registry.key \
+  -v "$PWD/reports/format-trial/tls:/certs:ro" \
+  registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+
+# the real build script inside the pinned buildah image; SSL_CERT_FILE trusts
+# the trial CA without touching the image, and the storage stays in reports/
+docker run --rm --network host --cap-add SYS_ADMIN --cap-add SYS_RESOURCE \
+  --security-opt apparmor=unconfined \
+  -e CONTAINERS_STORAGE_CONF=/work/reports/format-trial/storage-build.conf \
+  -e SSL_CERT_FILE=/work/reports/format-trial/tls/registry.crt \
+  -e BUILDAH_ISOLATION=chroot \
+  -e CI_REGISTRY=localhost:5000 \
+  -e CI_REGISTRY_IMAGE=localhost:5000/trial/build \
+  -e CI_REGISTRY_USER=ci-user \
+  -e CI_REGISTRY_PASSWORD="<per-job ephemeral password>" \
+  -v "$PWD:/work" -w /work \
+  "$(grep '^BUILDAH_IMAGE=' ci/tool-images.env | cut -d= -f2-)" \
+  sh ./ci/docker-build.sh
+
+# the ground truth: the digest the registry retained for the staged image
+curl -sI --cacert reports/format-trial/tls/registry.crt \
+  "https://localhost:5000/v2/trial/build/manifests/staging" \
+  -H "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
+```
+
+### Container scan verification (real scanner)
+
+Executed against the pinned `aquasec/trivy:0.76.2` image and the trial registry
+above. The staged sample carries two `fix_deferred` HIGH findings from the
+distroless base (`libssl3t64`, no fixed package yet); the OpenVEX statement
+that justifies them must name the affected **package PURLs** — image-level
+product identifiers do not match:
+
+```json
+{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "statements": [
+    {
+      "vulnerability": { "name": "CVE-2026-107494" },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libssl3t64@3.5.9-1~deb13u1?arch=amd64&distro=debian-13.8"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path"
+    }
+  ]
+}
+```
+
+```sh
+# the real gate against the staged digest: the VEX-justified image exits 0
+# with reports/trivy-image.sarif holding every severity (61 findings);
+# the helper is the trial wiring of the per-job variables (reports/ is
+# gitignored) and calls ci/container-scan.sh
+docker run --rm --network host \
+  -e SSL_CERT_FILE=/work/reports/format-trial/tls/registry.crt \
+  -e VEX_FILE=/work/reports/format-trial/vex3.json \
+  --entrypoint sh \
+  "$(grep '^TRIVY_IMAGE=' ci/tool-images.env | cut -d= -f2-)" \
+  reports/format-trial/run-scan.sh
+
+# a deliberately vulnerable base (debian:11, pulled by digest, built and
+# staged the same way) blocks: exit non-zero, 129 HIGH/CRITICAL entries in
+# reports/trivy-image.sarif, and no promotion job runs
+```
+
 ### Refreshing a pinned image digest
 
 Every base image is referenced as `tag@sha256:<digest>`; a bare tag is refused
@@ -252,25 +435,40 @@ by `ci/check-digests.sh`. To update a pin:
 
 1. Resolve the new digest:
    `docker buildx imagetools inspect <registry/image:tag>` and read the
-   multi-arch index `Digest`.
+   multi-arch index `Digest` (for quay.io images the registry's manifest
+   endpoint `GET /v2/<name>/manifests/<tag>` with the index Accept header
+   works too; verify by hashing the returned index body).
 2. Update the reference — the two `ARG` pins at the top of the `Dockerfile`
    (build stage, distroless runtime), the entry in `ci/tool-images.env`
-   (Semgrep, Kingfisher, Trivy — `aquasec/trivy` serves the `sca` and `iac`
-   jobs), or every job `image:` line in `.gitlab-ci.yml` that reuses the Node
-   build image — and commit the change for review.
+   (Semgrep, Kingfisher, Trivy — `aquasec/trivy` serves the `sca`, `iac` and
+   `container-scan` jobs; buildah serves the `docker-build` and
+   `docker-promote` jobs), or every job `image:` line in `.gitlab-ci.yml`
+   that reuses the Node build image — and commit the change for review.
 3. Re-run the gates it feeds: `ci/check-digests.sh`, `pnpm lint`,
    `pnpm typecheck`, `pnpm test`, `pnpm build`, then rebuild the image and
    rerun the scanners without a baseline (`ci/secrets.sh`, `ci/sast.sh`):
    full history for secrets, whole tree for static analysis. For a Trivy
    bump, rerun both Trivy gates inside the new pinned image
-   (`ci/sca.sh` with a prefetched `TRIVY_CACHE_DIR`, `ci/iac.sh`) — clean on
-   this repository — and once on a deliberately vulnerable lockfile and a
-   deliberately misconfigured Dockerfile, so the verdict path is proven
-   against the new scanner version.
+   (`ci/sca.sh` with a prefetched `TRIVY_CACHE_DIR`, `ci/iac.sh`, and
+   `ci/container-scan.sh` against a staged image, with the trial commands
+   above) — clean on this repository — and once on a deliberately vulnerable
+   lockfile, a deliberately misconfigured Dockerfile and a deliberately
+   vulnerable base image, so the verdict path is proven against the new
+   scanner version. For a buildah bump, re-run the build, the scan and the
+   promotion against the trial registry (the commands above): the recorded
+   digest must equal the registry's `Docker-Content-Digest` at both the
+   staging push and the promotion, and the promotion must refuse a mismatched
+   digest. After any base-image bump, re-review `vex/openvex.json`: the
+   statements name the affected package PURLs of the shipped base version and
+   must be re-justified (or dropped, letting the gate speak) against the new
+   package inventory.
 
 Local scanner binaries follow the same discipline through `mise.toml`: bump
 the version (and checksum, where the backend supports one), run
 `mise install`, and re-run the hooks. Semgrep rules are refreshed by bumping
 `SEMGREP_RULES_SHA` in `ci/semgrep-rules.list` (or letting the floating pin
 re-resolve after its 3-day cache window) and re-running `ci/sast.sh` without
-a baseline (whole-tree scan).
+a baseline (whole-tree scan). `vexctl` (OpenVEX authoring for
+`vex/openvex.json`) is mise-pinned through the aqua backend, which verifies
+the GitHub release checksums; the deferred supply-chain stage will attest
+these statements in CI.

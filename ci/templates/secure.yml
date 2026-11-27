@@ -1,0 +1,60 @@
+# Stage: secure — scan the staged image by digest, then promote it to the
+# published `<commit SHA>` tag only when the scan passed (design D1, D2). The
+# promotion runs only when the scan succeeded (`needs:` edge), and both jobs
+# consume the digest the build job recorded (dotenv artifact), never the
+# `staging` tag.
+
+container-scan:
+  stage: secure
+  # The Trivy image's ENTRYPOINT is `trivy`, which would swallow the job's
+  # shell (`trivy sh -c ...`). Clear it so the script runs in sh.
+  image:
+    name: $TRIVY_IMAGE
+    entrypoint: [""]
+  needs: [docker-build, vuln-db]
+  dependencies: [docker-build]
+  variables:
+    TRIVY_CACHE_DIR: ".trivycache"
+    # The justification for findings that block unless a VEX statement covers
+    # them: the committed statements name the affected package PURLs (an
+    # image-level product id does not match — see README, "Container scan
+    # verification"). The script fails closed when the file is unreadable.
+    VEX_FILE: "vex/openvex.json"
+  cache:
+    # A `needs:` edge does not transfer a cache, so the scan pulls the same
+    # trivy-db key the vuln-db job pushes (as sca does).
+    key: trivy-db
+    paths:
+      - .trivycache/
+    policy: pull
+  script:
+    - ci/container-scan.sh
+  artifacts:
+    when: always
+    paths:
+      - reports/trivy-image.sarif
+
+docker-promote:
+  stage: secure
+  # buildah's entrypoint would swallow the job's shell — cleared so the
+  # script runs in sh.
+  image:
+    name: $BUILDAH_IMAGE
+    entrypoint: [""]
+  # The promotion runs only when the scan passed; `dependencies` limits the
+  # received artifacts to the digest, not the scan reports.
+  needs: [docker-build, container-scan]
+  dependencies: [docker-build]
+  variables:
+    # buildah cannot stack overlayfs on the (overlayfs) job root, and chroot
+    # isolation needs no extra runner capabilities (design D4). The script
+    # scopes the storage roots under the project directory.
+    STORAGE_DRIVER: vfs
+    BUILDAH_ISOLATION: chroot
+  script:
+    - ci/docker-promote.sh
+  artifacts:
+    when: always
+    paths:
+      - reports/pushed-image-digest.txt
+      - reports/pushed-image.env

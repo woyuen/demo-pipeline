@@ -15,6 +15,7 @@ NODE_IMAGE=node:26.13.1-bookworm-slim$DIGEST
 SEMGREP_IMAGE=semgrep/semgrep:1.187.0$DIGEST
 KINGFISHER_IMAGE=ghcr.io/mongodb/kingfisher:2.6.0$DIGEST
 TRIVY_IMAGE=aquasec/trivy:0.76.2$DIGEST
+BUILDAH_IMAGE=quay.io/buildah/stable:v1.41.5$DIGEST
 EOF
 }
 
@@ -55,6 +56,20 @@ Describe 'ci/check-digests.sh'
     When run env CI_TOOL_IMAGES_FILE="$TOOL_IMAGES" DOCKERFILE_PATH="$DOCKERFILE" sh "$GUARD"
     The status should be failure
     The stderr should include "missing pinned image entry"
+  End
+
+  It 'rejects a missing BUILDAH_IMAGE entry'
+    printf 'NODE_IMAGE=node:26.13.1-bookworm-slim%s\nSEMGREP_IMAGE=semgrep/semgrep:1.187.0%s\nKINGFISHER_IMAGE=ghcr.io/mongodb/kingfisher:2.6.0%s\nTRIVY_IMAGE=aquasec/trivy:0.76.2%s\n' "$DIGEST" "$DIGEST" "$DIGEST" "$DIGEST" >"$TOOL_IMAGES"
+    When run env CI_TOOL_IMAGES_FILE="$TOOL_IMAGES" DOCKERFILE_PATH="$DOCKERFILE" sh "$GUARD"
+    The status should be failure
+    The stderr should include "BUILDAH_IMAGE"
+  End
+
+  It 'rejects a bare-tag BUILDAH_IMAGE entry'
+    printf 'BUILDAH_IMAGE=quay.io/buildah/stable:latest\n' >>"$TOOL_IMAGES"
+    When run env CI_TOOL_IMAGES_FILE="$TOOL_IMAGES" DOCKERFILE_PATH="$DOCKERFILE" sh "$GUARD"
+    The status should be failure
+    The stderr should include "BUILDAH_IMAGE"
   End
 
   It 'rejects an unresolvable ARG in a Dockerfile FROM line'

@@ -9,3 +9,7 @@
 "pipx:check-jsonschema" = "0.39.0"
 # Shell script test runner (spec/), aqua-pinned like the other binaries.
 shellspec = "0.28.1"
+# OpenVEX statement authoring for vex/openvex.json: hand-added justifications
+# for image findings (the deferred supply-chain stage will attest them in CI).
+# The aqua backend verifies the release checksums.
+"aqua:openvex/vexctl" = "0.4.4"

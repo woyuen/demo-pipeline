@@ -1,0 +1,29 @@
+{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "statements": [
+    {
+      "vulnerability": { "name": "CVE-2026-107494" },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libssl3t64@3.5.9-1~deb13u1?arch=amd64&distro=debian-13.8"
+        },
+        { "@id": "pkg:deb/debian/libssl3t64" }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "detail": "OpenSSL QUIC issue (upstream severity Low): a malicious remote QUIC peer can trigger unbounded memory allocation. The statement is reviewed when the base image is refreshed: the product is the demo-pipeline image, whose runtime is Node 26 with Express serving HTTP/1.1 over TCP; OpenSSL's QUIC server code path is never executed, and the process terminates no TLS itself. Debian 13 shipped openssl 3.5.9-1~deb13u1 with the fix (3.5.10) deferred by the maintainer; this statement applies to the shipped version and is re-reviewed on every base-image digest bump."
+    },
+    {
+      "vulnerability": { "name": "CVE-2026-124709" },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libssl3t64@3.5.9-1~deb13u1?arch=amd64&distro=debian-13.8"
+        },
+        { "@id": "pkg:deb/debian/libssl3t64" }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "detail": "OpenSSL QUIC-server issue (upstream severity Low): unbounded memory retention for rejected QUIC streams, reachable by a remote client that completes a QUIC handshake. The statement is reviewed when the base image is refreshed: the product is the demo-pipeline image, whose runtime is Node 26 with Express serving HTTP/1.1 over TCP; OpenSSL's QUIC server code path is never executed, and the process terminates no TLS itself. Debian 13 shipped openssl 3.5.9-1~deb13u1 with the fix (3.5.10) deferred by the maintainer; this statement applies to the shipped version and is re-reviewed on every base-image digest bump."
+    }
+  ]
+}

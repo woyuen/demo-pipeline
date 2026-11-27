@@ -10,6 +10,11 @@ coverage/
 reports/
 .semgrep-cache*/
 
+# CI image artifact: the OCI layout the docker-build job exports and the
+# later jobs load (design D2); produced by every pipeline and locally by the
+# build script.
+.image-artifact/
+
 # Local runtime artifacts
 *.log
 *.db
