@@ -16,7 +16,21 @@ SEMGREP_IMAGE=semgrep/semgrep:1.187.0$DIGEST
 KINGFISHER_IMAGE=ghcr.io/mongodb/kingfisher:2.6.0$DIGEST
 TRIVY_IMAGE=aquasec/trivy:0.76.2$DIGEST
 BUILDAH_IMAGE=quay.io/buildah/stable:v1.41.5$DIGEST
+ALPINE_IMAGE=alpine:3.24.2$DIGEST
 EOF
+}
+
+# write_tool_images_without NAME: a valid fixture minus one required entry.
+write_tool_images_without() {
+  write_valid_tool_images "$TOOL_IMAGES"
+  grep -v "^$1=" "$TOOL_IMAGES" >"$TOOL_IMAGES.filtered"
+  mv "$TOOL_IMAGES.filtered" "$TOOL_IMAGES"
+}
+
+# append_tool_image ENTRY: a valid fixture plus one extra (bad) entry.
+append_tool_image() {
+  write_valid_tool_images "$TOOL_IMAGES"
+  printf '%s\n' "$1" >>"$TOOL_IMAGES"
 }
 
 write_valid_dockerfile() {
@@ -77,5 +91,27 @@ Describe 'ci/check-digests.sh'
     When run env CI_TOOL_IMAGES_FILE="$TOOL_IMAGES" DOCKERFILE_PATH="$DOCKERFILE" sh "$GUARD"
     The status should be failure
     The stderr should include "unresolvable"
+  End
+
+  It 'rejects a missing ALPINE_IMAGE entry'
+    write_tool_images_without ALPINE_IMAGE
+    When run env CI_TOOL_IMAGES_FILE="$TOOL_IMAGES" DOCKERFILE_PATH="$DOCKERFILE" sh "$GUARD"
+    The status should be failure
+    The stderr should include "missing pinned image entry: ALPINE_IMAGE"
+  End
+
+  It 'rejects a bare-tag ALPINE_IMAGE entry'
+    append_tool_image 'ALPINE_IMAGE=alpine:latest'
+    When run env CI_TOOL_IMAGES_FILE="$TOOL_IMAGES" DOCKERFILE_PATH="$DOCKERFILE" sh "$GUARD"
+    The status should be failure
+    The stderr should include "malformed pinned image for ALPINE_IMAGE"
+    The stderr should include "alpine:latest"
+  End
+
+  It 'rejects a malformed ALPINE_IMAGE digest'
+    append_tool_image "ALPINE_IMAGE=alpine:3.24.2@sha256:$(printf 'a%.0s' $(seq 1 63))"
+    When run env CI_TOOL_IMAGES_FILE="$TOOL_IMAGES" DOCKERFILE_PATH="$DOCKERFILE" sh "$GUARD"
+    The status should be failure
+    The stderr should include "malformed pinned image for ALPINE_IMAGE"
   End
 End

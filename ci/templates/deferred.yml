@@ -1,9 +1,10 @@
-# Stages: package and secure — deferred jobs.
+# Stages: package and secure — the deferred jobs.
 #
-# Tooling for these stages is not implemented yet. Each job is declared in its
-# final position but never scheduled (job-level `rules: [{ when: never }]`), so
-# a green pipeline stays green. The comment names the artifact it will produce.
-# Their tool images are intentionally NOT pinned in ci/tool-images.env yet.
+# Tooling for these jobs is not implemented yet. Each job is declared in its
+# final position but never scheduled (job-level `rules: [{ when: never }]`),
+# so a green pipeline stays green. The comment names the artifact it will
+# produce. DAST is the only deferred job left; its tool image is
+# intentionally NOT pinned in ci/tool-images.env yet.
 
 # OWASP ZAP baseline passive scan. Final artifact: the ZAP report.
 dast:
@@ -12,12 +13,3 @@ dast:
     - when: never
   script:
     - 'echo "TODO: OWASP ZAP baseline scan -> ZAP report (not implemented yet)" >&2; exit 1'
-
-# Syft SBOM (SPDX + CycloneDX), VEX (OpenVEX + CycloneDX VEX) and Cosign
-# attestation + signature linked to the image digest.
-supply-chain:
-  stage: secure
-  rules:
-    - when: never
-  script:
-    - 'echo "TODO: Syft SBOM (SPDX + CycloneDX), VEX (OpenVEX + CycloneDX VEX), Cosign attestation + signature (not implemented yet)" >&2; exit 1'

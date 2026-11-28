@@ -1,0 +1,52 @@
+#!/bin/sh
+# Grype vulnerability-database prefetch (design D6): makes Grype's
+# vulnerability database available to the supply-chain gate, so the matcher
+# never downloads one itself. The database is downloaded into
+# $GRYPE_DB_CACHE_DIR only when the cache holds no stamp or the stamp is
+# older than 18 hours; a successful download writes the stamp
+# (.grype-db-fetched, epoch seconds) beside the database. A failed download
+# leaves no stamp and fails the job, so the next run retries.
+# The job applies no severity threshold of its own: it only makes the
+# database available.
+# The 18-hour window is evaluated with the `date` command found on PATH,
+# which keeps the window hermetically testable. Grype reads its cache
+# location from the same GRYPE_DB_CACHE_DIR variable, so the download is the
+# bare `grype db update`.
+set -eu
+
+cd "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+
+cache_dir=${GRYPE_DB_CACHE_DIR:-}
+if [ -z "$cache_dir" ]; then
+  echo "grype-db: GRYPE_DB_CACHE_DIR is not set" >&2
+  exit 1
+fi
+if ! command -v grype >/dev/null 2>&1; then
+  echo "grype-db: command 'grype' is not available" >&2
+  exit 1
+fi
+
+stamp=$cache_dir/.grype-db-fetched
+max_age=64800  # 18 hours, in seconds: a daily pipeline downloads once.
+
+mkdir -p "$cache_dir"
+now=$(date +%s)
+fetched=0
+if [ -f "$stamp" ]; then
+  fetched=$(cat "$stamp" 2>/dev/null || true)
+  case $fetched in
+    '' | *[!0-9]*) fetched=0 ;;  # a corrupt stamp is as good as none
+  esac
+fi
+age=$((now - fetched))
+if [ "$age" -lt "$max_age" ]; then
+  echo "grype-db: cached vulnerability database is fresh (age ${age}s < 18h); no download"
+  exit 0
+fi
+
+if ! grype db update; then
+  echo "grype-db: downloading the vulnerability database failed" >&2
+  exit 1
+fi
+date +%s >"$stamp"
+echo "grype-db: vulnerability database refreshed in $cache_dir"

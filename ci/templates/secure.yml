@@ -34,6 +34,83 @@ container-scan:
     paths:
       - reports/trivy-image.sarif
 
+# Stage: secure — the supply-chain evidence (design D3): three sequential
+# jobs against the staged digest, one mode of ci/supply-chain.sh each. Syft
+# catalogues the SBOM (SPDX + CycloneDX), Grype produces the OpenVEX from the
+# committed statements with the prefetched database, and Cosign attests the
+# three documents and signs the digest, verifying offline. Every job fails
+# closed; the needs: chain means a failed job prevents every later one from
+# starting, and the promotion runs only when all of them passed. All three
+# run on the pinned Alpine base with their tool installed at job start from
+# a checksum-verified release (design D8), and publish their evidence even
+# when they fail (when: always), so a failing gate keeps its evidence.
+
+supply-chain-sbom:
+  stage: secure
+  image: $ALPINE_IMAGE
+  before_script:
+    - ci/install-syft.sh
+  needs: [docker-build]
+  dependencies: [docker-build]
+  script:
+    - ci/supply-chain.sh sbom
+  artifacts:
+    when: always
+    paths:
+      - reports/sbom.spdx.json
+      - reports/sbom.cdx.json
+      - reports/sbom.syft.json
+
+supply-chain-vex:
+  stage: secure
+  image: $ALPINE_IMAGE
+  before_script:
+    - ci/install-grype.sh
+  # The matcher never contacts the registry: it consumes the catalogue the
+  # sbom job produced (validated against the recorded digest) and the
+  # grype-db prefetch through the shared cache, pulled only. It cross-checks
+  # its findings against the container scan's report: a HIGH/CRITICAL the
+  # container scan did not report blocks.
+  needs: [docker-build, grype-db, container-scan, supply-chain-sbom]
+  dependencies: [docker-build, container-scan, supply-chain-sbom]
+  variables:
+    GRYPE_DB_CACHE_DIR: ".grypedb"
+    VEX_FILE: "vex/openvex.json"
+    TRIVY_SARIF: "reports/trivy-image.sarif"
+  cache:
+    key: grype-db
+    paths:
+      - .grypedb/
+    policy: pull
+  script:
+    - ci/supply-chain.sh vex
+  artifacts:
+    when: always
+    paths:
+      - reports/grype.json
+      - reports/grype.cdx.json
+      - reports/grype.sarif
+      - reports/vex.openvex.json
+
+supply-chain-sign:
+  stage: secure
+  image: $ALPINE_IMAGE
+  before_script:
+    - ci/install-cosign.sh
+  # Re-validates every document it received before attesting anything;
+  # publishes the public key and the attestation bundles even on failure.
+  needs: [docker-build, supply-chain-sbom, supply-chain-vex]
+  dependencies: [docker-build, supply-chain-sbom, supply-chain-vex]
+  variables:
+    VEX_FILE: "vex/openvex.json"
+  script:
+    - ci/supply-chain.sh sign
+  artifacts:
+    when: always
+    paths:
+      - reports/cosign.pub
+      - reports/cosign-*.bundle.json
+
 docker-promote:
   stage: secure
   # buildah's entrypoint would swallow the job's shell — cleared so the
@@ -41,9 +118,10 @@ docker-promote:
   image:
     name: $BUILDAH_IMAGE
     entrypoint: [""]
-  # The promotion runs only when the scan passed; `dependencies` limits the
-  # received artifacts to the digest, not the scan reports.
-  needs: [docker-build, container-scan]
+  # The promotion runs only when the scan AND the complete signed supply-chain
+  # evidence passed; `dependencies` limits the received artifacts to the
+  # digest, not the scan reports.
+  needs: [docker-build, container-scan, supply-chain-sign]
   dependencies: [docker-build]
   variables:
     # buildah cannot stack overlayfs on the (overlayfs) job root, and chroot
