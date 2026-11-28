@@ -59,6 +59,30 @@ image_for() {
   printf '%s\n' "$_ref"
 }
 
+# tool_version NAME
+# Reads NAME_VERSION (for example SYFT_VERSION) from ci/tool-versions.list and
+# prints it. Fails, naming the entry, when the file or the entry is missing,
+# or the value is malformed (a release version is digits separated by dots).
+tool_version() {
+  _name=$1
+  _var=${_name}_VERSION
+  _file=$CI_REPO_ROOT/ci/tool-versions.list
+  if [ ! -f "$_file" ] || [ ! -r "$_file" ]; then
+    echo "missing tool version file: $_file" >&2
+    return 1
+  fi
+  _v=$(grep -E "^${_var}=" "$_file" | tail -n 1 | cut -d= -f2-)
+  if [ -z "$_v" ]; then
+    echo "missing tool version: $_var in ci/tool-versions.list" >&2
+    return 1
+  fi
+  if ! printf '%s\n' "$_v" | grep -Eq '^[0-9]+(\.[0-9]+)*$'; then
+    echo "malformed tool version for $_var in ci/tool-versions.list: '$_v'" >&2
+    return 1
+  fi
+  printf '%s\n' "$_v"
+}
+
 # --- Trivy gate helpers (design D1, D2, D5, D6) ----------------------------
 
 # TRIVY_BLOCKING_SEVERITY: the severities whose findings block, shared by both

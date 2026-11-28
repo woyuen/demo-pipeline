@@ -32,6 +32,30 @@ check-digests:
   script:
     - ci/check-digests.sh
 
+# Grype vulnerability-database prefetch for the supply-chain gate (design
+# D6): downloads the Grype vulnerability database once per 18-hour window
+# into .grypedb/ and shares it with the supply-chain jobs through the
+# grype-db cache (a `needs:` edge does not transfer a cache, so the vex job
+# pulls the same key itself). The job runs on the pinned Alpine base with
+# Grype installed at job start from its checksum-verified release (design
+# D8). It applies no severity threshold of its own: it only makes the
+# database available, and its failure fails the pipeline. No artifacts.
+
+grype-db:
+  stage: check
+  image: $ALPINE_IMAGE
+  before_script:
+    - ci/install-grype.sh
+  variables:
+    GRYPE_DB_CACHE_DIR: ".grypedb"
+  script:
+    - ci/grype-db.sh
+  cache:
+    key: grype-db
+    paths:
+      - .grypedb/
+    policy: pull-push
+
 # Trivy IaC/config scan over the build and deployment configuration shipped
 # with the build (Dockerfile, pipeline definitions, migration SQL). Uses
 # bundled checks, so it needs no vulnerability database and declares no

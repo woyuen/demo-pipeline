@@ -1,0 +1,9 @@
+# Single source of the supply-chain tool release versions (design D8): the
+# Syft, Grype and Cosign binaries are installed at job start by ci/install-*.sh
+# from their GitHub releases, verified against each release's published
+# checksums file. The versions are consumed only by those scripts; updating a
+# version is an explicit, reviewable change that re-runs every gate it feeds
+# (README, "Refreshing a pinned image digest").
+SYFT_VERSION=1.57.2
+GRYPE_VERSION=0.122.1
+COSIGN_VERSION=2.6.5
