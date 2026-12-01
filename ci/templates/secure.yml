@@ -4,22 +4,54 @@
 # consume the digest the build job recorded (dotenv artifact), never the
 # `staging` tag.
 
-container-scan:
+# Container-scan preparation (design D1): validates the recorded digest from
+# the build contract, the registry path and per-job credentials, the
+# prefetched database, the committed ignore file and the VEX input, and
+# writes the contract dotenv consumed by the container-scan job. Runs on the
+# pinned Python image; a `needs:` edge does not transfer a cache, so the
+# same trivy-db cache is declared here with a pull-only policy.
+container-scan-prepare:
   stage: secure
-  # The Trivy image's ENTRYPOINT is `trivy`, which would swallow the job's
-  # shell (`trivy sh -c ...`). Clear it so the script runs in sh.
-  image:
-    name: $TRIVY_IMAGE
-    entrypoint: [""]
+  image: $PYTHON_IMAGE
   needs: [docker-build, vuln-db]
   dependencies: [docker-build]
   variables:
     TRIVY_CACHE_DIR: ".trivycache"
     # The justification for findings that block unless a VEX statement covers
     # them: the committed statements name the affected package PURLs (an
-    # image-level product id does not match — see README, "Container scan
-    # verification"). The script fails closed when the file is unreadable.
+    # image-level product id does not match). The preparation validates the
+    # file and carries it into the contract as TRIVY_VEX_FILE; a missing or
+    # unreadable file fails the preparation closed.
     VEX_FILE: "vex/openvex.json"
+  cache:
+    key: trivy-db
+    paths:
+      - .trivycache/
+    policy: pull
+  script:
+    - PYTHONPATH=ci python3 -m gates.container_scan
+  artifacts:
+    reports:
+      dotenv: reports/container-scan.env
+
+# Scan the staged image by digest, through the execution wrapper (design D2,
+# D4): every value comes from the preparation's contract or the job
+# environment, always quoted. The VEX input is the committed statements
+# (vex/openvex.json), whose package PURLs justify findings an image-level
+# product id would not match. Runs after the preparation job (`needs`
+# guarantees ordering) and blocks on CRITICAL/HIGH findings that no VEX
+# statement justifies. Produces reports/trivy-image.sarif, kept even on
+# failure. The image's ENTRYPOINT is `trivy` — cleared so the script runs in
+# sh.
+container-scan:
+  stage: secure
+  image:
+    name: $TRIVY_IMAGE
+    entrypoint: [""]
+  needs: [docker-build, container-scan-prepare]
+  dependencies: [container-scan-prepare]
+  variables:
+    TRIVY_CACHE_DIR: ".trivycache"
   cache:
     # A `needs:` edge does not transfer a cache, so the scan pulls the same
     # trivy-db key the vuln-db job pushes (as sca does).
@@ -28,32 +60,49 @@ container-scan:
       - .trivycache/
     policy: pull
   script:
-    - ci/container-scan.sh
+    - ci/run-container-scan.sh
   artifacts:
     when: always
     paths:
       - reports/trivy-image.sarif
 
 # Stage: secure — the supply-chain evidence (design D3): three sequential
-# jobs against the staged digest, one mode of ci/supply-chain.sh each. Syft
-# catalogues the SBOM (SPDX + CycloneDX), Grype produces the OpenVEX from the
-# committed statements with the prefetched database, and Cosign attests the
+# preparation → execution job pairs against the staged digest. Syft
+# catalogues the SBOM (SPDX + CycloneDX), Grype matches with the committed
+# statements and the prefetched database, and Cosign attests the
 # three documents and signs the digest, verifying offline. Every job fails
 # closed; the needs: chain means a failed job prevents every later one from
-# starting, and the promotion runs only when all of them passed. All three
-# run on the pinned Alpine base with their tool installed at job start from
-# a checksum-verified release (design D8), and publish their evidence even
-# when they fail (when: always), so a failing gate keeps its evidence.
+# starting, and the promotion runs only when all of them passed. The
+# executions run on the pinned Alpine base with their tool installed at job
+# start from a checksum-verified release (design D8), and publish their
+# evidence even when they fail (when: always), so a failing gate keeps its
+# evidence.
+
+# Supply-chain sbom preparation (design D1): validates the digest contract
+# and the registry variables, and writes the contract dotenv consumed by the
+# catalogue job. Runs on the pinned Python image.
+supply-chain-sbom-prepare:
+  stage: secure
+  image: $PYTHON_IMAGE
+  needs: [docker-build]
+  dependencies: [docker-build]
+  script:
+    - PYTHONPATH=ci python3 -m gates.supply_chain sbom
+  artifacts:
+    reports:
+      dotenv: reports/supply-chain-sbom.env
 
 supply-chain-sbom:
   stage: secure
   image: $ALPINE_IMAGE
   before_script:
     - ci/install-syft.sh
-  needs: [docker-build]
-  dependencies: [docker-build]
+  # The preparation must have passed (`needs` guarantees ordering) and its
+  # contract arrives as job variables; the credentials stay job environment.
+  needs: [docker-build, supply-chain-sbom-prepare]
+  dependencies: [docker-build, supply-chain-sbom-prepare]
   script:
-    - ci/supply-chain.sh sbom
+    - ci/run-sbom.sh
   artifacts:
     when: always
     paths:
@@ -61,16 +110,15 @@ supply-chain-sbom:
       - reports/sbom.cdx.json
       - reports/sbom.syft.json
 
-supply-chain-vex:
+# Supply-chain vex preparation (design D1): validates the catalogue the sbom
+# job produced (it must name the recorded digest), the committed VEX
+# statements, the prefetched database and the container scan's report, and
+# writes the contract dotenv consumed by the matcher job. Runs on the pinned
+# Python image; a `needs:` edge does not transfer a cache, so the same
+# grype-db cache is declared here with a pull-only policy.
+supply-chain-vex-prepare:
   stage: secure
-  image: $ALPINE_IMAGE
-  before_script:
-    - ci/install-grype.sh
-  # The matcher never contacts the registry: it consumes the catalogue the
-  # sbom job produced (validated against the recorded digest) and the
-  # grype-db prefetch through the shared cache, pulled only. It cross-checks
-  # its findings against the container scan's report: a HIGH/CRITICAL the
-  # container scan did not report blocks.
+  image: $PYTHON_IMAGE
   needs: [docker-build, grype-db, container-scan, supply-chain-sbom]
   dependencies: [docker-build, container-scan, supply-chain-sbom]
   variables:
@@ -83,7 +131,38 @@ supply-chain-vex:
       - .grypedb/
     policy: pull
   script:
-    - ci/supply-chain.sh vex
+    - PYTHONPATH=ci python3 -m gates.supply_chain vex
+  artifacts:
+    reports:
+      dotenv: reports/supply-chain-vex.env
+
+supply-chain-vex:
+  stage: secure
+  image: $ALPINE_IMAGE
+  before_script:
+    - ci/install-grype.sh
+  # The matcher never contacts the registry: it consumes the catalogue the
+  # sbom job produced (validated against the recorded digest by the
+  # preparation) and the grype-db prefetch through the shared cache, pulled
+  # only. The published OpenVEX is the committed document itself.
+  needs:
+    [
+      docker-build,
+      grype-db,
+      supply-chain-sbom-prepare,
+      supply-chain-sbom,
+      supply-chain-vex-prepare,
+    ]
+  dependencies: [docker-build, supply-chain-sbom, supply-chain-vex-prepare]
+  variables:
+    GRYPE_DB_CACHE_DIR: ".grypedb"
+  cache:
+    key: grype-db
+    paths:
+      - .grypedb/
+    policy: pull
+  script:
+    - ci/run-vex.sh
   artifacts:
     when: always
     paths:
@@ -92,24 +171,93 @@ supply-chain-vex:
       - reports/grype.sarif
       - reports/vex.openvex.json
 
+# Supply-chain sign preparation (design D1): validates every document
+# (format identity, digest naming, component reconciliation, the published
+# VEX equal to the committed one with non-empty statements), runs the
+# divergence cross-check against the container scan's report — a
+# HIGH/CRITICAL finding the scan did not report at all fails it, naming the
+# finding — and writes the contract dotenv consumed by the sign driver.
+# Runs on the pinned Python image; re-publishes the public key and the
+# attestation bundles even on failure happens in the driver (when: always).
+supply-chain-sign-prepare:
+  stage: secure
+  image: $PYTHON_IMAGE
+  needs: [docker-build, supply-chain-sbom, supply-chain-vex, container-scan]
+  dependencies:
+    [docker-build, supply-chain-sbom, supply-chain-vex, container-scan]
+  variables:
+    VEX_FILE: "vex/openvex.json"
+  script:
+    - PYTHONPATH=ci python3 -m gates.supply_chain sign
+  artifacts:
+    # The validated documents travel to the driver through this job: the
+    # driver attests exactly what the preparation validated, and its
+    # workspace can contain nothing else (the contract cannot carry files).
+    when: always
+    paths:
+      - reports/sbom.spdx.json
+      - reports/sbom.cdx.json
+      - reports/vex.openvex.json
+    reports:
+      dotenv: reports/supply-chain-sign.env
+
 supply-chain-sign:
   stage: secure
   image: $ALPINE_IMAGE
   before_script:
     - ci/install-cosign.sh
-  # Re-validates every document it received before attesting anything;
-  # publishes the public key and the attestation bundles even on failure.
-  needs: [docker-build, supply-chain-sbom, supply-chain-vex]
-  dependencies: [docker-build, supply-chain-sbom, supply-chain-vex]
-  variables:
-    VEX_FILE: "vex/openvex.json"
+  # The ephemeral private key must never cross a job boundary (artifact,
+  # log, or workspace): key generation, the three attestations, the
+  # signature, and the offline verification run in this single job, driven
+  # by the contract the preparation validated (design D6). The attested
+  # documents arrive through the preparation's artifacts — exactly the set
+  # it validated.
+  needs: [supply-chain-sign-prepare]
+  dependencies: [supply-chain-sign-prepare]
   script:
-    - ci/supply-chain.sh sign
+    - ci/run-sign.sh
   artifacts:
     when: always
     paths:
       - reports/cosign.pub
       - reports/cosign-*.bundle.json
+
+# Image promotion preparation (design D1): audits the complete evidence set
+# (every expected report exists and is non-empty) and the digest equality
+# between what the build recorded and what the scan consumed, then writes
+# the contract dotenv consumed by the docker-promote job. Runs on the
+# pinned Python image; failure prevents the promotion from running.
+docker-promote-prepare:
+  stage: secure
+  image: $PYTHON_IMAGE
+  # The one consumer that needs the complete evidence set: every evidence
+  # job's artifacts are downloaded (`when: always` keeps a failing gate's
+  # evidence published) and audited before any promotion happens.
+  needs:
+    - docker-build
+    - sast
+    - secrets
+    - sca
+    - iac
+    - container-scan
+    - supply-chain-sbom
+    - supply-chain-vex
+    - supply-chain-sign
+  dependencies:
+    - docker-build
+    - sast
+    - secrets
+    - sca
+    - iac
+    - container-scan
+    - supply-chain-sbom
+    - supply-chain-vex
+    - supply-chain-sign
+  script:
+    - PYTHONPATH=ci python3 -m gates.docker_promote
+  artifacts:
+    reports:
+      dotenv: reports/docker-promote.env
 
 docker-promote:
   stage: secure
@@ -118,11 +266,11 @@ docker-promote:
   image:
     name: $BUILDAH_IMAGE
     entrypoint: [""]
-  # The promotion runs only when the scan AND the complete signed supply-chain
-  # evidence passed; `dependencies` limits the received artifacts to the
-  # digest, not the scan reports.
-  needs: [docker-build, container-scan, supply-chain-sign]
-  dependencies: [docker-build]
+  # The promotion runs only when the audited evidence set passed
+  # (`needs` edge); the contract carries the staged digest and the published
+  # tag, so no other artifacts are received.
+  needs: [docker-promote-prepare]
+  dependencies: [docker-promote-prepare]
   variables:
     # buildah cannot stack overlayfs on the (overlayfs) job root, and chroot
     # isolation needs no extra runner capabilities (design D4). The script
@@ -130,7 +278,7 @@ docker-promote:
     STORAGE_DRIVER: vfs
     BUILDAH_ISOLATION: chroot
   script:
-    - ci/docker-promote.sh
+    - ci/run-docker-promote.sh
   artifacts:
     when: always
     paths:

@@ -73,23 +73,36 @@ context: |
   - Adding a dependency or a dormant skip is never an acceptable way to make a test pass.
 
   Pre-commit (lefthook)
-  - Fast hooks (staged files only): pnpm lint (Biome), Kingfisher secret scanning in
-    offline mode (pinned rules, no outbound calls), and Semgrep SAST (pinned config
-    revision), plus pnpm typecheck.
-  - Pre-push runs the fast gate: pnpm lint, pnpm typecheck, pnpm test, plus Kingfisher
-    and Semgrep. Heavy gates (Trivy, Syft, ZAP, Cosign) run in CI only.
+  - Fast hooks (staged files only): pnpm lint (Biome), ruff over the gate logic
+    (pnpm lint:py), Kingfisher secret scanning in offline mode (pinned rules,
+    no outbound calls) and Semgrep SAST (pinned config revision) — both
+    invoked through the committed local gate entry (ci/gates/local.py) that
+    chains the same preparation, tool, and verdict the pipeline jobs run —
+    plus pnpm typecheck.
+  - Pre-push runs the fast gate: pnpm lint, pnpm lint:py, pnpm typecheck,
+    pnpm test, plus Kingfisher and Semgrep through the local gate entry.
+    Heavy gates (Trivy, Syft, Cosign) run in CI only.
   - Hooks must never hide a failing check.
 
   CI pipeline
   - Target provider is GitLab CI, but pipeline logic is provider-agnostic:
-    provider-specific YAML is a thin adapter that only calls scripts in ci/ (plain shell)
-    and the pnpm scripts; wiring another provider (e.g. GitHub Actions) must require
-    no change to the scanning, SBOM, signing, or test steps themselves.
+    provider-specific YAML is a thin adapter that only calls the shared
+    wrappers under ci/ (the Python gate entry, the run-*.sh execution
+    wrappers, the installers) and the pnpm scripts; wiring another provider
+    (e.g. GitHub Actions) must require no change to the scanning, SBOM,
+    signing, or test steps themselves.
+  - Contract-driven gates: every tool-executing gate is preceded by a
+    preparation (Python on PYTHON_IMAGE) that validates its inputs, fails
+    closed naming what is missing, and writes a dotenv contract the
+    execution job consumes as injected variables. Contracts are single-line
+    KEY=VALUE data, never sourced, never secret; image references in them
+    are immutable identities. Blocking verdicts ride the tool's exit code;
+    evidence verdicts chain through the consuming preparation, whose audit
+    (the promotion's) checks the complete evidence set before publishing.
   - "Stages: SAST (Semgrep), SCA (Trivy with its vulnerability DB downloaded in a prior job
     and cached/passed explicitly), secret scanning (Kingfisher, offline), SBOM + VEX
     (Syft emits the SBOM in both SPDX and CycloneDX; VEX is produced in both OpenVEX and
-    CycloneDX VEX, and OpenVEX tooling filters Trivy findings), DAST (OWASP ZAP baseline
-    passive scan against the built image), signing (Cosign)."
+    CycloneDX VEX, and OpenVEX tooling filters Trivy findings), signing (Cosign)."
   - Target registry is the GitLab Container Registry; the registry is reached
     only through the provider adapter.
   - No long-lived registry credentials: every registry authentication (staging
@@ -98,8 +111,8 @@ context: |
     job and revokes when the job ends. The registry token endpoint
     authenticates HTTP Basic credentials only, so an OIDC id_token exchange
     for registry credentials is not supported by the platform; Cosign keyless
-    signing (the deferred supply-chain stage) still uses GitLab OIDC
-    id_tokens. Pipeline variables may hold configuration, never secrets or
+    signing stays out of scope (the in-step ephemeral key pair is the signing
+    path). Pipeline variables may hold configuration, never secrets or
     registry passwords.
   - The pipeline flow is stage, scan, promote: the build job pushes the image
     to <registry image path>:staging and records the digest the registry
@@ -109,18 +122,15 @@ context: |
     differs from the scanned one. The staged image sits in the access-
     controlled project registry during the scan window; the published
     reference never exists before the gate.
-  - Gate blocking policy: CRITICAL/HIGH findings from SCA (Trivy) and DAST (ZAP) block
+  - Gate blocking policy: CRITICAL/HIGH findings from SCA (Trivy) block
     unless a signed VEX statement justifies them; MEDIUM/LOW are reported without
     blocking. The gate exit codes and severity thresholds live in the provider-agnostic
-    ci/ scripts.
+    ci/ wrappers and gate modules.
   - OIDC trust is narrowed to the project and the default branch: the subject claim must
     identify this project and the protected/default branch (not a wildcard across
     projects or all refs), and the issuer/audience are fixed values documented in design.
   - SBOM (SPDX + CycloneDX) and VEX (OpenVEX + CycloneDX VEX) are attached to the image
     and signed with Cosign attestations, linked to the image digest.
-  - DAST is deterministic: the built image runs against a seeded fixture database on a
-    fixed port, the pipeline waits on a health check before scanning, and ZAP's baseline
-    passive scan targets only those routes.
 
   Container images (including tool images)
   - Every pulled image is referenced by immutable identity: human-readable tag PLUS
@@ -150,7 +160,7 @@ context: |
 rules:
   proposal:
     - State explicitly what the pipeline and the product do NOT cover (out of scope).
-    - Every security tool introduced (Semgrep, Trivy, Kingfisher, Syft, ZAP, Cosign) must name the artifact it produces.
+    - Every security tool introduced (Semgrep, Trivy, Kingfisher, Syft, Cosign) must name the artifact it produces.
     - Mark any change to an existing public API route as BREAKING.
   specs:
     - The API contract (routes, payloads, status codes, machine-readable error format) is defined here before implementation; the context fixes only the domain and its security behaviors.

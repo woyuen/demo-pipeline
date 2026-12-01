@@ -5,6 +5,19 @@
 # addressed by digest everywhere after this push. No image layers are
 # uploaded as artifacts.
 
+# Image build preparation (design D1): validates the build inputs (the
+# registry variables, the Dockerfile) and writes the contract dotenv
+# consumed by the docker-build job. Runs on the pinned Python image;
+# failure prevents the build job from running.
+docker-build-prepare:
+  stage: package
+  image: $PYTHON_IMAGE
+  script:
+    - PYTHONPATH=ci python3 -m gates.docker_build
+  artifacts:
+    reports:
+      dotenv: reports/docker-build.env
+
 docker-build:
   stage: package
   # buildah's entrypoint would swallow the job's shell — cleared so the
@@ -12,6 +25,11 @@ docker-build:
   image:
     name: $BUILDAH_IMAGE
     entrypoint: [""]
+  # The preparation must have passed (`needs` guarantees ordering) and its
+  # contract arrives as job variables; the registry credentials stay job
+  # environment, never a contract.
+  needs: [docker-build-prepare]
+  dependencies: [docker-build-prepare]
   variables:
     # buildah cannot stack overlayfs on the (overlayfs) job root, and chroot
     # isolation needs no extra runner capabilities (design D4). The script
@@ -19,7 +37,7 @@ docker-build:
     STORAGE_DRIVER: vfs
     BUILDAH_ISOLATION: chroot
   script:
-    - ci/docker-build.sh
+    - ci/run-docker-build.sh
   artifacts:
     when: always
     paths:

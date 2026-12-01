@@ -3,12 +3,13 @@
 # does not support checksum verification, so these pins are version-only;
 # versions are kept at parity with the CI images.
 [tools]
+# Local Python for the gate-logic tests (pytest) and the ruff lint: the same
+# 3.13 minor the CI gate jobs run in PYTHON_IMAGE (design D3).
+python = "3.13"
 "pipx:semgrep" = "1.187.0"
 "pipx:kingfisher-bin" = "2.6.0"
 # GitLab CI adapter schema validation (pre-commit, globbed to *gitlab-ci*.yml).
 "pipx:check-jsonschema" = "0.39.0"
-# Shell script test runner (spec/), aqua-pinned like the other binaries.
-shellspec = "0.28.1"
 # OpenVEX statement authoring for vex/openvex.json: hand-added justifications
 # for image findings (the deferred supply-chain stage will attest them in CI).
 # The aqua backend verifies the release checksums.

@@ -1,0 +1,596 @@
+"""The Semgrep rule-set builder (design D1, D4): revision resolution,
+the fetch-extract-stamp flow, and the security filter.
+
+Hermetic by construction: the clock and the fetcher are injected, the cache
+is a sandbox directory, and no test touches the network.
+"""
+
+import hashlib
+import io
+import os
+import re
+import shutil
+import subprocess
+import tarfile
+from pathlib import Path
+
+import pytest
+from gates import semgrep_rules
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+_NOW = 1_700_000_000
+_TTL_SECONDS = semgrep_rules.TTL_DAYS * 86_400
+_PINNED_SHA = "a" * 40
+_CACHED_SHA = "b" * 40
+_REFRESHED_SHA = "c" * 40
+_REFRESHED_DATE = "2026-11-30T12:00:00Z"
+_API_URL = "https://api.github.com/repos/semgrep/semgrep-rules/commits/main"
+
+_UPSTREAM_META = {
+    "sha": _REFRESHED_SHA,
+    "commit": {"committer": {"date": _REFRESHED_DATE}},
+}
+
+
+def _config(sha: str = "") -> semgrep_rules.RulesConfig:
+    return semgrep_rules.RulesConfig(
+        repo="https://github.com/semgrep/semgrep-rules",
+        sha=sha,
+        groups=("javascript", "typescript"),
+        technologies=("nodejs", "express"),
+    )
+
+
+def _stamp(cache: Path) -> Path:
+    return cache / "latest.sha"
+
+
+# --- revision resolution -----------------------------------------------------
+
+
+def test_pinned_sha_is_used_verbatim(tmp_path: Path) -> None:
+    def fetch(url: str) -> dict:
+        raise AssertionError(f"no fetch expected, got {url}")
+
+    sha, version = semgrep_rules.resolve_revision(
+        _config(_PINNED_SHA), tmp_path, _NOW, fetch
+    )
+    assert (sha, version) == (_PINNED_SHA, "pinned")
+    assert not _stamp(tmp_path).exists()
+
+
+def test_fresh_stamp_reuses_the_cached_sha(tmp_path: Path) -> None:
+    def fetch(url: str) -> dict:
+        raise AssertionError(f"no fetch expected, got {url}")
+
+    stamp = _stamp(tmp_path)
+    stamp.write_text(_CACHED_SHA + "\n", encoding="utf-8")
+    os.utime(stamp, (_NOW - 100, _NOW - 100))
+
+    sha, version = semgrep_rules.resolve_revision(_config(), tmp_path, _NOW, fetch)
+    assert (sha, version) == (_CACHED_SHA, "cached")
+    assert stamp.read_text(encoding="utf-8").strip() == _CACHED_SHA
+
+
+def test_stale_stamp_refreshes_through_the_injected_fetcher(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    urls: list[str] = []
+
+    def fetch(url: str) -> dict:
+        urls.append(url)
+        return _UPSTREAM_META
+
+    stamp = _stamp(tmp_path)
+    stamp.write_text(_CACHED_SHA + "\n", encoding="utf-8")
+    os.utime(stamp, (_NOW - _TTL_SECONDS - 1,) * 2)
+
+    sha, version = semgrep_rules.resolve_revision(_config(), tmp_path, _NOW, fetch)
+    assert (sha, version) == (_REFRESHED_SHA, _REFRESHED_DATE)
+    assert urls == [_API_URL]
+    assert stamp.read_text(encoding="utf-8").strip() == _REFRESHED_SHA
+    stderr = capsys.readouterr().err
+    assert f"resolved default branch to {_REFRESHED_SHA} ({_REFRESHED_DATE})" in stderr
+
+
+def test_fetch_failure_fails_closed_naming_the_source(tmp_path: Path) -> None:
+    def fetch(url: str) -> dict:
+        raise OSError("connection refused")
+
+    stamp = _stamp(tmp_path)
+    stamp.write_text(_CACHED_SHA + "\n", encoding="utf-8")
+    os.utime(stamp, (_NOW - _TTL_SECONDS - 1,) * 2)
+
+    with pytest.raises(
+        semgrep_rules.RulesError, match="unreachable rules source \\(api.github.com\\)"
+    ):
+        semgrep_rules.resolve_revision(_config(), tmp_path, _NOW, fetch)
+    # The stale stamp stays untouched: a failed resolution writes nothing.
+    assert stamp.read_text(encoding="utf-8").strip() == _CACHED_SHA
+
+
+def test_corrupt_stamp_is_treated_as_no_stamp(tmp_path: Path) -> None:
+    def fetch(url: str) -> dict:
+        assert url == _API_URL
+        return _UPSTREAM_META
+
+    stamp = _stamp(tmp_path)
+    stamp.write_text("not-a-sha\n", encoding="utf-8")
+    os.utime(stamp, (_NOW - 100, _NOW - 100))  # fresh mtime, invalid content
+
+    sha, version = semgrep_rules.resolve_revision(_config(), tmp_path, _NOW, fetch)
+    assert (sha, version) == (_REFRESHED_SHA, _REFRESHED_DATE)
+    assert stamp.read_text(encoding="utf-8").strip() == _REFRESHED_SHA
+
+
+# --- the rules configuration -------------------------------------------------
+
+
+def _write_list(path: Path, sha: str = _PINNED_SHA) -> None:
+    path.write_text(
+        "# comment lines are ignored\n"
+        "SEMGREP_RULES_REPO=https://github.com/semgrep/semgrep-rules\n"
+        f"SEMGREP_RULES_SHA={sha}\n"
+        'SEMGREP_RULES_GROUPS="javascript typescript"\n'
+        'SEMGREP_RULES_TECHNOLOGIES="nodejs express"\n',
+        encoding="utf-8",
+    )
+
+
+def test_config_loads_the_list_entries_quoted_or_bare(tmp_path: Path) -> None:
+    path = tmp_path / "semgrep-rules.list"
+    _write_list(path)
+    config = semgrep_rules.RulesConfig.load(path)
+    assert config.repo == "https://github.com/semgrep/semgrep-rules"
+    assert config.sha == _PINNED_SHA
+    assert config.groups == ("javascript", "typescript")
+    assert config.technologies == ("nodejs", "express")
+
+
+def test_config_loads_the_committed_list(tmp_path: Path) -> None:
+    config = semgrep_rules.RulesConfig.load(
+        REPO_ROOT / "ci" / "semgrep-rules.list"
+    )
+    assert config.repo == "https://github.com/semgrep/semgrep-rules"
+    assert re.fullmatch(r"[0-9a-f]{40}", config.sha)
+    assert config.groups == ("javascript", "typescript", "dockerfile", "generic", "yaml")
+    assert "nodejs" in config.technologies
+
+
+def test_config_fails_closed_on_a_malformed_entry(tmp_path: Path) -> None:
+    path = tmp_path / "semgrep-rules.list"
+    _write_list(path)
+    path.write_text(
+        "SEMGREP_RULES_REPO=https://github.com/semgrep/semgrep-rules\n"
+        "SEMGREP_RULES_SHA no equals sign\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(semgrep_rules.RulesError, match="malformed entry"):
+        semgrep_rules.RulesConfig.load(path)
+
+
+def test_config_fails_closed_on_a_non_https_repo(tmp_path: Path) -> None:
+    path = tmp_path / "semgrep-rules.list"
+    _write_list(path)
+    path.write_text(
+        "SEMGREP_RULES_REPO=http://github.com/semgrep/semgrep-rules\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(semgrep_rules.RulesError, match="SEMGREP_RULES_REPO"):
+        semgrep_rules.RulesConfig.load(path)
+
+
+def test_config_fails_closed_on_a_missing_group_list(tmp_path: Path) -> None:
+    path = tmp_path / "semgrep-rules.list"
+    path.write_text(
+        "SEMGREP_RULES_REPO=https://github.com/semgrep/semgrep-rules\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(semgrep_rules.RulesError, match="SEMGREP_RULES_GROUPS"):
+        semgrep_rules.RulesConfig.load(path)
+
+
+def test_pinned_sha_must_be_a_git_object_id(tmp_path: Path) -> None:
+    path = tmp_path / "semgrep-rules.list"
+    path.write_text(
+        "SEMGREP_RULES_REPO=https://github.com/semgrep/semgrep-rules\n"
+        'SEMGREP_RULES_GROUPS="javascript typescript"\n'
+        'SEMGREP_RULES_TECHNOLOGIES="nodejs express"\n'
+        "SEMGREP_RULES_SHA=main\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(semgrep_rules.RulesError, match="SEMGREP_RULES_SHA"):
+        semgrep_rules.RulesConfig.load(path)
+
+
+# --- fetch, extract, and stamp ------------------------------------------------
+
+_RULE_YAML = """\
+rules:
+  - id: test-rule
+    languages: [javascript]
+    message: demo
+    severity: ERROR
+    pattern: eval($X)
+"""
+
+
+def _make_tarball(sha: str, files: dict[str, str]) -> bytes:
+    """An upstream-style tarball: everything under semgrep-rules-<sha>/."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        for name, content in files.items():
+            data = content.encode(encoding="utf-8")
+            info = tarfile.TarInfo(f"semgrep-rules-{sha}/{name}")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return buffer.getvalue()
+
+
+def _tarball_fetcher(tarball: bytes):
+    def fetch(url: str) -> bytes:
+        assert url == (
+            "https://github.com/semgrep/semgrep-rules"
+            f"/archive/{_REFRESHED_SHA}.tar.gz"
+        )
+        return tarball
+
+    return fetch
+
+
+def test_tarball_is_extracted_into_the_cache(tmp_path: Path) -> None:
+    tarball = _make_tarball(
+        _REFRESHED_SHA,
+        {
+            "javascript/security/cors.yaml": _RULE_YAML,
+            "typescript/security/xss.yaml": _RULE_YAML,
+            "generic/quality/not-a-group.yaml": _RULE_YAML,
+        },
+    )
+
+    digest = semgrep_rules.fetch_and_extract(
+        _config(), tmp_path, _REFRESHED_SHA, _tarball_fetcher(tarball)
+    )
+
+    cache = tmp_path / _REFRESHED_SHA
+    assert (cache / "javascript" / "security" / "cors.yaml").is_file()
+    assert (cache / "typescript" / "security" / "xss.yaml").is_file()
+    assert not (cache / "generic").exists()
+    assert digest == hashlib.sha256(tarball).hexdigest()
+    # The staging tarball does not survive the build.
+    assert not (tmp_path / "download.tar.gz").exists()
+
+
+def test_rebuild_replaces_a_stale_cache_entry(tmp_path: Path) -> None:
+    cache = tmp_path / _REFRESHED_SHA
+    cache.mkdir()
+    (cache / "javascript").mkdir()
+    (cache / "javascript" / "stale.yaml").write_text("stale\n", encoding="utf-8")
+    tarball = _make_tarball(
+        _REFRESHED_SHA,
+        {
+            "javascript/security/cors.yaml": _RULE_YAML,
+            "typescript/security/xss.yaml": _RULE_YAML,
+        },
+    )
+
+    semgrep_rules.fetch_and_extract(
+        _config(), tmp_path, _REFRESHED_SHA, _tarball_fetcher(tarball)
+    )
+
+    assert not (cache / "javascript" / "stale.yaml").exists()
+    assert (cache / "typescript" / "security" / "xss.yaml").is_file()
+
+
+def test_stamp_keeps_its_fields(tmp_path: Path) -> None:
+    tarball = _make_tarball(
+        _REFRESHED_SHA,
+        {
+            "javascript/security/cors.yaml": _RULE_YAML,
+            "typescript/security/xss.yaml": _RULE_YAML,
+        },
+    )
+    cache = tmp_path / _REFRESHED_SHA
+    digest = semgrep_rules.fetch_and_extract(
+        _config(), tmp_path, _REFRESHED_SHA, _tarball_fetcher(tarball)
+    )
+    semgrep_rules.write_stamp(
+        cache, _REFRESHED_SHA, "cached", digest, _config(), _NOW
+    )
+
+    assert (cache / ".ok").read_text(encoding="utf-8") == (
+        f"sha={_REFRESHED_SHA}\n"
+        "version=cached\n"
+        f"tarball_sha256={hashlib.sha256(tarball).hexdigest()}\n"
+        "groups=javascript typescript\n"
+        "technologies=nodejs express\n"
+        "fetched=2023-11-14T22:13:20Z\n"
+    )
+
+
+def test_failed_download_leaves_no_stamp_and_fails_closed(tmp_path: Path) -> None:
+    def fetch(url: str) -> bytes:
+        raise OSError("connection refused")
+
+    with pytest.raises(
+        semgrep_rules.RulesError,
+        match="unreachable rules source \\(https://github.com/semgrep/semgrep-rules\\)",
+    ):
+        semgrep_rules.fetch_and_extract(_config(), tmp_path, _REFRESHED_SHA, fetch)
+
+    # No cache entry, no stamp, no staging tarball: the failed download
+    # leaves the cache exactly as it was (empty).
+    assert not (tmp_path / _REFRESHED_SHA).exists()
+    assert not (tmp_path / "download.tar.gz").exists()
+    stamps = list(tmp_path.rglob(".ok"))
+    assert stamps == []
+
+
+def test_missing_group_fails_closed_naming_the_group(tmp_path: Path) -> None:
+    tarball = _make_tarball(
+        _REFRESHED_SHA, {"javascript/security/cors.yaml": _RULE_YAML}
+    )
+    with pytest.raises(
+        semgrep_rules.RulesError, match="group 'typescript' not found in"
+    ):
+        semgrep_rules.fetch_and_extract(
+            _config(), tmp_path, _REFRESHED_SHA, _tarball_fetcher(tarball)
+        )
+
+
+def test_path_traversal_member_fails_closed(tmp_path: Path) -> None:
+    tarball = _make_tarball(
+        _REFRESHED_SHA, {"javascript/security/../../escape.yaml": _RULE_YAML}
+    )
+    with pytest.raises(semgrep_rules.RulesError, match="escape.yaml"):
+        semgrep_rules.fetch_and_extract(
+            _config(), tmp_path, _REFRESHED_SHA, _tarball_fetcher(tarball)
+        )
+    assert not (tmp_path / "escape.yaml").exists()
+
+
+# --- the security filter ------------------------------------------------------
+
+_TECHNOLOGIES = ("nodejs", "express")
+
+
+def _rule_yaml(
+    rule_id: str,
+    *,
+    category: str | None = "security",
+    technology: str | None = None,
+) -> str:
+    meta = ""
+    if category is not None:
+        meta += f"\n      category: {category}"
+    if technology is not None:
+        meta += f"\n      technology: {technology}"
+    return (
+        "rules:\n"
+        f"  - id: {rule_id}\n"
+        "    languages: [javascript]\n"
+        "    message: demo\n"
+        "    severity: ERROR\n"
+        "    pattern: eval($X)\n"
+        f"    metadata:{meta}\n"
+    )
+
+
+def _cache_tree(tmp_path: Path, files: dict[str, str]) -> Path:
+    cache = tmp_path / "cache"
+    for name, content in files.items():
+        path = cache / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    return cache
+
+
+def test_only_security_category_rules_survive(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cache = _cache_tree(
+        tmp_path,
+        {
+            "javascript/security/injection.yaml": _rule_yaml("injection"),
+            "javascript/correctness/style.yaml": _rule_yaml(
+                "style", category="correctness"
+            ),
+            "javascript/dockerfile/quality.yaml": _rule_yaml(
+                "lint", category=None  # no metadata block at all
+            ),
+            "javascript/security/README.txt": "not yaml at all\n",
+        },
+    )
+
+    filtered, total = semgrep_rules.filter_rules(cache, _TECHNOLOGIES)
+    out = semgrep_rules.write_rules_json(cache, filtered, total)
+
+    assert [rule["id"] for rule in filtered] == ["injection"]
+    assert total == 3
+    assert (cache / "rules.json").is_file()
+    assert out == cache / "rules.json"
+    stderr = capsys.readouterr().err
+    assert "filtered 3 rules -> 1 (JSON)" in stderr
+
+
+def test_technology_allowlist_matches(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cache = _cache_tree(
+        tmp_path,
+        {
+            "javascript/security/react.yaml": _rule_yaml(
+                "react", technology="react"
+            ),
+            "javascript/security/mixed.yaml": _rule_yaml(
+                "mixed", technology="[nodejs, react]"
+            ),
+            "javascript/security/agnostic.yaml": _rule_yaml("agnostic"),
+        },
+    )
+
+    filtered, _ = semgrep_rules.filter_rules(cache, _TECHNOLOGIES)
+    semgrep_rules.write_rules_json(cache, filtered, len(filtered))
+
+    assert [rule["id"] for rule in filtered] == ["agnostic", "mixed"]
+
+
+def test_duplicate_ids_are_disambiguated_deterministically(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cache = _cache_tree(
+        tmp_path,
+        {
+            "typescript/security/dup.yaml": _rule_yaml("same-id"),
+            "javascript/security/dup.yaml": _rule_yaml("same-id"),
+            "javascript/security/dup2.yaml": _rule_yaml("same-id"),
+        },
+    )
+
+    filtered, _ = semgrep_rules.filter_rules(cache, _TECHNOLOGIES)
+    semgrep_rules.write_rules_json(cache, filtered, len(filtered))
+
+    assert [rule["id"] for rule in filtered] == [
+        "same-id",
+        "same-id.2",
+        "same-id.3",
+    ]
+
+
+def test_unparsable_files_are_skipped_with_a_stderr_note(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    broken = tmp_path / "broken.yaml"
+    broken.write_text("rules: [unclosed\n", encoding="utf-8")
+    cache = _cache_tree(
+        tmp_path, {"javascript/security/ok.yaml": _rule_yaml("injection")}
+    )
+    broken.rename(cache / "javascript" / "security" / "broken.yaml")
+
+    filtered, total = semgrep_rules.filter_rules(cache, _TECHNOLOGIES)
+    semgrep_rules.write_rules_json(cache, filtered, total)
+
+    assert [rule["id"] for rule in filtered] == ["injection"]
+    stderr = capsys.readouterr().err
+    assert "skipping unparsable" in stderr
+    assert "broken.yaml" in stderr
+
+
+def test_empty_result_fails_closed_naming_the_outcome(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cache = _cache_tree(
+        tmp_path,
+        {
+            "javascript/correctness/style.yaml": _rule_yaml(
+                "style", category="correctness"
+            ),
+        },
+    )
+
+    filtered, total = semgrep_rules.filter_rules(cache, _TECHNOLOGIES)
+    assert filtered == []
+    assert total == 1
+    with pytest.raises(
+        semgrep_rules.RulesError, match="no rule matched; adjust groups/technologies"
+    ):
+        semgrep_rules.write_rules_json(cache, filtered, total)
+
+
+# --- the wrapper (subprocess, the ci/run-sast.sh contract) --------------------
+
+_GATE_MODULES = ("__init__.py", "contracts.py", "semgrep_rules.py")
+
+
+@pytest.fixture
+def wrapper_sandbox(tmp_path: Path) -> Path:
+    """A minimal repository: the real wrapper, the real module, the pin file."""
+    root = tmp_path / "repo"
+    (root / "ci" / "gates").mkdir(parents=True)
+    for module in _GATE_MODULES:
+        shutil.copy2(
+            REPO_ROOT / "ci" / "gates" / module, root / "ci" / "gates" / module
+        )
+    shutil.copy2(REPO_ROOT / "ci" / "semgrep-rules.sh", root / "ci" / "semgrep-rules.sh")
+    (root / "ci" / "semgrep-rules.sh").chmod(0o755)
+    (root / "ci" / "semgrep-rules.list").write_text(
+        "SEMGREP_RULES_REPO=https://github.com/semgrep/semgrep-rules\n"
+        f"SEMGREP_RULES_SHA={_PINNED_SHA}\n"
+        'SEMGREP_RULES_GROUPS="javascript typescript"\n'
+        'SEMGREP_RULES_TECHNOLOGIES="nodejs express"\n',
+        encoding="utf-8",
+    )
+    return root
+
+
+def _run_wrapper(
+    sandbox: Path, **env_extra: str
+) -> subprocess.CompletedProcess[str]:
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+    env.update(env_extra)
+    return subprocess.run(
+        [str(sandbox / "ci" / "semgrep-rules.sh")],
+        env=env,
+        cwd=sandbox,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_wrapper_prints_the_rules_json_path_and_exits_zero(
+    wrapper_sandbox: Path,
+) -> None:
+    """The stdout contract ci/run-sast.sh consumes: the printed rules.json path."""
+    entry = wrapper_sandbox / ".semgrep-cache" / "semgrep-rules" / _PINNED_SHA
+    entry.mkdir(parents=True)
+    (entry / ".ok").write_text("sha=stale-content\n", encoding="utf-8")
+    rules_json = entry / "rules.json"
+    rules_json.write_text('{"rules": []}\n', encoding="utf-8")
+
+    result = _run_wrapper(wrapper_sandbox)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == f"{rules_json}\n"
+
+
+def test_wrapper_fails_closed_with_an_empty_cache_and_an_unreachable_source(
+    wrapper_sandbox: Path,
+) -> None:
+    """The bad sample: no cache, no reachable source — non-zero, naming it."""
+    (wrapper_sandbox / "ci" / "semgrep-rules.list").write_text(
+        "SEMGREP_RULES_REPO=https://github.com/semgrep/semgrep-rules\n"
+        'SEMGREP_RULES_GROUPS="javascript typescript"\n'
+        'SEMGREP_RULES_TECHNOLOGIES="nodejs express"\n',
+        encoding="utf-8",
+    )
+    # Refused local proxy: the fetch fails immediately, with no network.
+    refused = "http://127.0.0.1:1"
+
+    result = _run_wrapper(wrapper_sandbox, https_proxy=refused, no_proxy="")
+
+    assert result.returncode != 0
+    assert "unreachable rules source (api.github.com)" in result.stderr
+    assert not (wrapper_sandbox / ".semgrep-cache").exists() or not any(
+        (wrapper_sandbox / ".semgrep-cache").rglob("*.ok")
+    )
+
+
+def test_wrapper_fails_closed_on_a_cold_pinned_cache_without_a_name_error(
+    wrapper_sandbox: Path,
+) -> None:
+    """Regression (observed in CI): the module's __main__ block sat above
+    the fetch-and-extract helpers, so a cold cache with a pinned sha
+    reached build_rule_set before those names existed — a NameError
+    traceback instead of the builder's own fail-closed message. A warm
+    cache (the local hooks' usual case) returned early and hid the bug."""
+    # Refused local proxy: the tarball fetch fails immediately, no network.
+    refused = "http://127.0.0.1:1"
+
+    result = _run_wrapper(wrapper_sandbox, https_proxy=refused, no_proxy="")
+
+    assert result.returncode != 0
+    assert "Traceback" not in result.stderr
+    assert "NameError" not in result.stderr
+    assert "unreachable rules source" in result.stderr

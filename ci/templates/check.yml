@@ -7,9 +7,29 @@ lint:
   script:
     - pnpm lint
 
+# Secrets preparation (design D1): validates the gate's inputs (the
+# committed scan scope, the blocking flag, the baseline format) and computes
+# the complete tool argv (SECRETS_SCAN_ARGS) into the contract dotenv
+# consumed by the secrets job. Runs on the pinned Python image; failure
+# prevents the secrets job from running. The baseline is the platform's diff
+# base, declared here: empty outside merge requests, so the scan covers the
+# full history; an all-zero value is treated as no baseline as well.
+secrets-prepare:
+  stage: check
+  image: $PYTHON_IMAGE
+  variables:
+    BASELINE_COMMIT: $CI_MERGE_REQUEST_DIFF_BASE_SHA
+  script:
+    - PYTHONPATH=ci python3 -m gates.secrets
+  artifacts:
+    reports:
+      dotenv: reports/secrets.env
+
 # Kingfisher over the changes since the baseline, offline (live validation
-# disabled). Runs on the pinned scanner image, no Node install. Produces
-# reports/kingfisher.sarif, kept even on failure.
+# disabled), through the execution wrapper (design D2, D4): the wrapper
+# consumes the argv the preparation computed and holds no validation of its
+# own. Runs after the preparation job (`needs` guarantees ordering).
+# Produces reports/kingfisher.sarif, kept even on failure.
 secrets:
   stage: check
   # The Kingfisher image's ENTRYPOINT is `kingfisher`, which would swallow the
@@ -17,20 +37,24 @@ secrets:
   image:
     name: $KINGFISHER_IMAGE
     entrypoint: [""]
+  needs: [secrets-prepare]
+  dependencies: [secrets-prepare]
   script:
-    - BASELINE_COMMIT="$(ci/baseline-commit.sh)" ci/secrets.sh
+    - ci/run-secrets.sh
   artifacts:
     when: always
     paths:
       - reports/kingfisher.sarif
 
 # Prove every image is an immutable tag@sha256 (tool images, Dockerfile base
-# images, and every image: line in this adapter and its includes). Shell only.
+# images, and every image: line in this adapter and its includes). The
+# stdlib-only Python successor of the former shell guard (design D10); runs
+# on the pinned Python image, no Node install.
 check-digests:
   stage: check
-  image: $NODE_IMAGE
+  image: $PYTHON_IMAGE
   script:
-    - ci/check-digests.sh
+    - PYTHONPATH=ci python3 -m gates.check_digests
 
 # Grype vulnerability-database prefetch for the supply-chain gate (design
 # D6): downloads the Grype vulnerability database once per 18-hour window
@@ -56,10 +80,25 @@ grype-db:
       - .grypedb/
     policy: pull-push
 
+# IaC preparation (design D1): validates the committed ignore file, the VEX
+# input and the blocking severities, and writes the contract dotenv consumed
+# by the iac job. Runs on the pinned Python image; failure prevents the iac
+# job from running. The configuration scan needs no vulnerability database.
+iac-prepare:
+  stage: check
+  image: $PYTHON_IMAGE
+  script:
+    - PYTHONPATH=ci python3 -m gates.iac
+  artifacts:
+    reports:
+      dotenv: reports/iac.env
+
 # Trivy IaC/config scan over the build and deployment configuration shipped
-# with the build (Dockerfile, pipeline definitions, migration SQL). Uses
-# bundled checks, so it needs no vulnerability database and declares no
-# cache, and blocks on CRITICAL/HIGH findings that no VEX statement
+# with the build (Dockerfile, pipeline definitions, migration SQL), through
+# the execution wrapper (design D2, D4): every value comes from the
+# preparation's contract, always quoted. Runs after the preparation job
+# (`needs` guarantees ordering), uses bundled checks (no database, no
+# cache), and blocks on CRITICAL/HIGH findings that no VEX statement
 # justifies. Produces reports/trivy-iac.sarif, kept even on failure. The
 # image's ENTRYPOINT is `trivy` — cleared so the script runs in sh.
 iac:
@@ -67,8 +106,10 @@ iac:
   image:
     name: $TRIVY_IMAGE
     entrypoint: [""]
+  needs: [iac-prepare]
+  dependencies: [iac-prepare]
   script:
-    - ci/iac.sh
+    - ci/run-iac.sh
   artifacts:
     when: always
     paths:

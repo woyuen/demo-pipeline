@@ -2,8 +2,8 @@
 
 ## Purpose
 
-Defines the readiness probe the API, the container health check, and the future
-DAST readiness wait rely on to know the service is able to serve traffic.
+Defines the readiness probe the API and the container health check rely on to
+know the service is able to serve traffic.
 
 ## Requirements
 

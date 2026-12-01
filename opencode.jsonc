@@ -151,7 +151,6 @@
     { "action": "shell", "resource": "grype *", "effect": "allow" },
     { "action": "shell", "resource": "cosign *", "effect": "allow" },
     { "action": "shell", "resource": "vexctl *", "effect": "allow" },
-    { "action": "shell", "resource": "zap-*", "effect": "allow" },
     { "action": "shell", "resource": "yq *", "effect": "allow" },
     { "action": "shell", "resource": "jq *", "effect": "allow" },
     // Containers: build, run, inspect, clean up this project's images.

@@ -16,15 +16,15 @@ CI-only.
 The only supported interface is the pnpm scripts below. Documentation, hooks,
 and CI call these scripts — never the underlying tools directly.
 
-| Command           | Behavior                                                |
-| ----------------- | ------------------------------------------------------- |
-| `pnpm lint`       | Biome check: format verification plus lint rules        |
-| `pnpm typecheck`  | TypeScript strict check; emits nothing                  |
-| `pnpm test`       | Vitest run; hermetic (offline, in-process, no listener) |
-| `pnpm test:shell` | ShellSpec run over `spec/` (the `ci/` shell scripts)    |
-| `pnpm build`      | Compiles the production artifact into `dist/`           |
-| `pnpm start`      | Development watch server running the TypeScript sources |
-| `pnpm serve`      | Runs the built artifact (`node dist/server.js`)         |
+| Command          | Behavior                                                |
+| ---------------- | ------------------------------------------------------- |
+| `pnpm lint`      | Biome check: format verification plus lint rules        |
+| `pnpm typecheck` | TypeScript strict check; emits nothing                  |
+| `pnpm test`      | Vitest run; hermetic (offline, in-process, no listener) |
+| `pnpm test:py`   | pytest run over `test/gates/` (the gate logic)          |
+| `pnpm build`     | Compiles the production artifact into `dist/`           |
+| `pnpm start`     | Development watch server running the TypeScript sources |
+| `pnpm serve`     | Runs the built artifact (`node dist/server.js`)         |
 
 `pnpm format` writes formatting instead of only checking it.
 
@@ -39,11 +39,16 @@ per clone:
 pnpm hooks:install
 ```
 
-- `pre-commit` (every commit), in parallel: `pnpm lint`, `pnpm typecheck`,
-  the secret scan over the exact staged content (`ci/secrets.sh --staged`),
-  the static analysis over the staged files (`ci/sast.sh {staged_files}`),
+- `pre-commit` (every commit), in parallel: `pnpm lint`, `pnpm lint:py`
+  (ruff over the gate logic), `pnpm typecheck`,
+  the secret scan over the exact staged content
+  (`python3 ci/gates/local.py secrets --staged`),
+  the static analysis over the staged files
+  (`python3 ci/gates/local.py sast {staged_files}`),
   and — when a `*gitlab-ci*.yml` file is staged — its GitLab CI schema check
-  (`check-jsonschema --builtin-schema vendor.gitlab-ci`).
+  (`check-jsonschema --builtin-schema vendor.gitlab-ci`). The two scans run
+  through the committed local gate entry, which chains the same preparation,
+  tool, and verdict the pipeline jobs run.
 - `pre-push` (every push), in parallel: the same checks diff-aware plus
   `pnpm test`. Both gates receive `BASELINE_COMMIT`, resolved locally by
   `ci/baseline-commit.sh` (merge-base of `origin/main` and `HEAD`) — the
@@ -61,12 +66,22 @@ pnpm hooks:install
   days of an adoption, or dashboards). Set them per context (inline in the
   `lefthook.yml` run line, or the CI job environment). This repository keeps
   the defaults (blocking).
-- The gates are plain scripts that only rely on the scanner binary, git and a
-  POSIX shell, so pipelines import them as-is inside the official images.
-  GitLab: `image: semgrep/semgrep:1.187.0@sha256:0c8dfa…` and
-  `script: ci/sast.sh` (with `BASELINE_COMMIT:
-  $CI_MERGE_REQUEST_DIFF_BASE_SHA` on MR pipelines); GitHub: the same scan
-  plus `github/codeql-action/upload-sarif` with `reports/semgrep.sarif`.
+- The gates are contract-driven: a Python preparation (stdlib only, on
+  `PYTHON_IMAGE`) validates every input, computes every tool option, and
+  writes a dotenv contract carrying the **complete tool argv** — every flag,
+  threshold, target, and output path, with the policy defaults (blocking
+  severities, skip directories) computed there and nowhere else; an input
+  that cannot be encoded as a single argument (an ignore-file entry or scan
+  target containing whitespace) fails the preparation. The tool executes
+  through a one-line wrapper under `ci/` that holds **no validation of its
+  own**: it word-splits the computed argv (with `set -f`, since argv values
+  carry glob tokens), runs the tool, maps the exit code, and records
+  evidence. Pipelines call the same wrappers byte-for-byte. GitLab:
+  `image: $SEMGREP_IMAGE` and `script: ci/run-sast.sh`, with the baseline
+  arriving as a declared adapter variable (`BASELINE_COMMIT:
+  $CI_MERGE_REQUEST_DIFF_BASE_SHA` on the preparation job); GitHub: the
+  same scan plus `github/codeql-action/upload-sarif` with
+  `reports/semgrep.sarif`.
 - Reports: `reports/kingfisher.sarif`, `reports/semgrep.sarif` (gitignored) —
   the same files CI uploads as artifacts.
 - Scan scope: the secret scan skips the paths listed in the committed
@@ -81,27 +96,51 @@ pnpm hooks:install
   ways to get green. Fix the cause.
 
 The scanners are local binaries pinned through `mise.toml` (`semgrep`,
-`kingfisher`, `check-jsonschema`, `shellspec`) — run `mise install` after
+`kingfisher`, `check-jsonschema`) — run `mise install` after
 cloning. The secret scanner makes no
 outbound call (live validation disabled); the Semgrep rules are downloaded
 once from the official semgrep-rules repository at the digest recorded in
 `ci/semgrep-rules.list` and cached in `.semgrep-cache/` (shared with CI,
-refreshed at most every 3 days). Container images are CI-only.
+refreshed at most every 3 days). The rule set is built by the committed
+Python gate module (`ci/gates/semgrep_rules.py`, behind the thin
+`ci/semgrep-rules.sh` wrapper) on the pinned local tooling alone — the
+mise interpreter and the virtualenv's pinned dependencies — never an ad-hoc
+install. Container images are CI-only.
 
 ## CI pipeline (GitLab)
 
 `.gitlab-ci.yml` is a thin provider adapter: every job body is a single call
-to a `pnpm` script or a `ci/` script, so local and CI run the same commands.
-Four ordered stages:
+to a `pnpm` script or a shared `ci/` wrapper, so local and CI run the same
+commands. Every tool-executing gate is preceded by a **preparation** job
+(`PYTHON_IMAGE`, stdlib-only Python) that validates the gate's inputs, fails
+closed naming what is missing, and writes a **contract** — a dotenv artifact
+of single-line `KEY=VALUE` data, never sourced, never secret, carrying the
+complete computed tool arguments (and immutable image references) — that the
+execution job consumes as injected variables. The execution wrapper holds no
+validation of its own: it word-splits the computed argv, runs the tool, maps
+the exit code, and records evidence. Blocking verdicts ride the tool's exit
+code; evidence verdicts chain through the consuming preparation, and the
+promotion preparation audits the complete evidence set before anything is
+published. Four ordered stages:
 
-| Stage     | Real jobs now                                                                                    | Deferred (never scheduled) |
-| --------- | ------------------------------------------------------------------------------------------------ | -------------------------- |
-| `check`   | `lint`, `secrets`, `check-digests`, `iac`, `vuln-db`, `grype-db`                                 | —                          |
-| `build`   | `build`, `test`, `sast`, `sca`                                                                   | —                          |
-| `package` | `docker-build`                                                                                   | —                          |
-| `secure`  | `container-scan`, `supply-chain-sbom`, `supply-chain-vex`, `supply-chain-sign`, `docker-promote` | `dast`                     |
+| Stage     | Jobs                                                                                                                                  |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `check`   | `lint`, `secrets-prepare` → `secrets`, `check-digests`, `iac-prepare` → `iac`, `vuln-db`, `grype-db`                                  |
+| `build`   | `build`, `test`, `gate-logic`, `sast-prepare` → `sast`, `sca-prepare` → `sca`                                                         |
+| `package` | `docker-build-prepare` → `docker-build`                                                                                               |
+| `secure`  | `container-scan-prepare` → `container-scan`, `supply-chain-*-prepare` → `supply-chain-*`, `docker-promote-prepare` → `docker-promote` |
 
 The image flow is **stage → scan → evidence → promote** (design D1):
+
+**Runner image caching.** The runners should keep pulled images on the node
+instead of starting from a blank machine every job: in the GitLab Runner's
+`config.toml`, set `pull_policy = ["if-not-present"]` (Kubernetes executors:
+the equivalent `imagePullPolicy: IfNotPresent`). This is safe here precisely
+because every image is digest-pinned — a `tag@sha256` reference is immutable,
+so a cached copy can never be stale in a way that changes what runs (never do
+this behind floating tags). The expensive non-image state is already cached
+in-repo: the pnpm store, the Trivy database (`trivy-db` cache) and the Grype
+database (`grype-db` cache).
 
 ```
 docker-build (buildah)   container-scan (trivy)   supply-chain (alpine, three jobs)       docker-promote (buildah)
@@ -117,7 +156,7 @@ as designed); with `vex/openvex.json` justifying them, the following run
 published `<registry image path>:<commit SHA>` with promoted digest
 `sha256:ad6899902d4360618e4cad6463e4ba7c88723a2fee4e2e52b3d6a3a71d5efdd5`,
 re-read from the registry and compared against the scanned digest by
-`ci/docker-promote.sh` before it exited 0.
+`ci/run-docker-promote.sh` before it exited 0.
 
 - The guarantee: the published `<commit SHA>` tag is created only by the
   promotion, which runs only when the scan passed, and it is verified to hold
@@ -125,24 +164,35 @@ re-read from the registry and compared against the scanned digest by
   intra-pipeline handoff only; every step after the push addresses the image
   by digest, so a concurrent pipeline overwriting `staging` cannot change
   what is scanned or published.
-- `docker-build` runs `ci/docker-build.sh` in the pinned buildah image (no
+- `docker-build-prepare` validates the registry variables and the
+  `Dockerfile` (stdlib Python on `PYTHON_IMAGE`) and composes the staging
+  reference into the build contract; `docker-build` runs
+  `ci/run-docker-build.sh` in the pinned buildah image (no
   daemon, `STORAGE_DRIVER=vfs`, chroot isolation, storage scoped to the
   project directory): it builds the `Dockerfile`, pushes
   `<CI_REGISTRY_IMAGE>:staging` with the per-job ephemeral credentials (the
-  password on standard input), and records the digest the registry retained
-  (`buildah push --digestfile`) in `reports/image-digest.txt` and
+  password on standard input), and the record step writes the digest the
+  registry retained (`buildah push --digestfile`) verbatim to
+  `reports/image-digest.txt` and
   `reports/image.env` — published even when the job fails, the dotenv report
-  injecting `IMAGE_DIGEST` into the jobs that depend on it. It fails closed,
-  naming the missing prerequisite, when the `Dockerfile`, the build tool, the
-  registry configuration or the credentials are absent, or when the build,
-  the login, the push or the digest fails.
-- `container-scan` runs `ci/container-scan.sh` in the pinned Trivy image:
+  injecting `IMAGE_DIGEST` into the jobs that depend on it. The recorded
+  digest is not format-checked by the build itself: the consuming
+  preparations (the container scan and the promotion) reject anything that
+  is not a sha256 identity, naming `IMAGE_DIGEST`. The build job fails
+  closed when the build, the login or the push fails.
+- `container-scan-prepare` validates the recorded digest (never a tag), the
+  registry path and per-job credentials, the prefetched database, the
+  committed `.trivyignore` and the committed `vex/openvex.json`, and
+  computes the three passes' complete argv with the immutable scan target
+  embedded; `container-scan` runs
+  `ci/run-container-scan.sh` in the pinned Trivy image:
   three passes (verdict / full JSON / SARIF) over
   `<CI_REGISTRY_IMAGE>@sha256:$IMAGE_DIGEST` with the prefetched database
-  (`--skip-db-update` — a missing database fails closed), the committed
-  `.trivyignore` and the committed `vex/openvex.json` (`VEX_FILE`), blocking
-  on CRITICAL/HIGH that no VEX statement justifies, reporting MEDIUM/LOW, and
-  treating a scan that could not run as an error that blocks in every mode.
+  (`--skip-db-update` — a missing database fails closed at the preparation),
+  the committed `.trivyignore` and the committed `vex/openvex.json`
+  (`VEX_FILE`), blocking on CRITICAL/HIGH that no VEX statement justifies,
+  reporting MEDIUM/LOW, and treating a scan that could not run as an error
+  that blocks in every mode.
   The per-job registry credentials reach the scanner through its documented
   `TRIVY_USERNAME` / `TRIVY_PASSWORD` variables, never as arguments. A VEX
   statement (`status: not_affected`) must name the affected **package PURL**
@@ -151,23 +201,31 @@ re-read from the registry and compared against the scanned digest by
   CVEs of the distroless base (`CVE-2026-107494`, `CVE-2026-124709`): the
   runtime serves HTTP/1.1 over TCP and never executes the QUIC server path,
   and the upstream severity is Low. Re-review them on every base-image bump.
-- `docker-promote` runs `ci/docker-promote.sh` in the pinned buildah image:
+- `docker-promote-prepare` audits the complete evidence set — every expected
+  report exists and is non-empty — and the digest equality between what the
+  build recorded and what the scan consumed, carrying the staged digest as
+  its own contract value; `docker-promote` runs
+  `ci/run-docker-promote.sh` in the pinned buildah image:
   it pulls the staged image **by digest**, pushes
   `<CI_REGISTRY_IMAGE>:<CI_COMMIT_SHA>`, re-reads the digest the registry
   retains for that tag, and fails closed naming both digests when it differs
-  from the scanned digest. `needs: [docker-build, container-scan,
-  supply-chain-sign]` makes it run only after a passing scan AND the
-  complete signed supply-chain evidence; `dependencies: [docker-build]` hands
-  it the digest, not the reports. It publishes
+  from the staged digest. `needs: [docker-promote-prepare]` makes it run
+  only after the audited evidence passed. It publishes
   `reports/pushed-image-digest.txt` and `reports/pushed-image.env` (even on
   failure, as failure evidence).
-- The secret and analysis jobs run over the changes since a baseline:
-  `BASELINE_COMMIT="$(ci/baseline-commit.sh)" ci/secrets.sh` / `ci/sast.sh`.
-  On a merge-request pipeline the baseline is `CI_MERGE_REQUEST_DIFF_BASE_SHA`;
-  otherwise the trunk merge-base; when none resolves the scan covers
-  everything. An all-zero commit id is never used.
-- `sca` runs `ci/sca.sh`: a Trivy dependency scan of the graph declared by
-  the committed lockfile and manifest. `iac` runs `ci/iac.sh`: a Trivy
+- The secret and analysis jobs are diff-aware: on a merge-request pipeline
+  the adapter declares `BASELINE_COMMIT: $CI_MERGE_REQUEST_DIFF_BASE_SHA` on
+  the preparation jobs; a pipeline without a diff base scans everything
+  (full history for secrets, whole tree for analysis), and an all-zero
+  value is treated as no baseline. Locally the hooks resolve the same
+  variable through `ci/baseline-commit.sh`:
+  `BASELINE_COMMIT="$(ci/baseline-commit.sh)" python3 ci/gates/local.py secrets` /
+  `python3 ci/gates/local.py sast`.
+- `sca-prepare` / `iac-prepare` validate the committed `.trivyignore`, the
+  VEX input and the shared blocking severities (the SCA preparation also
+  checks the prefetched database) and compute each pass's complete argv; `sca` runs
+  `ci/run-sca.sh`: a Trivy dependency scan of the graph declared by
+  the committed lockfile and manifest. `iac` runs `ci/run-iac.sh`: a Trivy
   configuration scan (`trivy config`) over the build and deployment
   configuration shipped with the build — the container build definition, the
   pipeline definitions and the SQL migration files are inside the scan scope;
@@ -175,7 +233,8 @@ re-read from the registry and compared against the scanned digest by
   CloudFormation, Helm and Ansible formats (the migration SQL produces no
   findings under it). Documentation (`*.md`), tooling caches and generated
   outputs are outside the scan scope. Both block on
-  CRITICAL/HIGH findings (`TRIVY_BLOCKING_SEVERITY`, one shared threshold)
+  CRITICAL/HIGH findings (the blocking severities live in the computed
+  verdict argv, one shared threshold computed by the preparations)
   that no VEX statement justifies (`VEX_FILE`; a configured path that does
   not exist fails closed), report MEDIUM/LOW without blocking, and treat a
   scan that could not run as an error that blocks in every mode. Each writes
@@ -212,15 +271,17 @@ re-read from the registry and compared against the scanned digest by
   `reports/cosign-*.bundle.json`) are published as artifacts (the digest
   pairs and the supply-chain evidence even when their job fails), so a
   failing gate keeps its evidence and later stages share it.
-- `check-digests` runs `ci/check-digests.sh` over the pinned image file and the
+- `check-digests` runs the stdlib-only Python guard directly
+  (`PYTHONPATH=ci python3 -m gates.check_digests`, on `PYTHON_IMAGE`) over
+  the pinned image file and the
   Dockerfile base images: a bare tag fails the pipeline.
 - The pipeline's own `image:` lines must be `tag@sha256` or a `$VAR`; a
   repository-owned Semgrep rule (`ci/semgrep/pipeline-images.yml`, added as a
   second config to the SAST gate) fails the scan on a bare or floating tag.
-- The supply-chain evidence (`ci/supply-chain.sh` in three sequential jobs —
+- The supply-chain evidence (`ci/run-sbom.sh`, `ci/run-vex.sh` and
+  `ci/run-sign.sh` in three sequential jobs —
   `supply-chain-sbom`, `supply-chain-vex`, `supply-chain-sign`, chained with
-  `needs:`, hermetically specified in `spec/supply_chain_spec.sh` under
-  `pnpm test:shell`):
+  `needs:`, hermetically tested under `pnpm test:py`):
   - The SBOM is produced by Syft from a single catalogue pass over the image
     digest, in both CRA-recognised formats: SPDX (`reports/sbom.spdx.json`)
     and CycloneDX (`reports/sbom.cdx.json`), plus the native catalogue
@@ -252,24 +313,31 @@ re-read from the registry and compared against the scanned digest by
     transparency-log verifiability. Cosign keyless signing (Fulcio/Rekor) was
     rejected: it needs project-level OIDC configuration and outbound access
     to a transparency log, dependencies this demo's gate deliberately avoids.
-  - The gate is three ordered, fail-closed jobs, one mode of
-    `ci/supply-chain.sh` each: validate inputs (digest, registry path and
-    credentials, committed VEX, prefetched database, tool on PATH) → Syft
-    catalogue (both SBOM formats + the native catalogue) → Grype match over
-    that catalogue with the committed statements applied (scan record +
+  - The gate is three ordered, fail-closed job pairs — preparation
+    (`PYTHON_IMAGE`, stdlib Python) → execution (pinned alpine, tool
+    installed at job start from its checksum-verified release) — chained
+    with `needs:`:
+    `prepare_sbom` validates the digest contract and the registry variables →
+    Syft catalogues the staged digest (both SBOM formats + the native
+    catalogue);
+    `prepare_vex` validates the catalogue it consumes (it must name the
+    recorded digest), the committed VEX, the prefetched database and the
+    container scan's report → Grype matches over
+    the catalogue with the committed statements applied (scan record +
     CycloneDX + SARIF, prefetched database, updates disabled, no registry
-    contact) → publish the committed OpenVEX → cross-check the matcher's
-    HIGH/CRITICAL findings against the container scan's report — a finding
-    the container scan did not report at all (identifiers reconciled across
-    CVE/GHSA aliases) blocks the job, unless the committed VEX already
-    suppresses it: a `not_affected` statement the matcher applies is the
-    adjudication record for that vulnerability and is no divergence
-    (design D10) → validate every document
+    contact) → the committed OpenVEX is published verbatim;
+    `prepare_sign` validates every document
     (identity
     markers, the digest in both SBOMs, the catalogue and the scan record,
     equal SBOM component sets at the purl-property level, the published VEX
-    identical to the committed input and carrying statements) → ephemeral
-    key pair → three attestations → sign the digest → verify offline. Any
+    identical to the committed input and carrying statements) and runs the
+    divergence cross-check — a HIGH/CRITICAL finding the container scan did
+    not report at all (identifiers reconciled across
+    CVE/GHSA aliases) fails it, unless the committed VEX already
+    suppresses it: a `not_affected` statement the matcher applies is the
+    adjudication record for that vulnerability and is no divergence
+    (design D10) → the slim driver generates the ephemeral
+    key pair → three attestations → signs the digest → verifies offline. Any
     missing input, document, attestation,
     signature or verification fails its job and everything later is never
     started, so nothing later is claimed as evidence; whatever was already
@@ -289,10 +357,7 @@ re-read from the registry and compared against the scanned digest by
     document, each naming its predicate type and the digest). The signature
     and the attestations themselves are attached to the digest in the
     registry; the bundles are the offline-verifiable evidence.
-- Deferred jobs are declared in their final stage with `rules: [{ when: never }]`
-  and a TODO naming their future artifact, so they never run and never fail a
-  green pipeline. DAST is the only deferred job left, and the ZAP image is
-  still intentionally not pinned in `ci/tool-images.env`. The supply-chain
+- The supply-chain
   jobs run on the pinned Alpine base (`ALPINE_IMAGE`) and install their tool
   at job start from a checksum-verified GitHub release: the Syft, Grype and
   Cosign versions live in `ci/tool-versions.list` (`SYFT_VERSION`,
@@ -354,6 +419,26 @@ curl -i http://127.0.0.1:3000/health
 `pnpm serve` fails if `dist/` is missing; run `pnpm build` first. For local
 development with restart on file change, run `pnpm start` instead — it serves
 the TypeScript sources directly and never needs `dist/`.
+
+### Python gate development
+
+The gate logic under `ci/gates/` is Python, tested with pytest and linted with
+ruff (all exact-pinned in `requirements.txt`, alongside the PyYAML the Semgrep
+rule-set filter parses with). The local interpreter is
+mise-pinned to the same 3.13 minor the CI gate jobs run in `PYTHON_IMAGE`
+(`ci/tool-images.env`), and the dev tooling lives in a gitignored project
+virtualenv. Bootstrap it once:
+
+```sh
+mise install python
+mise exec -- python -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+Then run the gate tests and the Python lint through the pinned command
+surface (`pnpm test:py`, and `pnpm lint` for Biome plus ruff). `mise exec --
+python --version` prints the pinned minor. Re-running the `pip install` step
+applies a refreshed `requirements.txt` pin to an existing virtualenv.
 
 ## Migrations
 
@@ -448,7 +533,7 @@ handoff.
 
 Local verification commands (executed during the trial; in CI the registry
 credentials are the per-job ephemeral `CI_REGISTRY_USER` /
-`CI_REGISTRY_PASSWORD` GitLab provides, and `ci/docker-build.sh` reads them
+`CI_REGISTRY_PASSWORD` GitLab provides, and `ci/run-docker-build.sh` reads them
 from the environment):
 
 ```sh
@@ -473,7 +558,7 @@ docker run --rm --network host --cap-add SYS_ADMIN --cap-add SYS_RESOURCE \
   -e CI_REGISTRY_PASSWORD="<per-job ephemeral password>" \
   -v "$PWD:/work" -w /work \
   "$(grep '^BUILDAH_IMAGE=' ci/tool-images.env | cut -d= -f2-)" \
-  sh ./ci/docker-build.sh
+  sh ./ci/run-docker-build.sh
 
 # the ground truth: the digest the registry retained for the staged image
 curl -sI --cacert reports/format-trial/tls/registry.crt \
@@ -510,8 +595,8 @@ product identifiers do not match:
 ```sh
 # the real gate against the staged digest: the VEX-justified image exits 0
 # with reports/trivy-image.sarif holding every severity (61 findings);
-# the helper is the trial wiring of the per-job variables (reports/ is
-# gitignored) and calls ci/container-scan.sh
+# the trial wiring sets the per-job variables (reports/ is gitignored) and
+# calls ci/run-container-scan.sh after its preparation
 docker run --rm --network host \
   -e SSL_CERT_FILE=/work/reports/format-trial/tls/registry.crt \
   -e VEX_FILE=/work/reports/format-trial/vex3.json \
@@ -527,32 +612,41 @@ docker run --rm --network host \
 ### Refreshing a pinned image digest
 
 Every base image is referenced as `tag@sha256:<digest>`; a bare tag is refused
-by `ci/check-digests.sh`. To update a pin:
+by the digest guard (`PYTHONPATH=ci python3 -m gates.check_digests`, the
+`check-digests` job). To update a pin:
 
 1. Resolve the new digest:
    `docker buildx imagetools inspect <registry/image:tag>` and read the
    multi-arch index `Digest` (for quay.io images the registry's manifest
    endpoint `GET /v2/<name>/manifests/<tag>` with the index Accept header
-   works too; verify by hashing the returned index body).
+   works too; verify by hashing the returned index body). For `PYTHON_IMAGE`
+   the same procedure applies: `docker buildx imagetools inspect
+   python:3.13-slim`, then pin the resolved digest — and keep the local
+   interpreter on the same 3.13 minor (`mise.toml`).
 2. Update the reference — the two `ARG` pins at the top of the `Dockerfile`
    (build stage, distroless runtime), the entry in `ci/tool-images.env`
    (Semgrep, Kingfisher, Trivy — `aquasec/trivy` serves the `sca`, `iac` and
    `container-scan` jobs; buildah serves the `docker-build` and
    `docker-promote` jobs; Alpine serves the `grype-db` and supply-chain
-   jobs), or every job `image:` line in `.gitlab-ci.yml`
+   jobs; `python:3.13-slim` is `PYTHON_IMAGE`, the host of every gate
+   preparation and the gate-logic tests), or every job `image:` line in
+   `.gitlab-ci.yml`
    that reuses the Node build image — and commit the change for review.
    A supply-chain tool version bump is the same kind of reviewable change:
    bump the version in `ci/tool-versions.list` (`SYFT_VERSION`,
    `GRYPE_VERSION` or `COSIGN_VERSION`); the installers
    (`ci/install-*.sh`) verify the downloaded artifact against the release's
    published checksums file at job start.
-3. Re-run the gates it feeds: `ci/check-digests.sh`, `pnpm lint`,
-   `pnpm typecheck`, `pnpm test`, `pnpm build`, then rebuild the image and
-   rerun the scanners without a baseline (`ci/secrets.sh`, `ci/sast.sh`):
+3. Re-run the gates it feeds: `PYTHONPATH=ci python3 -m gates.check_digests`,
+   `pnpm lint`,
+   `pnpm lint:py`, `pnpm typecheck`, `pnpm test`, `pnpm test:py`,
+   `pnpm build`, then rebuild the image and
+   rerun the scanners without a baseline
+   (`python3 ci/gates/local.py secrets`, `python3 ci/gates/local.py sast`):
    full history for secrets, whole tree for static analysis. For a Trivy
    bump, rerun both Trivy gates inside the new pinned image
-   (`ci/sca.sh` with a prefetched `TRIVY_CACHE_DIR`, `ci/iac.sh`, and
-   `ci/container-scan.sh` against a staged image, with the trial commands
+   (`ci/run-sca.sh` with a prefetched `TRIVY_CACHE_DIR`, `ci/run-iac.sh`, and
+   `ci/run-container-scan.sh` against a staged image, with the trial commands
    above) — clean on this repository — and once on a deliberately vulnerable
    lockfile, a deliberately misconfigured Dockerfile and a deliberately
    vulnerable base image, so the verdict path is proven against the new
@@ -576,7 +670,8 @@ Local scanner binaries follow the same discipline through `mise.toml`: bump
 the version (and checksum, where the backend supports one), run
 `mise install`, and re-run the hooks. Semgrep rules are refreshed by bumping
 `SEMGREP_RULES_SHA` in `ci/semgrep-rules.list` (or letting the floating pin
-re-resolve after its 3-day cache window) and re-running `ci/sast.sh` without
+re-resolve after its 3-day cache window) and re-running
+`python3 ci/gates/local.py sast` without
 a baseline (whole-tree scan). `vexctl` (OpenVEX authoring for
 `vex/openvex.json`) is mise-pinned through the aqua backend, which verifies
 the GitHub release checksums; the supply-chain job applies and attests these

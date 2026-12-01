@@ -17,13 +17,19 @@ the pipeline, its gates, and the security behaviors they prove are the deliverab
   exception, not the default.
 - Tests are hermetic: no network, no wall-clock or randomness dependence, no
   shared mutable state. Inject clock, IDs, and database paths.
-- Before proposing a change, run `pnpm lint`, `pnpm typecheck`, `pnpm test`, and
-  `pnpm build`; report real output.
-- Use only the pnpm scripts. Do not call `tsc`, `biome`, `vitest`, or other tools
-  directly, locally, in hooks, or in CI.
+- Before proposing a change, run `pnpm lint`, `pnpm typecheck`, `pnpm test`,
+  `pnpm build`, and `pnpm test:py`; report real output.
+- Use only the pnpm scripts. Do not call `tsc`, `biome`, `vitest`, `pytest`,
+  `ruff`, or other tools directly, locally, in hooks, or in CI.
 - Never bypass hooks (`--no-verify`), disable a rule, or skip a scan to get green.
-- Keep CI logic in provider-agnostic POSIX shell scripts under `ci/`; provider
-  YAML only wires them together.
+- Gate logic (input validation, report parsing, verdicts, cross-checks) lives
+  in the stdlib-only Python package `ci/gates/`; every gate preparation fails
+  closed, naming what is missing, and writes its contract as a dotenv
+  artifact consumed by the execution job. Shell survives only as thin,
+  uniform execution wrappers under `ci/` (`run-*.sh`, the installers, the
+  database prefetches); provider YAML only wires them together. Gate tests
+  are hermetic under pytest (`test/gates/`); the Python is linted by ruff
+  chained into `pnpm lint:py`.
 - All code, comments, commits, and OpenSpec artifacts are written in English.
 
 ## Communication

@@ -10,15 +10,22 @@ pre-commit:
   commands:
     lint:
       run: pnpm lint
+    lint-py:
+      # Ruff over the Python gate code (design D7): runs through the same
+      # wrapper the CI gate-logic job calls.
+      run: pnpm lint:py
     typecheck:
       run: pnpm typecheck
     secrets:
       # Exact staged content: Kingfisher diffs a temporary commit synthesized
-      # from the index against HEAD.
-      run: mise exec -- ci/secrets.sh --staged
+      # from the index against HEAD. The local gate entry chains the same
+      # preparation, tool, and verdict the pipeline jobs run (design D1).
+      run: mise exec -- python3 ci/gates/local.py secrets --staged
     sast:
       # Staged files only (lefthook omits staged deletions and quotes paths).
-      run: mise exec -- ci/sast.sh {staged_files}
+      # The local gate entry chains the same preparation, tool, and verdict
+      # the pipeline jobs run (design D1).
+      run: mise exec -- python3 ci/gates/local.py sast {staged_files}
     gitlab-ci-schema:
       glob: ["*gitlab-ci*.yml", "ci/templates/*.yml"]
       run: mise exec -- check-jsonschema --builtin-schema vendor.gitlab-ci {staged_files}
@@ -27,13 +34,20 @@ pre-push:
   commands:
     lint:
       run: pnpm lint
+    lint-py:
+      # Ruff over the Python gate code (design D7).
+      run: pnpm lint:py
     typecheck:
       run: pnpm typecheck
     test:
       run: pnpm test
     secrets:
       # Diff-aware: findings on changes since the trunk merge-base only;
-      # full history when no baseline resolves.
-      run: BASELINE_COMMIT="$(ci/baseline-commit.sh)" mise exec -- ci/secrets.sh
+      # full history when no baseline resolves. The local gate entry chains
+      # the same preparation, tool, and verdict the pipeline jobs run.
+      run: BASELINE_COMMIT="$(ci/baseline-commit.sh)" mise exec -- python3 ci/gates/local.py secrets
     sast:
-      run: BASELINE_COMMIT="$(ci/baseline-commit.sh)" mise exec -- ci/sast.sh
+      # Diff-aware: findings on changes since the trunk merge-base only;
+      # full history when no baseline resolves. The local gate entry chains
+      # the same preparation, tool, and verdict the pipeline jobs run.
+      run: BASELINE_COMMIT="$(ci/baseline-commit.sh)" mise exec -- python3 ci/gates/local.py sast

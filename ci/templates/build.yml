@@ -14,8 +14,42 @@ test:
   script:
     - pnpm test
 
-# Semgrep over the changes since the baseline. Runs on the pinned scanner
-# image, no Node install. Produces reports/semgrep.sarif, kept even on failure.
+# The gate-logic tests: ruff and pytest over the Python gate code, through
+# the same committed wrappers the local pnpm scripts (lint:py, test:py) call
+# (design D7). Runs on the pinned Python image; it does not extend .node and
+# installs no Node dependencies — the wrappers bootstrap the project
+# virtualenv from the pinned requirements.txt.
+gate-logic:
+  stage: build
+  image: $PYTHON_IMAGE
+  script:
+    - ci/lint-py.sh
+    - ci/test-py.sh
+
+# SAST preparation (design D1): validates the gate's inputs (blocking flag,
+# baseline format, repository rule files, the Semgrep rules configuration)
+# and computes the complete tool argv (SAST_SCAN_ARGS) into the contract
+# dotenv consumed by the sast job. Runs on the pinned Python image; failure
+# prevents the sast job from running. The baseline is the platform's diff
+# base, declared here: empty outside merge requests, so the whole tree is
+# scanned; an all-zero value is treated as no baseline as well.
+sast-prepare:
+  stage: build
+  image: $PYTHON_IMAGE
+  variables:
+    BASELINE_COMMIT: $CI_MERGE_REQUEST_DIFF_BASE_SHA
+  script:
+    - PYTHONPATH=ci python3 -m gates.sast
+  artifacts:
+    reports:
+      dotenv: reports/sast.env
+
+# Semgrep over the changes since the baseline, through the execution wrapper
+# (design D2, D4): the wrapper consumes the argv the preparation computed
+# (SAST_SCAN_ARGS, the SAST_BLOCKING dotenv above injected as a variable)
+# and holds no validation of its own. Runs after the preparation job
+# (`needs` guarantees ordering). Produces reports/semgrep.sarif, kept even
+# on failure.
 #
 # The official image ships Python without PyYAML, which the rule-set filter in
 # ci/semgrep-rules.sh needs. It is installed with the image's own package
@@ -28,35 +62,57 @@ test:
 sast:
   stage: build
   image: $SEMGREP_IMAGE
+  needs: [sast-prepare]
+  dependencies: [sast-prepare]
   variables:
     PYYAML_VERSION: "6.0.3-r0"
   before_script:
     - apk add --no-cache "py3-yaml=${PYYAML_VERSION}"
   script:
-    - BASELINE_COMMIT="$(ci/baseline-commit.sh)" ci/sast.sh
+    - ci/run-sast.sh
   artifacts:
     when: always
     paths:
       - reports/semgrep.sarif
 
-# Trivy dependency scan (SCA) of the committed lockfile and manifest. Runs
-# after the vuln-db prefetch (`needs` guarantees ordering; a `needs:` edge
-# does not transfer a cache, so the same trivy-db cache is declared with a
-# pull-only policy) and blocks on CRITICAL/HIGH findings that no VEX
-# statement justifies. Produces reports/trivy-sca.sarif, kept even on
-# failure. The image's ENTRYPOINT is `trivy` — cleared so the script runs in
-# sh.
+# SCA preparation (design D1): validates the prefetched vulnerability
+# database, the committed ignore file, the VEX input and the blocking
+# severities, and writes the contract dotenv consumed by the sca job. Runs
+# on the pinned Python image (a `needs:` edge does not transfer a cache, so
+# the same trivy-db cache is declared here with a pull-only policy).
+sca-prepare:
+  stage: build
+  image: $PYTHON_IMAGE
+  needs: [vuln-db]
+  variables:
+    TRIVY_CACHE_DIR: ".trivycache"
+  cache:
+    key: trivy-db
+    paths:
+      - .trivycache/
+    policy: pull
+  script:
+    - PYTHONPATH=ci python3 -m gates.sca
+  artifacts:
+    reports:
+      dotenv: reports/sca.env
+
+# Trivy dependency scan (SCA) of the committed lockfile and manifest,
+# through the execution wrapper (design D2, D4): every value comes from the
+# preparation's contract or the job environment, always quoted. Runs after
+# the preparation job (`needs` guarantees ordering) and blocks on
+# CRITICAL/HIGH findings that no VEX statement justifies. Produces
+# reports/trivy-sca.sarif, kept even on failure. The image's ENTRYPOINT is
+# `trivy` — cleared so the script runs in sh.
 sca:
   stage: build
   image:
     name: $TRIVY_IMAGE
     entrypoint: [""]
-  needs:
-    - vuln-db
+  needs: [sca-prepare]
+  dependencies: [sca-prepare]
   variables:
     TRIVY_CACHE_DIR: ".trivycache"
-  script:
-    - ci/sca.sh
   cache:
     key: trivy-db
     # The paths are what make the entry restorable: a pull-only cache without
@@ -64,6 +120,8 @@ sca:
     paths:
       - .trivycache/
     policy: pull
+  script:
+    - ci/run-sca.sh
   artifacts:
     when: always
     paths:

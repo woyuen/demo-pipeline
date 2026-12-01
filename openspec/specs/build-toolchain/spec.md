@@ -146,10 +146,11 @@ idempotent. No migration may alter or delete a previously applied one.
 
 ### Requirement: Commit hook gate
 The git commit hook (lefthook) SHALL run in parallel `pnpm lint`,
-`pnpm typecheck`, the secret scan over the exact staged content
-(`ci/secrets.sh --staged`), and the static application security analysis over
-the staged files (`ci/sast.sh {staged_files}`). The commit MUST abort when any
-check fails.
+`pnpm typecheck`, the secret scan over the exact staged content, and the
+static application security analysis over the staged files, both invoked
+through the committed local gate entry that chains the same steps the
+pipeline runs, without job boundaries. The commit MUST abort when any check
+fails.
 
 #### Scenario: Clean staged change commits
 - **WHEN** a developer commits a staged change with no lint, type, secret, or analysis finding
@@ -170,8 +171,8 @@ check fails.
 ### Requirement: Push hook gate
 The git push hook (lefthook) SHALL run in parallel `pnpm lint`,
 `pnpm typecheck`, `pnpm test`, the secret scan limited to the changes made
-since the baseline commit (`ci/secrets.sh` with `BASELINE_COMMIT`), and the
-static application security analysis likewise (`ci/sast.sh`). The baseline is
+since the baseline commit, and the static application security analysis
+likewise, both invoked through the committed local gate entry. The baseline is
 resolved by `ci/baseline-commit.sh` (the merge-base of the trunk and HEAD;
 CI platforms inject theirs, e.g. `CI_MERGE_REQUEST_DIFF_BASE_SHA`). When no
 baseline resolves, the secret scan covers the full git history and the static
@@ -207,7 +208,7 @@ message naming the prerequisite; the gate MUST NOT skip a check and continue.
 - **THEN** the hook exits non-zero and names the missing tool
 
 #### Scenario: Malformed pinned reference blocks
-- **WHEN** `ci/tool-images.env` contains a reference without `@sha256:` (validated by `ci/check-digests.sh`), or the Semgrep rules configuration carries a malformed digest
+- **WHEN** `ci/tool-images.env` contains a reference without `@sha256:` (validated by the digest guard, `PYTHONPATH=ci python3 -m gates.check_digests`), or the Semgrep rules configuration carries a malformed digest
 - **THEN** the gate exits non-zero and names the offending entry
 
 #### Scenario: Unresolvable rules source blocks
@@ -227,8 +228,11 @@ digest-pinned container images declared in the single repository file
 sha256 digest. The SBOM, VEX and signing tools are not images: their release
 versions SHALL be pinned in the single repository file `ci/tool-versions.list`
 and installed at job start from checksum-verified releases onto the pinned
-base image. No image digest literal may appear in a script, hook definition or
-package script; the Semgrep rules digest lives only in the Semgrep rules
+base image. The Python gate jobs SHALL run in a digest-pinned Python image
+(`PYTHON_IMAGE`) declared in the same file; the local interpreter is pinned
+through mise and the project virtualenv holds only the pinned dev tooling. No
+image digest literal may appear in a script, hook definition or package
+script; the Semgrep rules digest lives only in the Semgrep rules
 configuration.
 
 #### Scenario: Single source of image identity
@@ -250,6 +254,10 @@ configuration.
 #### Scenario: SBOM and signing tools are pinned
 - **WHEN** the pinned version file is inspected
 - **THEN** it contains `SYFT_VERSION`, `GRYPE_VERSION` and `COSIGN_VERSION`, and the supply-chain jobs install the tools at job start from those releases, verified against each release's published checksums file, on the pinned base image
+
+#### Scenario: Python image is pinned
+- **WHEN** the pinned image file is inspected
+- **THEN** it contains a `PYTHON_IMAGE` entry with tag plus sha256 digest, and the preparation and audit jobs run in that image
 
 ### Requirement: Scanner reports
 The secret scan SHALL write `reports/kingfisher.sarif`, the static analysis
@@ -320,16 +328,17 @@ placed in such a path by the environment SHALL NOT block the gate.
 - **THEN** the scan exits non-zero and the report names that file and rule
 
 ### Requirement: Missing ignore file fails closed
-The secret scan SHALL fail with a non-zero exit and a message naming the ignore
-file when the file is absent, instead of scanning the checkout unfiltered.
+The secrets preparation SHALL fail closed, naming the committed ignore file,
+when it is absent, unreadable, or lists no path, instead of scanning the
+checkout unfiltered; the gate's tool is never invoked.
 
 #### Scenario: Absent ignore file blocks the gate
-- **WHEN** the secret scan runs and the ignore file does not exist
-- **THEN** it exits non-zero, names the missing file, and writes no clean verdict
+- **WHEN** the preparation runs and the ignore file does not exist
+- **THEN** it exits non-zero naming the missing file, writes no contract, and the gate's tool is never invoked
 
 #### Scenario: Empty ignore file blocks the gate
 - **WHEN** the ignore file contains only comments and blank lines
-- **THEN** it exits non-zero and names the file rather than passing with no excludes
+- **THEN** the preparation exits non-zero naming the file and writes no contract
 
 ### Requirement: Provider adapter boundary
 The pipeline configuration SHALL be a thin provider adapter: a single
@@ -390,8 +399,9 @@ digest. A bare or floating tag SHALL fail the gate.
 ### Requirement: Images referenced through variables
 Every `image:` the pipeline pulls SHALL come from a variable defined once in
 the root `variables:` block, whose value is the digest-pinned reference in
-`ci/tool-images.env` (`NODE_IMAGE`, `SEMGREP_IMAGE`, `KINGFISHER_IMAGE`).
-Defining the reference once avoids repeating the digest across job modules.
+`ci/tool-images.env` (`NODE_IMAGE`, `SEMGREP_IMAGE`, `KINGFISHER_IMAGE`,
+`PYTHON_IMAGE`). Defining the reference once avoids repeating the digest
+across job modules.
 
 #### Scenario: Module references the root variable
 - **WHEN** a module declares `image: $NODE_IMAGE` and the root defines it
@@ -416,25 +426,27 @@ as in the root.
 Every Node.js job SHALL pull its environment from a single hidden template
 (`.node`) with `extends:`, which installs the pinned pnpm, keeps the pnpm
 store inside the project, and runs a frozen install against the committed
-lockfile, with a cache keyed on that lockfile. Scanner jobs and shell-only
-guards SHALL NOT extend the template, so they never install Node
-dependencies.
+lockfile, with a cache keyed on that lockfile. Scanner jobs, shell-only
+guards, and Python gate jobs SHALL NOT extend the template, so they never
+install Node dependencies.
 
 #### Scenario: Node job installs before running
 - **WHEN** a Node job (lint, build, test) runs on a clean runner
 - **THEN** it installs the pinned pnpm and installs dependencies from the lockfile before its command runs
 
 #### Scenario: Scanner and guard jobs skip the install
-- **WHEN** the secret, analysis, or image-guard jobs run
+- **WHEN** the secret, analysis, image-guard, or Python gate jobs run
 - **THEN** they do not extend `.node` and start no Node dependency install
 
 ### Requirement: Ordered pipeline stages
 The pipeline SHALL declare four ordered stages — a checks stage (lint,
 secrets, IaC scan, the Trivy and Grype vulnerability-database prefetches), a
-build-and-test stage (build, test, SAST, SCA), an image stage (image build),
-and a security stage (container scan, DAST, supply-chain) — and each job SHALL
-belong to exactly one of them. A job in a later stage SHALL NOT start until
-every earlier-stage job it depends on has succeeded.
+build-and-test stage (build, test, the gate-logic test job, SAST, SCA), an
+image stage (image build), and a security stage (container scan,
+supply-chain) — and each job SHALL belong to exactly one of them. A gate's
+contract-preparation job SHALL sit in the same stage as the gate it prepares.
+A job in a later stage SHALL NOT start until every earlier-stage job it
+depends on has succeeded.
 
 #### Scenario: Stage order is enforced
 - **WHEN** a job in an earlier stage fails
@@ -449,13 +461,17 @@ every earlier-stage job it depends on has succeeded.
 - **THEN** the `grype-db` prefetch job sits in an earlier stage than the supply-chain job and the supply-chain job depends on it
 
 ### Requirement: Implemented gate jobs
-The pipeline SHALL run, as real jobs, only gates whose tooling exists: lint, the
-secret scan, build, tests, static analysis, dependency scan, configuration scan,
-image build with staging push, image scan, image promotion, the supply-chain
-step, and the Trivy and Grype vulnerability-database prefetches (see the
-per-gate requirements for their commands and images). Only diff-scoped gates
-receive `BASELINE_COMMIT`. A real job SHALL fail the pipeline when its check
-fails.
+The pipeline SHALL run, as real jobs, only gates whose tooling exists: lint,
+the secret scan, build, tests, the gate-logic test job, static analysis,
+dependency scan, configuration scan, image build with staging push, image
+scan, image promotion, the supply-chain step, and the Trivy and Grype
+vulnerability-database prefetches (see the per-gate requirements for their
+commands and images). Every tool-executing gate SHALL be preceded by a
+contract-preparation job whose failure fails the pipeline and prevents the
+tool job from running. Only the diff-scoped gates' preparation jobs receive
+`BASELINE_COMMIT`, declared by the provider adapter; their tool jobs receive
+the computed scan arguments through their contracts. A real job SHALL fail
+the pipeline when its check fails.
 
 #### Scenario: Clean pipeline passes
 - **WHEN** every real job runs on a change with no lint, test, secret, analysis, dependency, or configuration finding
@@ -469,12 +485,16 @@ fails.
 - **WHEN** `pnpm test` fails
 - **THEN** the test job fails and the pipeline fails
 
+#### Scenario: Gate-logic test failure blocks
+- **WHEN** the gate-logic test job fails
+- **THEN** the pipeline fails
+
 #### Scenario: Secret finding blocks
-- **WHEN** `ci/secrets.sh` reports a finding on a change since the baseline
+- **WHEN** the secret scan reports a finding on a change since the baseline
 - **THEN** the secrets job exits non-zero and the pipeline fails
 
 #### Scenario: Analysis finding blocks
-- **WHEN** `ci/sast.sh` reports a finding on code changed since the baseline
+- **WHEN** the static analysis reports a finding on code changed since the baseline
 - **THEN** the SAST job exits non-zero and the pipeline fails
 
 #### Scenario: Dependency finding blocks
@@ -505,28 +525,30 @@ fails.
 - **WHEN** the Trivy or Grype database prefetch is inspected
 - **THEN** it only makes the database available and applies no severity threshold of its own
 
-### Requirement: Diff-scoped baseline in the pipeline
-The secret scan and the static analysis SHALL be limited to changes since a
-baseline commit resolved by `ci/baseline-commit.sh` and injected as
-`BASELINE_COMMIT`; when no baseline resolves the scan SHALL cover the full
-history (secrets) or the whole tree (analysis). The pipeline SHALL NOT inject
-an all-zero commit id as a baseline.
+#### Scenario: Preparation failure blocks the gate
+- **WHEN** a gate's contract-preparation job fails
+- **THEN** the gate's tool job does not run and the pipeline fails
+
+### Requirement: Diff-scoped baseline from the platform diff base
+The secret scan and the static analysis SHALL be limited to changes since
+the merge request diff base when the platform provides one; the provider
+adapter SHALL inject it as `BASELINE_COMMIT` through a declared job
+variable on the gates' preparation jobs, and the tool jobs' scripts SHALL
+be bare wrapper calls. When no diff base resolves, the scans SHALL cover
+the full history (secrets) or the whole tree (analysis). An empty or
+all-zero value SHALL be treated as no baseline.
 
 #### Scenario: Merge request uses the diff base
 - **WHEN** the pipeline runs for a merge request
-- **THEN** `BASELINE_COMMIT` equals the merge request diff base and only changes since it are reported
+- **THEN** `BASELINE_COMMIT` equals the merge request diff base on the preparation jobs and only changes since it are reported
 
-#### Scenario: Trunk checkout uses the merge base
-- **WHEN** the pipeline runs on any checkout without a merge request diff base
-- **THEN** `BASELINE_COMMIT` is the trunk merge-base and only changes since it are reported
-
-#### Scenario: Unresolvable baseline scans everything
-- **WHEN** no baseline resolves (shallow checkout with no usable trunk ref)
-- **THEN** no `BASELINE_COMMIT` is injected and the gates scan the full history or whole tree, still failing on any finding
+#### Scenario: Pipeline without a diff base scans everything
+- **WHEN** the pipeline runs without a merge request diff base
+- **THEN** no baseline reaches the preparations and the gates scan the full history or the whole tree, still failing on any finding
 
 #### Scenario: All-zero commit id is never a baseline
 - **WHEN** the platform would supply an all-zero commit id
-- **THEN** no `BASELINE_COMMIT` is injected and the gate scans everything rather than using an invalid reference
+- **THEN** the preparation treats it as no baseline and the gate scans everything rather than using an invalid reference
 
 ### Requirement: Report artifacts are published
 The secret and analysis jobs SHALL publish their SARIF reports
@@ -664,33 +686,6 @@ even when the job fails, so a failing gate leaves its evidence behind.
 #### Scenario: Failing configuration gate keeps its report
 - **WHEN** the IaC job fails on a blocking finding
 - **THEN** `reports/trivy-iac.sarif` is available as a pipeline artifact
-
-### Requirement: Deferred stages are inert
-Stages whose tooling is not yet implemented SHALL be declared in their final
-position but SHALL NOT be scheduled, so they never run and never fail a
-pipeline. Each SHALL name the artifact it will later produce, and no image
-reference for these tools SHALL be added to the pinned image file while they
-remain deferred. Only the DAST job remains deferred after this change.
-
-#### Scenario: Deferred jobs do not run
-- **WHEN** any pipeline runs
-- **THEN** the DAST job is not scheduled and the pipeline outcome is unaffected by it
-
-#### Scenario: Deferred jobs name their future artifact
-- **WHEN** the deferred job is inspected
-- **THEN** it names the ZAP report it will produce
-
-#### Scenario: Deferred tools stay out of the pinned image file
-- **WHEN** the deferred stage is inspected
-- **THEN** the DAST job is declared and the ZAP image does not appear in `ci/tool-images.env` because of it
-
-#### Scenario: The supply-chain job is no longer deferred
-- **WHEN** the pipeline definitions are inspected
-- **THEN** the supply-chain job is scheduled like every other gate, and the SBOM and signing tool versions are pinned
-
-#### Scenario: Digest guard stays green
-- **WHEN** the digest guard runs
-- **THEN** it exits 0 because every pinned image in `ci/tool-images.env` carries a tag and a sha256 digest
 
 ### Requirement: Image build tooling is pinned
 The image build SHALL run inside a digest-pinned buildah image recorded in the

@@ -7,8 +7,9 @@
 #
 # Images are defined once here and referenced as $VAR in the modules (DRY).
 # The values are the digest-pinned references from ci/tool-images.env.
-# ci/check-digests.sh validates the pinned file and the Dockerfile base images;
-# the repository-owned Semgrep rule (ci/semgrep/pipeline-images.yml) refuses any
+# `PYTHONPATH=ci python3 -m gates.check_digests` (the check-digests job)
+# validates the pinned file and the Dockerfile base images; the
+# repository-owned Semgrep rule (ci/semgrep/pipeline-images.yml) refuses any
 # pipeline `image:` that is neither a $VAR nor a tag@sha256 identity.
 
 stages:
@@ -24,6 +25,7 @@ variables:
   TRIVY_IMAGE: "aquasec/trivy:0.76.2@sha256:6fa071ef8daa2e58b90cbf1710bedca91adbb3bf98693533226f442035b836a6"
   BUILDAH_IMAGE: "quay.io/buildah/stable:v1.41.5@sha256:37fa3027bd4b1d76a0001c6bb7349b63c48ebbaee8fa5f47e6097f5e88f6447c"
   ALPINE_IMAGE: "alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6"
+  PYTHON_IMAGE: "python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7"
 
 default:
   interruptible: true
@@ -55,4 +57,3 @@ include:
   - local: ci/templates/vuln-db.yml
   - local: ci/templates/package.yml
   - local: ci/templates/secure.yml
-  - local: ci/templates/deferred.yml
