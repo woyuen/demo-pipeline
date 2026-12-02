@@ -4,6 +4,7 @@
 build:
   extends: .node
   stage: build
+  needs: []
   script:
     - pnpm build
 
@@ -11,6 +12,7 @@ build:
 test:
   extends: .node
   stage: build
+  needs: []
   script:
     - pnpm test
 
@@ -22,6 +24,7 @@ test:
 gate-logic:
   stage: build
   image: $PYTHON_IMAGE
+  needs: []
   script:
     - ci/lint-py.sh
     - ci/test-py.sh
@@ -36,6 +39,7 @@ gate-logic:
 sast-prepare:
   stage: build
   image: $PYTHON_IMAGE
+  needs: []
   variables:
     BASELINE_COMMIT: $CI_MERGE_REQUEST_DIFF_BASE_SHA
   script:
@@ -75,21 +79,29 @@ sast:
     paths:
       - reports/semgrep.sarif
 
-# SCA preparation (design D1): validates the prefetched vulnerability
-# database, the committed ignore file, the VEX input and the blocking
-# severities, and writes the contract dotenv consumed by the sca job. Runs
-# on the pinned Python image (a `needs:` edge does not transfer a cache, so
-# the same trivy-db cache is declared here with a pull-only policy).
+# SCA preparation (design D1): validates the prefetched Grype database, the
+# committed VEX input and the blocking severities, and computes the complete
+# matcher argv into the contract dotenv consumed by the sca job. Runs on the
+# pinned Python image; failure prevents the sca job from running. A `needs:`
+# edge does not transfer a cache, so the same grype-db cache is declared
+# here with a pull-only policy — the prefetch job is a declared need.
 sca-prepare:
   stage: build
   image: $PYTHON_IMAGE
-  needs: [vuln-db]
+  needs: [grype-db]
+  dependencies: []
   variables:
-    TRIVY_CACHE_DIR: ".trivycache"
+    GRYPE_DB_CACHE_DIR: ".grypedb"
+    # The justification for dependency findings that block unless a VEX
+    # statement covers them: the committed statements name the affected
+    # package PURLs. The preparation validates the file and bakes the
+    # --vex pair into the computed argv; a missing or unreadable file
+    # fails the preparation closed.
+    VEX_FILE: "vex/openvex.json"
   cache:
-    key: trivy-db
+    key: grype-db
     paths:
-      - .trivycache/
+      - .grypedb/
     policy: pull
   script:
     - PYTHONPATH=ci python3 -m gates.sca
@@ -97,32 +109,35 @@ sca-prepare:
     reports:
       dotenv: reports/sca.env
 
-# Trivy dependency scan (SCA) of the committed lockfile and manifest,
-# through the execution wrapper (design D2, D4): every value comes from the
-# preparation's contract or the job environment, always quoted. Runs after
-# the preparation job (`needs` guarantees ordering) and blocks on
-# CRITICAL/HIGH findings that no VEX statement justifies. Produces
-# reports/trivy-sca.sarif, kept even on failure. The image's ENTRYPOINT is
-# `trivy` — cleared so the script runs in sh.
+# Grype scan of the repository source — the committed dependency graph
+# (pnpm-lock.yaml, package.json, requirements.txt) — through the execution
+# wrapper (design D1, D2): one invocation carries the blocking verdict
+# (--fail-on from the shared threshold) and both reports. Runs after the
+# preparation job (`needs` guarantees ordering) and blocks on CRITICAL/HIGH
+# findings that no VEX statement justifies. Produces reports/grype-sca.json
+# and reports/grype-sca.sarif, kept even on failure. Runs on the pinned
+# Alpine base with Grype installed at job start from its checksum-verified
+# release (design D8); the pass scans the checkout, never the registry.
 sca:
   stage: build
-  image:
-    name: $TRIVY_IMAGE
-    entrypoint: [""]
-  needs: [sca-prepare]
+  image: $ALPINE_IMAGE
+  before_script:
+    - ci/install-grype.sh
+  needs: [grype-db, sca-prepare]
   dependencies: [sca-prepare]
   variables:
-    TRIVY_CACHE_DIR: ".trivycache"
+    GRYPE_DB_CACHE_DIR: ".grypedb"
   cache:
-    key: trivy-db
+    key: grype-db
     # The paths are what make the entry restorable: a pull-only cache without
     # them is silently dropped by the runner (no "Restoring cache" step).
     paths:
-      - .trivycache/
+      - .grypedb/
     policy: pull
   script:
     - ci/run-sca.sh
   artifacts:
     when: always
     paths:
-      - reports/trivy-sca.sarif
+      - reports/grype-sca.json
+      - reports/grype-sca.sarif

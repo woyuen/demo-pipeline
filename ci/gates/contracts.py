@@ -23,6 +23,16 @@ _SHA_PATTERN = re.compile(r"[0-9a-f]{7,64}")
 # A bare sha256 digest, as the build handoff records it.
 _SHA256_VALUE = re.compile(r"sha256:[0-9a-f]{64}")
 
+# Severity vocabularies. The trivy-style set is what a blocking threshold
+# written for the configuration scan may name; the grype set is narrower —
+# grype's --fail-on has no UNKNOWN value, so a threshold naming it cannot be
+# honored and must fail closed instead (D2: one shared threshold, three
+# gates, each preparation validating it against its own tool's vocabulary).
+TRIVY_SEVERITIES = ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL")
+GRYPE_SEVERITIES = ("LOW", "MEDIUM", "HIGH", "CRITICAL")
+_BLOCKING_RANK = {"LOW": 0, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3}
+_DEFAULT_BLOCKING = "CRITICAL,HIGH"
+
 
 class ContractError(Exception):
     """A contract key or value is invalid; the message names the offending key."""
@@ -110,3 +120,37 @@ def require_sha256_digest(name: str, value: str) -> str:
             " (expected sha256:<64 hex>; a bare or floating tag is never accepted)"
         )
     return trimmed
+
+
+def require_blocking_severities(
+    env: Mapping[str, str],
+    known: tuple[str, ...] = TRIVY_SEVERITIES,
+    name: str = "SCAN_BLOCKING_SEVERITY",
+    default: str = _DEFAULT_BLOCKING,
+) -> list[str]:
+    """The shared blocking threshold as a validated severity-token list.
+
+    A comma-separated list of severity names (the default CRITICAL,HIGH).
+    Raises ContractError naming the variable when the list is empty or
+    carries a severity outside ``known`` — a typo would silently change the
+    gate's threshold.
+    """
+    raw = env.get(name, default)
+    tokens = [token.strip() for token in raw.split(",") if token.strip()]
+    if not tokens:
+        raise ContractError(f"malformed {name}: '{raw}'")
+    for token in tokens:
+        if token not in known:
+            raise ContractError(
+                f"malformed {name}: '{token}' in '{raw}'"
+                f" (known severities: {', '.join(known)})"
+            )
+    return tokens
+
+
+def lowest_blocking(tokens: list[str]) -> str:
+    """The lowest severity of a blocking set: the grype ``--fail-on`` value.
+
+    A CRITICAL,HIGH threshold fails on high and everything above it.
+    """
+    return min(tokens, key=_BLOCKING_RANK.__getitem__).lower()

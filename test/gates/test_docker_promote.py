@@ -144,11 +144,23 @@ def test_prepare_audits_the_complete_evidence_set(
 def test_prepare_fails_naming_a_missing_evidence_report(
     sandbox: Path, tmp_path: Path
 ) -> None:
-    (sandbox / "reports" / "trivy-image.sarif").unlink()
+    (sandbox / "reports" / "grype-sca.sarif").unlink()
     with pytest.raises(contracts.ContractError) as raised:
         docker_promote.prepare(sandbox, _gate_env(sandbox), tmp_path / "promote.env")
-    assert "trivy-image.sarif" in str(raised.value)
+    assert "grype-sca.sarif" in str(raised.value)
     assert not (tmp_path / "promote.env").exists()
+
+
+def test_prepare_requires_no_container_scan_report(
+    sandbox: Path, tmp_path: Path
+) -> None:
+    """The container scan is gone: its report is no evidence at all, and the
+    SCA report the audit expects is the grype one."""
+    assert not (sandbox / "reports" / "trivy-image.sarif").exists()
+    assert not (sandbox / "reports" / "trivy-sca.sarif").exists()
+    assert "reports/grype-sca.sarif" in docker_promote.EVIDENCE_REPORTS
+    assert "reports/trivy-iac.sarif" in docker_promote.EVIDENCE_REPORTS
+    docker_promote.prepare(sandbox, _gate_env(sandbox), tmp_path / "promote.env")
 
 
 def test_prepare_fails_naming_an_empty_evidence_report(

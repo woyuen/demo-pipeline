@@ -1,11 +1,13 @@
-"""Preparations for the supply-chain evidence gate (design D1, D2, D6).
+"""Preparations for the supply-chain evidence gate (design D1, D2, D3, D6).
 
 One module, three preparations — one per mode — each validating every input
 its mode needs and writing the mode's contract dotenv, failing closed and
 naming what is missing before any tool runs. The document validations the
 shell script performed by string surgery become real checks here: format
-identity, digest naming, component-set reconciliation across the two SBOM
-formats, and the divergence cross-check against the container scan's report.
+identity, digest naming, and component-set reconciliation across the two SBOM
+formats. The vex mode carries the image blocking verdict (--fail-on from the
+shared threshold); the sign mode re-validates the complete document set with
+no severity policy of its own (the verdict is the matcher's exit code).
 
 Every tool invocation addresses <registry image path>@<IMAGE_DIGEST> — the
 digest recorded by the build job, never a tag. Registry credentials reach
@@ -20,7 +22,14 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-from gates.contracts import ContractError, require_sha256_digest, write_contract
+from gates.contracts import (
+    GRYPE_SEVERITIES,
+    ContractError,
+    lowest_blocking,
+    require_blocking_severities,
+    require_sha256_digest,
+    write_contract,
+)
 
 # Documents the later modes consume, with the format identity each must
 # carry: (path, label, marker, names the scanned digest?).
@@ -31,11 +40,9 @@ GRYPE_RECORD = ("reports/grype.json", "the scan record (reports/grype.json)", '"
 GRYPE_CDX = ("reports/grype.cdx.json", "the Grype CycloneDX report (reports/grype.cdx.json)", '"bomFormat"', False)
 GRYPE_SARIF = ("reports/grype.sarif", "the Grype SARIF report (reports/grype.sarif)", '"version"', False)
 OPENVEX_DOC = ("reports/vex.openvex.json", "the OpenVEX document (reports/vex.openvex.json)", "https://openvex.dev/ns/", False)
-TRIVY_SARIF = ("reports/trivy-image.sarif", "the container scan report (reports/trivy-image.sarif)", None, False)
 
 _PURL_SPDX = re.compile(r'"referenceLocator":\s*"([^"]*)"')
 _PURL_CDX = re.compile(r'"purl":\s*"([^"]*)"')
-_SEVERITY_BLOCKING = frozenset({"high", "critical"})
 
 
 def _require_env(env: Mapping[str, str], name: str, why: str) -> str:
@@ -138,37 +145,6 @@ def _vex_statement_count(path: Path) -> int:
     return len(statements_list)
 
 
-def _divergent_findings(repo_root: Path, trivy_sarif: Path) -> list[str]:
-    """HIGH/CRITICAL findings the container scan did not report at all.
-
-    The identifiers reconcile across aliases: a Grype finding counts as
-    reported when its primary id or any of its related ids (CVE/GHSA) is in
-    the container scan's report. Grype's `matches` array holds the live
-    findings only — a finding a VEX statement suppresses moves to
-    `ignoredMatches` (measured on 0.122.1) — so parsing the document as JSON
-    judges live matches only, by construction.
-    """
-    trivy_ids = set(
-        re.findall(r'"ruleId":\s*"([^"]*)"', trivy_sarif.read_text(encoding="utf-8", errors="replace"))
-    )
-    record = json.loads((repo_root / GRYPE_RECORD[0]).read_text(encoding="utf-8"))
-    divergent: list[str] = []
-    for match in record.get("matches", []):
-        vulnerability = match.get("vulnerability", {})
-        severity = str(vulnerability.get("severity", "")).lower()
-        if severity not in _SEVERITY_BLOCKING:
-            continue
-        ids = {vulnerability.get("id", "")}
-        ids.update(
-            related.get("id", "")
-            for related in vulnerability.get("relatedVulnerabilities", [])
-        )
-        ids.discard("")
-        if not ids & trivy_ids:
-            divergent.extend(sorted(ids))
-    return sorted(set(divergent))
-
-
 def _write(contract_path: Path, values: dict[str, str]) -> dict[str, str]:
     contract_path.parent.mkdir(parents=True, exist_ok=True)
     write_contract(contract_path, values)
@@ -205,12 +181,16 @@ def prepare_vex(
     """Validate the vex mode's inputs and write its contract.
 
     Beyond the sbom inputs: the committed VEX statements, the prefetched
-    database, the container scan's report, and — as the catalogue's
+    database, the shared blocking severities, and — as the catalogue's
     consumer — the SBOM catalogue itself, which must name the recorded
-    digest.
+    digest. The matcher carries the image blocking verdict: the contract's
+    argv includes --fail-on from the shared threshold.
     """
     values = _sbom_values(env)
     digest = require_sha256_digest("IMAGE_DIGEST", env.get("IMAGE_DIGEST", ""))
+    fail_on = lowest_blocking(
+        require_blocking_severities(env, known=GRYPE_SEVERITIES)
+    )
     vex_file = _require_env(env, "VEX_FILE", "the committed OpenVEX statements")
     vex_path = Path(vex_file)
     if not vex_path.is_file() or not os.access(vex_path, os.R_OK):
@@ -224,12 +204,13 @@ def prepare_vex(
             " (grype-db must prefetch it first)"
         )
     _require_doc(repo_root, SYFT_CATALOGUE, digest=digest)
-    _require_doc(repo_root, TRIVY_SARIF)
     values.update(
         {
-            # The catalogue folds into the matcher argv (its only consumer).
+            # The catalogue folds into the matcher argv (its only consumer);
+            # the pass carries the image blocking verdict.
             "SC_VEX_ARGS": (
                 f"sbom:{SYFT_CATALOGUE[0]}"
+                f" --fail-on {fail_on}"
                 f" --vex {vex_file}"
                 " -o json=reports/grype.json"
                 " -o cyclonedx-json=reports/grype.cdx.json"
@@ -237,7 +218,6 @@ def prepare_vex(
             ),
             "SC_VEX_FILE": vex_file,
             "SC_DB_CACHE_DIR": cache_dir,
-            "SC_TRIVY_SARIF": TRIVY_SARIF[0],
         }
     )
     return _write(contract_path, values)
@@ -246,14 +226,15 @@ def prepare_vex(
 def prepare_sign(
     repo_root: Path, env: Mapping[str, str], contract_path: Path
 ) -> dict[str, str]:
-    """Validate every document, cross-check divergences, write the contract.
+    """Validate every document and write the contract.
 
     Defense in depth: the documents arrive as artifacts of the earlier jobs;
     this preparation re-validates all of them (format identity, digest
     naming, component reconciliation, the published VEX equal to the
-    committed one with non-empty statements) and runs the divergence
-    cross-check — a HIGH/CRITICAL finding the container scan did not report
-    at all fails here, naming it — before anything is signed.
+    committed one with non-empty statements) before anything is signed. The
+    severity verdict is the matcher pass's own --fail-on exit code — this
+    preparation applies no severity policy of its own, and a missing
+    container-scan report is no input at all (the container scan is gone).
     """
     values = _sbom_values(env)
     digest = require_sha256_digest("IMAGE_DIGEST", env.get("IMAGE_DIGEST", ""))
@@ -272,13 +253,6 @@ def prepare_sign(
         )
     if _vex_statement_count(committed) == 0:
         raise ContractError("the committed VEX carries no statements")
-    trivy_sarif = _require_doc(repo_root, TRIVY_SARIF)
-    divergent = _divergent_findings(repo_root, trivy_sarif)
-    if divergent:
-        raise ContractError(
-            "divergence: the matcher found HIGH/CRITICAL finding(s) the"
-            " container scan did not report: " + ", ".join(divergent)
-        )
     values.update({"SC_VEX_FILE": vex_file})
     return _write(contract_path, values)
 

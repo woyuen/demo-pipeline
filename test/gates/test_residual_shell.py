@@ -82,7 +82,6 @@ def sandbox(tmp_path: Path) -> Path:
             root / "ci" / f"install-{installer}.sh",
         )
     shutil.copy2(REPO_ROOT / "ci" / "tool-versions.list", root / "ci" / "tool-versions.list")
-    shutil.copy2(REPO_ROOT / "ci" / "vuln-db.sh", root / "ci" / "vuln-db.sh")
     shutil.copy2(REPO_ROOT / "ci" / "grype-db.sh", root / "ci" / "grype-db.sh")
     wget = root / "bin" / "wget"
     wget.write_text(_WGET_STUB, encoding="utf-8")
@@ -251,14 +250,9 @@ def _run_prefetch(
 ) -> subprocess.CompletedProcess[str]:
     env = _base_env(sandbox)
     env.update({"FAKE_NOW": str(_NOW)})
-    if script == "vuln-db":
-        env["TRIVY_CACHE_DIR"] = str(cache)
-        env["TRIVY_STUB_LOG"] = str(stub_log)
-        env["TRIVY_STUB_RC"] = str(stub_rc)
-    else:
-        env["GRYPE_DB_CACHE_DIR"] = str(cache)
-        env["GRYPE_STUB_LOG"] = str(stub_log)
-        env["GRYPE_STUB_RC"] = str(stub_rc)
+    env["GRYPE_DB_CACHE_DIR"] = str(cache)
+    env["GRYPE_STUB_LOG"] = str(stub_log)
+    env["GRYPE_STUB_RC"] = str(stub_rc)
     env.update(env_extra)
     return subprocess.run(
         [str(sandbox / "ci" / f"{script}.sh")],
@@ -272,13 +266,6 @@ def _run_prefetch(
 
 @pytest.fixture
 def prefetch_sandbox(sandbox: Path) -> tuple[Path, Path]:
-    trivy = sandbox / "bin" / "trivy"
-    trivy.write_text(
-        '#!/bin/sh\nprintf \'%s\\n\' "$*" >>"$TRIVY_STUB_LOG"\n'
-        'exit "${TRIVY_STUB_RC:-0}"\n',
-        encoding="utf-8",
-    )
-    trivy.chmod(0o755)
     grype = sandbox / "bin" / "grype"
     grype.write_text(
         '#!/bin/sh\nprintf \'%s\\n\' "$*" >>"$GRYPE_STUB_LOG"\n'
@@ -291,60 +278,53 @@ def prefetch_sandbox(sandbox: Path) -> tuple[Path, Path]:
     return sandbox, cache
 
 
-_PREFETCH_STAMP = {"vuln-db": ".trivy-db-fetched", "grype-db": ".grype-db-fetched"}
-
-
-@pytest.mark.parametrize("script,tool", [("vuln-db", "trivy"), ("grype-db", "grype")])
 def test_prefetch_downloads_when_the_cache_holds_no_stamp(
-    prefetch_sandbox: tuple[Path, Path], script: str, tool: str
+    prefetch_sandbox: tuple[Path, Path],
 ) -> None:
     sandbox, cache = prefetch_sandbox
-    log = sandbox / f"{tool}.log"
-    result = _run_prefetch(sandbox, script, cache, log)
+    log = sandbox / "grype.log"
+    result = _run_prefetch(sandbox, "grype-db", cache, log)
     assert result.returncode == 0, result.stderr
     assert log.is_file()
-    stamp = cache / _PREFETCH_STAMP[script]
+    stamp = cache / ".grype-db-fetched"
     assert stamp.read_text(encoding="utf-8").strip() == str(_NOW)
 
 
-@pytest.mark.parametrize("script,tool", [("vuln-db", "trivy"), ("grype-db", "grype")])
 def test_prefetch_reuses_a_fresh_stamp_and_downloads_nothing(
-    prefetch_sandbox: tuple[Path, Path], script: str, tool: str
+    prefetch_sandbox: tuple[Path, Path],
 ) -> None:
     sandbox, cache = prefetch_sandbox
-    stamp = cache / _PREFETCH_STAMP[script]
+    stamp = cache / ".grype-db-fetched"
     fresh = _NOW - _MAX_AGE + 1
     stamp.write_text(f"{fresh}\n", encoding="utf-8")
-    log = sandbox / f"{tool}.log"
-    result = _run_prefetch(sandbox, script, cache, log)
+    log = sandbox / "grype.log"
+    result = _run_prefetch(sandbox, "grype-db", cache, log)
     assert result.returncode == 0, result.stderr
     assert not log.exists()
     assert stamp.read_text(encoding="utf-8").strip() == str(fresh)
 
 
-@pytest.mark.parametrize("script,tool", [("vuln-db", "trivy"), ("grype-db", "grype")])
 def test_prefetch_downloads_again_when_the_stamp_is_stale(
-    prefetch_sandbox: tuple[Path, Path], script: str, tool: str
+    prefetch_sandbox: tuple[Path, Path],
 ) -> None:
     sandbox, cache = prefetch_sandbox
-    stamp = cache / _PREFETCH_STAMP[script]
+    stamp = cache / ".grype-db-fetched"
     stamp.write_text(f"{_NOW - _MAX_AGE - 1}\n", encoding="utf-8")
-    log = sandbox / f"{tool}.log"
-    result = _run_prefetch(sandbox, script, cache, log)
+    log = sandbox / "grype.log"
+    result = _run_prefetch(sandbox, "grype-db", cache, log)
     assert result.returncode == 0, result.stderr
     assert log.is_file()
     assert stamp.read_text(encoding="utf-8").strip() == str(_NOW)
 
 
-@pytest.mark.parametrize("script,tool", [("vuln-db", "trivy"), ("grype-db", "grype")])
 def test_prefetch_fails_and_leaves_no_stamp_when_the_download_fails(
-    prefetch_sandbox: tuple[Path, Path], script: str, tool: str
+    prefetch_sandbox: tuple[Path, Path],
 ) -> None:
     sandbox, cache = prefetch_sandbox
-    log = sandbox / f"{tool}.log"
-    result = _run_prefetch(sandbox, script, cache, log, stub_rc=1)
+    log = sandbox / "grype.log"
+    result = _run_prefetch(sandbox, "grype-db", cache, log, stub_rc=1)
     assert result.returncode != 0
-    assert not (cache / _PREFETCH_STAMP[script]).exists()
+    assert not (cache / ".grype-db-fetched").exists()
 
 
 def test_grype_prefetch_applies_no_severity_threshold_of_its_own(

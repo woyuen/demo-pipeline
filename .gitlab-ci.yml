@@ -2,8 +2,9 @@
 #
 # Every job body lives in an included module under ci/templates/ and is a
 # single call to a pnpm script or a provider-agnostic script under ci/, so
-# local and CI run the same commands. This root file only declares the ordered
-# stages, the image variables, and the includes — no scan or gate logic.
+# local and CI run the same commands. This root file only declares the stages
+# (grouping only — scheduling is driven by the explicit `needs:` every job
+# declares), the image variables, and the includes — no scan or gate logic.
 #
 # Images are defined once here and referenced as $VAR in the modules (DRY).
 # The values are the digest-pinned references from ci/tool-images.env.
@@ -30,6 +31,15 @@ variables:
 default:
   interruptible: true
 
+# A required job's failure stops the whole pipeline immediately: every
+# running job is canceled as soon as one job fails (user decision
+# 2026-12-02). The `needs:` graph decides what starts; this decides what
+# keeps running. The cheap gates still report first; a failing gate now
+# cannot waste the heavy jobs' runtime.
+workflow:
+  auto_cancel:
+    on_job_failure: all
+
 # Shared setup for every Node.js job, pulled in with `extends: .node`.
 # Node 26 ships without Corepack (the Dockerfile says the same): install the
 # exact pinned pnpm, keep its store inside the project so GitLab can cache it,
@@ -54,6 +64,5 @@ default:
 include:
   - local: ci/templates/check.yml
   - local: ci/templates/build.yml
-  - local: ci/templates/vuln-db.yml
   - local: ci/templates/package.yml
   - local: ci/templates/secure.yml

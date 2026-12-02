@@ -10,11 +10,11 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from gates import container_scan, contracts, docker_build
+from gates import contracts, docker_build, supply_chain
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-_GATE_MODULES = ("__init__.py", "contracts.py", "docker_build.py", "local.py")
+_GATE_MODULES = ("__init__.py", "contracts.py", "docker_build.py", "supply_chain.py", "local.py")
 
 HEX64 = "a" * 64
 DIGEST = f"sha256:{HEX64}"
@@ -225,7 +225,7 @@ def test_record_step_records_what_the_push_reported_without_a_format_grep(
     sandbox: Path,
 ) -> None:
     # A push result that is not a sha256 identity is recorded as reported:
-    # the consuming preparations (container scan, promotion) fail the
+    # the consuming preparations (supply chain, promotion) fail the
     # pipeline one step later, naming IMAGE_DIGEST.
     result = _run_wrapper(sandbox, STUB_DIGEST_DEFAULT="not-a-digest")
     assert result.returncode == 0, result.stderr
@@ -233,10 +233,10 @@ def test_record_step_records_what_the_push_reported_without_a_format_grep(
         "IMAGE_DIGEST=not-a-digest\n"
     )
     with pytest.raises(contracts.ContractError) as raised:
-        container_scan.prepare(
+        supply_chain.prepare_sbom(
             sandbox,
             {**_gate_env(sandbox), "IMAGE_DIGEST": "not-a-digest"},
-            sandbox / "reports" / "container-scan.env",
+            sandbox / "reports" / "supply-chain-sbom.env",
         )
     assert "IMAGE_DIGEST" in str(raised.value)
 

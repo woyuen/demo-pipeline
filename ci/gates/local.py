@@ -25,7 +25,6 @@ _GATES = (
     "secrets",
     "sca",
     "iac",
-    "container-scan",
     "docker-build",
     "docker-promote",
 )
@@ -86,22 +85,6 @@ def _run_iac(repo_root: Path, paths: list[str], env: dict[str, str]) -> int:
     return result.returncode
 
 
-def _run_container_scan(
-    repo_root: Path, paths: list[str], env: dict[str, str]
-) -> int:
-    from gates import container_scan
-
-    contract = container_scan.prepare(
-        repo_root, env, repo_root / "reports" / "container-scan.env"
-    )
-    result = subprocess.run(
-        [str(repo_root / "ci" / "run-container-scan.sh"), *paths],
-        env={**env, **contract},
-        check=False,
-    )
-    return result.returncode
-
-
 def _run_docker_build(
     repo_root: Path, paths: list[str], env: dict[str, str]
 ) -> int:
@@ -154,8 +137,6 @@ def main(argv: list[str]) -> int:
             return _run_sca(repo_root, rest, dict(os.environ))
         if gate == "iac":
             return _run_iac(repo_root, rest, dict(os.environ))
-        if gate == "container-scan":
-            return _run_container_scan(repo_root, rest, dict(os.environ))
         if gate == "docker-build":
             return _run_docker_build(repo_root, rest, dict(os.environ))
         if gate == "docker-promote":

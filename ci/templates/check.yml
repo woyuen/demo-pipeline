@@ -1,9 +1,12 @@
 # Stage: check — lint, secret scan, and the digest / reference guards.
+# Stages group; scheduling is the explicit `needs:` every job declares (the
+# cheap gates start at pipeline start, needs: []).
 
 # Biome format verification plus lint, through the pinned command surface.
 lint:
   extends: .node
   stage: check
+  needs: []
   script:
     - pnpm lint
 
@@ -17,6 +20,7 @@ lint:
 secrets-prepare:
   stage: check
   image: $PYTHON_IMAGE
+  needs: []
   variables:
     BASELINE_COMMIT: $CI_MERGE_REQUEST_DIFF_BASE_SHA
   script:
@@ -53,6 +57,7 @@ secrets:
 check-digests:
   stage: check
   image: $PYTHON_IMAGE
+  needs: []
   script:
     - PYTHONPATH=ci python3 -m gates.check_digests
 
@@ -70,6 +75,7 @@ grype-db:
   image: $ALPINE_IMAGE
   before_script:
     - ci/install-grype.sh
+  needs: []
   variables:
     GRYPE_DB_CACHE_DIR: ".grypedb"
   script:
@@ -80,13 +86,14 @@ grype-db:
       - .grypedb/
     policy: pull-push
 
-# IaC preparation (design D1): validates the committed ignore file, the VEX
-# input and the blocking severities, and writes the contract dotenv consumed
-# by the iac job. Runs on the pinned Python image; failure prevents the iac
-# job from running. The configuration scan needs no vulnerability database.
+# IaC preparation (design D1): validates the committed ignore file and the
+# blocking severities, and writes the contract dotenv consumed by the iac
+# job. Runs on the pinned Python image; failure prevents the iac job from
+# running. The configuration scan needs no vulnerability database.
 iac-prepare:
   stage: check
   image: $PYTHON_IMAGE
+  needs: []
   script:
     - PYTHONPATH=ci python3 -m gates.iac
   artifacts:
@@ -98,8 +105,8 @@ iac-prepare:
 # the execution wrapper (design D2, D4): every value comes from the
 # preparation's contract, always quoted. Runs after the preparation job
 # (`needs` guarantees ordering), uses bundled checks (no database, no
-# cache), and blocks on CRITICAL/HIGH findings that no VEX statement
-# justifies. Produces reports/trivy-iac.sarif, kept even on failure. The
+# cache), and blocks on CRITICAL/HIGH findings that no ignore-file entry
+# covers. Produces reports/trivy-iac.sarif, kept even on failure. The
 # image's ENTRYPOINT is `trivy` — cleared so the script runs in sh.
 iac:
   stage: check

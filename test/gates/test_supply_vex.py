@@ -38,7 +38,8 @@ _CATALOGUE = (
 _GRYPE_STUB = """\
 #!/bin/sh
 # Stub matcher: records every invocation and writes the canned outputs named
-# by -o arguments.
+# by -o arguments (exit 2 = a finding at or above the threshold, as measured
+# on the pinned Grype; any other non-zero = a scan error).
 : "${STUB_LOG:?STUB_LOG must be set}"
 printf '%s\\n' "$*" >>"$STUB_LOG"
 prev=
@@ -55,6 +56,9 @@ for arg in "$@"; do
   esac
   prev=$arg
 done
+if [ -n "${GRYPE_STUB_NO_REPORTS:-}" ]; then
+  rm -f reports/grype.json reports/grype.cdx.json reports/grype.sarif
+fi
 exit "${GRYPE_STUB_RC:-0}"
 """
 
@@ -80,10 +84,6 @@ def sandbox(tmp_path: Path) -> Path:
     # The sbom job's catalogue, naming the recorded digest.
     (root / "reports").mkdir()
     (root / "reports" / "sbom.syft.json").write_text(_CATALOGUE, encoding="utf-8")
-    # The container scan's report, as the container-scan job publishes it.
-    (root / "reports" / "trivy-image.sarif").write_text(
-        '{"runs": [{"results": []}]}\\n', encoding="utf-8"
-    )
     grype = root / "bin" / "grype"
     grype.write_text(_GRYPE_STUB, encoding="utf-8")
     grype.chmod(0o755)
@@ -135,15 +135,28 @@ def test_prepare_carries_the_vex_contract(
     assert values["SC_TARGET"] == f"{IMAGE_PATH}@{DIGEST}"
     # The catalogue folds into the matcher argv (its only consumer); the
     # VEX file stays its own key — the wrapper copies it byte for byte.
+    # The matcher carries the image blocking verdict: --fail-on from the
+    # shared threshold (the default CRITICAL,HIGH fails on high).
     assert values["SC_VEX_ARGS"] == (
         "sbom:reports/sbom.syft.json"
+        " --fail-on high"
         f" --vex {values['SC_VEX_FILE']}"
         " -o json=reports/grype.json"
         " -o cyclonedx-json=reports/grype.cdx.json"
         " -o sarif=reports/grype.sarif"
     )
     assert "SC_CATALOGUE" not in values
+    assert "SC_TRIVY_SARIF" not in values
     assert SECRET not in (tmp_path / "vex.env").read_text(encoding="utf-8")
+
+
+def test_prepare_maps_the_shared_threshold_to_the_fail_on_flag(
+    sandbox: Path, tmp_path: Path
+) -> None:
+    values = supply_chain.prepare_vex(
+        sandbox, _gate_env(sandbox, SCAN_BLOCKING_SEVERITY="CRITICAL"), tmp_path / "vex.env"
+    )
+    assert " --fail-on critical " in f" {values['SC_VEX_ARGS']} "
 
 
 def test_prepare_rejects_a_catalogue_naming_a_different_digest(
@@ -166,13 +179,17 @@ def test_prepare_fails_closed_when_the_catalogue_is_missing(
     assert "sbom.syft.json" in str(raised.value)
 
 
-def test_prepare_fails_closed_when_the_container_scan_report_is_missing(
+def test_prepare_fails_closed_on_a_malformed_blocking_severity(
     sandbox: Path, tmp_path: Path
 ) -> None:
-    (sandbox / "reports" / "trivy-image.sarif").unlink()
     with pytest.raises(contracts.ContractError) as raised:
-        supply_chain.prepare_vex(sandbox, _gate_env(sandbox), tmp_path / "vex.env")
-    assert "trivy-image.sarif" in str(raised.value)
+        supply_chain.prepare_vex(
+            sandbox,
+            _gate_env(sandbox, SCAN_BLOCKING_SEVERITY="CRITICAL,EXTREME"),
+            tmp_path / "vex.env",
+        )
+    assert "SCAN_BLOCKING_SEVERITY" in str(raised.value)
+    assert not (tmp_path / "vex.env").exists()
 
 
 def test_prepare_fails_closed_when_vex_file_is_missing(
@@ -244,6 +261,58 @@ def test_wrapper_writes_the_matcher_reports(sandbox: Path) -> None:
 def test_wrapper_propagates_the_matcher_verdict(sandbox: Path) -> None:
     result = _run_wrapper(sandbox, GRYPE_STUB_RC="1")
     assert result.returncode != 0
+
+
+def test_wrapper_runs_one_invocation_with_the_verdict_and_the_vex(
+    sandbox: Path,
+) -> None:
+    result = _run_wrapper(sandbox)
+    assert result.returncode == 0, result.stderr
+    argv_log = _argv_log(sandbox)
+    assert len(argv_log) == 1
+    argv = argv_log[0]
+    assert "--fail-on high" in argv
+    assert "-o json=reports/grype.json" in argv
+    assert "-o cyclonedx-json=reports/grype.cdx.json" in argv
+    assert "-o sarif=reports/grype.sarif" in argv
+
+
+def test_wrapper_blocks_on_an_unjustified_finding_and_names_the_report(
+    sandbox: Path,
+) -> None:
+    """The bad sample: a HIGH image finding no committed VEX statement
+    justifies — grype's --fail-on exit code is 2 (measured on 0.122.1)."""
+    result = _run_wrapper(sandbox, GRYPE_STUB_RC="2")
+    assert result.returncode == 1
+    assert "blocking" in result.stderr
+    assert "reports/grype.sarif" in result.stderr
+    # The step keeps its evidence: the matcher reports and the adjudication
+    # record (the verbatim OpenVEX) are published even on the failing run.
+    assert (sandbox / "reports" / "grype.sarif").stat().st_size > 0
+    assert (sandbox / "reports" / "vex.openvex.json").read_bytes() == (
+        sandbox / "vex" / "openvex.json"
+    ).read_bytes()
+
+
+def test_wrapper_blocks_as_a_scan_error_and_publishes_no_openvex(
+    sandbox: Path,
+) -> None:
+    result = _run_wrapper(sandbox, GRYPE_STUB_RC="3")
+    assert result.returncode == 3
+    assert "scan error" in result.stderr
+    # A scan that did not complete adjudicated nothing: the committed
+    # statements are not published as the record of a build that never
+    # got its verdict.
+    assert not (sandbox / "reports" / "vex.openvex.json").exists()
+
+
+def test_wrapper_fails_closed_when_a_blocking_run_left_no_report(
+    sandbox: Path,
+) -> None:
+    result = _run_wrapper(sandbox, GRYPE_STUB_RC="2", GRYPE_STUB_NO_REPORTS="1")
+    assert result.returncode != 0
+    assert "not written ('reports/grype." in result.stderr
+    assert not (sandbox / "reports" / "vex.openvex.json").exists()
 
 
 def test_wrapper_hands_the_credentials_to_the_tool_through_the_environment_only(

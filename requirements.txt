@@ -1,7 +1,7 @@
 # Dev tooling for the Python gate logic (design D3, D7): the test runner and
-# the linter, exact-pinned. Trivy SCA scans this manifest like any other
-# dependency manifest. Provision with the README's "Python gate development"
-# bootstrap (mise python + a project .venv).
+# the linter, exact-pinned. The Grype dependency scan scans this manifest
+# like any other dependency manifest. Provision with the README's "Python
+# gate development" bootstrap (mise python + a project .venv).
 pytest==9.2.0
 ruff==0.17.6
 # The Semgrep rule-set filter (ci/gates/semgrep_rules.py) parses the upstream

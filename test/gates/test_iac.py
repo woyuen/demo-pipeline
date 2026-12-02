@@ -79,7 +79,7 @@ def sandbox(tmp_path: Path) -> Path:
         shutil.copy2(REPO_ROOT / "ci" / "gates" / module, root / "ci" / "gates" / module)
     shutil.copy2(REPO_ROOT / "ci" / "run-iac.sh", root / "ci" / "run-iac.sh")
     (root / ".trivyignore").write_text(
-        "# The exclusion list of both Trivy gates.\n", encoding="utf-8"
+        "# The exclusion list of the configuration scan.\n", encoding="utf-8"
     )
     trivy = root / "bin" / "trivy"
     trivy.write_text(_TRIVY_STUB, encoding="utf-8")
@@ -143,11 +143,12 @@ def test_prepare_writes_the_contract_from_the_real_repository(tmp_path: Path) ->
     }
 
 
-def test_prepare_carries_a_vex_file(sandbox: Path, tmp_path: Path) -> None:
-    vex = sandbox / "vex.json"
-    vex.write_text('{"vex":true}\n', encoding="utf-8")
-    values = iac.prepare(sandbox, {"VEX_FILE": str(vex)}, tmp_path / "iac.env")
-    assert f"--vex {vex}" in " | ".join(values.values())
+def test_prepare_carries_no_vex_input(sandbox: Path, tmp_path: Path) -> None:
+    """A configuration scan adjudicates no vulnerabilities: VEX_FILE is not
+    an IaC input, and no computed argv carries --vex even when the variable is
+    set by the adapter."""
+    values = iac.prepare(sandbox, {"VEX_FILE": "vex.json"}, tmp_path / "iac.env")
+    assert "--vex" not in " | ".join(values.values())
 
 
 def test_prepare_fails_closed_when_the_ignore_file_is_missing(
@@ -163,9 +164,12 @@ def test_prepare_fails_closed_when_the_ignore_file_is_missing(
 def test_prepare_fails_closed_when_the_vex_file_is_missing(
     sandbox: Path, tmp_path: Path
 ) -> None:
-    with pytest.raises(contracts.ContractError) as raised:
-        iac.prepare(sandbox, {"VEX_FILE": "missing.json"}, tmp_path / "iac.env")
-    assert "VEX_FILE" in str(raised.value)
+    """VEX is not an IaC input: a missing VEX_FILE is not the IaC gate's
+    business (the grype gates own it)."""
+    values = iac.prepare(
+        sandbox, {"VEX_FILE": "missing.json"}, tmp_path / "iac.env"
+    )
+    assert "--vex" not in " | ".join(values.values())
 
 
 def test_prepare_rejects_an_unknown_blocking_severity(
@@ -173,9 +177,9 @@ def test_prepare_rejects_an_unknown_blocking_severity(
 ) -> None:
     with pytest.raises(contracts.ContractError) as raised:
         iac.prepare(
-            sandbox, {"TRIVY_BLOCKING_SEVERITY": "HIGH,COSMIC"}, tmp_path / "iac.env"
+            sandbox, {"SCAN_BLOCKING_SEVERITY": "HIGH,COSMIC"}, tmp_path / "iac.env"
         )
-    assert "TRIVY_BLOCKING_SEVERITY" in str(raised.value)
+    assert "SCAN_BLOCKING_SEVERITY" in str(raised.value)
 
 
 def test_wrapper_exits_0_and_writes_the_sarif_report_on_a_clean_config(

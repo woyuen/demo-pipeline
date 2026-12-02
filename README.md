@@ -121,16 +121,21 @@ validation of its own: it word-splits the computed argv, runs the tool, maps
 the exit code, and records evidence. Blocking verdicts ride the tool's exit
 code; evidence verdicts chain through the consuming preparation, and the
 promotion preparation audits the complete evidence set before anything is
-published. Four ordered stages:
+published. Four stages (grouping only — scheduling is the explicit `needs:`
+edge every job declares; a job starts when every job it needs has succeeded,
+and the image build chain starts at pipeline start so the image is staged
+while the analysis gates still run):
 
-| Stage     | Jobs                                                                                                                                  |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `check`   | `lint`, `secrets-prepare` → `secrets`, `check-digests`, `iac-prepare` → `iac`, `vuln-db`, `grype-db`                                  |
-| `build`   | `build`, `test`, `gate-logic`, `sast-prepare` → `sast`, `sca-prepare` → `sca`                                                         |
-| `package` | `docker-build-prepare` → `docker-build`                                                                                               |
-| `secure`  | `container-scan-prepare` → `container-scan`, `supply-chain-*-prepare` → `supply-chain-*`, `docker-promote-prepare` → `docker-promote` |
+| Stage     | Jobs                                                                                                                                          |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `check`   | `lint`, `secrets-prepare` → `secrets`, `check-digests`, `iac-prepare` → `iac`, `grype-db`                                                     |
+| `build`   | `build`, `test`, `gate-logic`, `sast-prepare` → `sast`, `sca-prepare` → `sca`                                                                 |
+| `package` | `docker-build-prepare` (`needs: []`) → `docker-build`                                                                                         |
+| `secure`  | `supply-chain-*-prepare` → `supply-chain-*` (catalogue, matcher with the image verdict, signing), `docker-promote-prepare` → `docker-promote` |
 
-The image flow is **stage → scan → evidence → promote** (design D1):
+The image flow is **stage → scan → evidence → promote** (design D1), with the
+scan meaning the Grype matcher pass over the Syft catalogue of the staged
+digest:
 
 **Runner image caching.** The runners should keep pulled images on the node
 instead of starting from a blank machine every job: in the GitLab Runner's
@@ -139,24 +144,38 @@ the equivalent `imagePullPolicy: IfNotPresent`). This is safe here precisely
 because every image is digest-pinned — a `tag@sha256` reference is immutable,
 so a cached copy can never be stale in a way that changes what runs (never do
 this behind floating tags). The expensive non-image state is already cached
-in-repo: the pnpm store, the Trivy database (`trivy-db` cache) and the Grype
-database (`grype-db` cache).
+in-repo: the pnpm store and the Grype database (`grype-db` cache; the Trivy
+configuration scan needs no database).
 
 ```
-docker-build (buildah)   container-scan (trivy)   supply-chain (alpine, three jobs)       docker-promote (buildah)
-----------------------   ----------------------   --------------------------------------  ------------------------
-build the image          scan <registry>@sha256:D catalogue the SBOM (SPDX + CDX)         pull <registry>@sha256:D
-push <registry>:staging  block on CRITICAL/HIGH   produce the OpenVEX + the scan record   push <registry>:<commit SHA>
-record digest D          write reports/trivy-*    attest + sign the digest, verify        verify retained digest == D
+docker-build (buildah, starts at t=0)   supply-chain (alpine, three jobs)          docker-promote (buildah)
+-------------------------------------   ------------------------------------------  ------------------------
+build the image                         catalogue the SBOM (SPDX + CDX)             pull <registry>@sha256:D
+push <registry>:staging                 match the catalogue with the image verdict  push <registry>:<commit SHA>
+record digest D                         (grype --fail-on, the committed OpenVEX)    verify retained digest == D
+                                        attest + sign the digest, verify
 ```
 
-First full run on GitLab: the initial pipeline blocked at `container-scan` on
-the two `fix_deferred` libssl HIGHs of the distroless base (the gate working
-as designed); with `vex/openvex.json` justifying them, the following run
-published `<registry image path>:<commit SHA>` with promoted digest
+First full run on GitLab: the initial pipeline blocked at the container image
+scan on the two `fix_deferred` libssl HIGHs of the distroless base (the gate
+working as designed); with `vex/openvex.json` justifying them, the following
+run published `<registry image path>:<commit SHA>` with promoted digest
 `sha256:ad6899902d4360618e4cad6463e4ba7c88723a2fee4e2e52b3d6a3a71d5efdd5`,
 re-read from the registry and compared against the scanned digest by
 `ci/run-docker-promote.sh` before it exited 0.
+
+**Measured wall-clock** (the dependency-driven scheduling above, the
+single-scanner change of 2026-12-02): the pre-change pipeline ran **~8
+minutes** end to end — its stage barriers serialized jobs with no data
+dependency between them (the image build waited for every build-stage gate).
+The first post-change pipeline, green from `check` to `docker-promote`, ran
+in **6 min 05 s** — the critical path is now
+`max(cheap gates, docker-build) → sbom → vex → sign → promote-audit →
+promote`, with the image chain overlapping every analysis gate. The change
+had targeted roughly half of the ~8 minutes; the measured saving is about a
+quarter, and the honest remaining cost is the serial supply-chain chain
+(three preparation → execution pairs) behind the image build — the
+non-goals list of the change keeps those job pairs separate by design.
 
 - The guarantee: the published `<commit SHA>` tag is created only by the
   promotion, which runs only when the scan passed, and it is verified to hold
@@ -177,30 +196,34 @@ re-read from the registry and compared against the scanned digest by
   `reports/image.env` — published even when the job fails, the dotenv report
   injecting `IMAGE_DIGEST` into the jobs that depend on it. The recorded
   digest is not format-checked by the build itself: the consuming
-  preparations (the container scan and the promotion) reject anything that
+  preparations (the supply-chain step and the promotion) reject anything that
   is not a sha256 identity, naming `IMAGE_DIGEST`. The build job fails
   closed when the build, the login or the push fails.
-- `container-scan-prepare` validates the recorded digest (never a tag), the
-  registry path and per-job credentials, the prefetched database, the
-  committed `.trivyignore` and the committed `vex/openvex.json`, and
-  computes the three passes' complete argv with the immutable scan target
-  embedded; `container-scan` runs
-  `ci/run-container-scan.sh` in the pinned Trivy image:
-  three passes (verdict / full JSON / SARIF) over
-  `<CI_REGISTRY_IMAGE>@sha256:$IMAGE_DIGEST` with the prefetched database
-  (`--skip-db-update` — a missing database fails closed at the preparation),
-  the committed `.trivyignore` and the committed `vex/openvex.json`
-  (`VEX_FILE`), blocking on CRITICAL/HIGH that no VEX statement justifies,
-  reporting MEDIUM/LOW, and treating a scan that could not run as an error
-  that blocks in every mode.
-  The per-job registry credentials reach the scanner through its documented
-  `TRIVY_USERNAME` / `TRIVY_PASSWORD` variables, never as arguments. A VEX
-  statement (`status: not_affected`) must name the affected **package PURL**
-  (an image-level product id does not match) and carries its justification in
-  `detail`; the current statements cover the two `fix_deferred` OpenSSL QUIC
-  CVEs of the distroless base (`CVE-2026-107494`, `CVE-2026-124709`): the
-  runtime serves HTTP/1.1 over TCP and never executes the QUIC server path,
-  and the upstream severity is Low. Re-review them on every base-image bump.
+- `supply-chain-vex-prepare` validates the catalogue the sbom job produced
+  (it must name the recorded digest), the prefetched Grype database, the
+  committed `vex/openvex.json` and the shared blocking severities, and
+  composes the matcher argv with the image blocking verdict embedded;
+  `supply-chain-vex` runs `ci/run-vex.sh` on the pinned Alpine base (Grype
+  installed at job start from its checksum-verified release): one invocation
+  over `sbom:reports/sbom.syft.json` with the prefetched database (updates
+  disabled — a gate never downloads a database), the committed OpenVEX and
+  `--fail-on` from the shared threshold. The matcher pass carries **the
+  image blocking verdict**: a CRITICAL/HIGH finding no committed statement
+  justifies exits non-zero (measured: grype's `--fail-on` exits 2, the
+  wrapper normalizes it to 1), reporting MEDIUM/LOW, and treating a scan
+  that could not run as an error that blocks in every mode. It publishes
+  `reports/grype.json`, `reports/grype.cdx.json` and `reports/grype.sarif`,
+  plus `reports/vex.openvex.json` — the committed document itself, byte for
+  byte (Grype applies OpenVEX but has no OpenVEX output format; no
+  conversion happens). A VEX statement (`status: not_affected`) must name
+  the affected **package PURL** (an image-level product id does not match)
+  and carries its justification in `detail`; the statements cover the
+  `fix_deferred` OpenSSL issues of the distroless base, the glibc gettext
+  issue and the libstdc++ issues of the GCC runtime — each grounded in what
+  the shipped runtime never executes (no QUIC, no TLS termination, no CMS,
+  no DANE, no gettext, no C++ application code). Re-review them on every
+  base-image bump and whenever the fresh database reports a new HIGH on the
+  base.
 - `docker-promote-prepare` audits the complete evidence set — every expected
   report exists and is non-empty — and the digest equality between what the
   build recorded and what the scan consumed, carrying the staged digest as
@@ -221,11 +244,16 @@ re-read from the registry and compared against the scanned digest by
   variable through `ci/baseline-commit.sh`:
   `BASELINE_COMMIT="$(ci/baseline-commit.sh)" python3 ci/gates/local.py secrets` /
   `python3 ci/gates/local.py sast`.
-- `sca-prepare` / `iac-prepare` validate the committed `.trivyignore`, the
-  VEX input and the shared blocking severities (the SCA preparation also
-  checks the prefetched database) and compute each pass's complete argv; `sca` runs
-  `ci/run-sca.sh`: a Trivy dependency scan of the graph declared by
-  the committed lockfile and manifest. `iac` runs `ci/run-iac.sh`: a Trivy
+- `sca-prepare` / `iac-prepare` validate their inputs and the shared
+  blocking severities (the SCA preparation also checks the prefetched Grype
+  database) and compute the complete tool argv; `sca` runs `ci/run-sca.sh`:
+  a Grype scan of the repository source — the dependency graph declared by
+  the committed lockfile and manifest (`pnpm-lock.yaml`,
+  `requirements.txt`, with `package.json` added through
+  `SYFT_SELECT_CATALOGERS`) — one invocation carrying both the blocking
+  verdict (`--fail-on`, measured exit 2 on a finding at or above the
+  threshold) and the evidence (`-o json=reports/grype-sca.json`,
+  `-o sarif=reports/grype-sca.sarif`). `iac` runs `ci/run-iac.sh`: a Trivy
   configuration scan (`trivy config`) over the build and deployment
   configuration shipped with the build — the container build definition, the
   pipeline definitions and the SQL migration files are inside the scan scope;
@@ -234,36 +262,33 @@ re-read from the registry and compared against the scanned digest by
   findings under it). Documentation (`*.md`), tooling caches and generated
   outputs are outside the scan scope. Both block on
   CRITICAL/HIGH findings (the blocking severities live in the computed
-  verdict argv, one shared threshold computed by the preparations)
-  that no VEX statement justifies (`VEX_FILE`; a configured path that does
-  not exist fails closed), report MEDIUM/LOW without blocking, and treat a
-  scan that could not run as an error that blocks in every mode. Each writes
-  a full-severity JSON (`reports/trivy-sca.json`, `reports/trivy-iac.json`)
+  argv, one shared threshold — `SCAN_BLOCKING_SEVERITY` — computed by the
+  preparations): the SCA findings when no committed VEX statement justifies
+  them, the configuration findings when no `.trivyignore` entry covers
+  them. Both report MEDIUM/LOW without blocking and treat a scan that could
+  not run as an error that blocks in every mode; each writes a
+  full-severity JSON (`reports/grype-sca.json`, `reports/trivy-iac.json`)
   plus the published SARIF.
-- `vuln-db` prefetches the Trivy vulnerability database into `.trivycache/`,
-  cached for 18 hours (`ci/vuln-db.sh`: a stamp beside the database marks the
-  last download; older or missing means download). `sca` and `container-scan`
-  declare the same `trivy-db` cache with a pull-only policy, consume it
-  through `TRIVY_CACHE_DIR` with `--skip-db-update`, and fail closed when the
-  cache holds no database — a scan that could not run never passes as clean.
-  The `iac` scan needs no database.
-- `grype-db` prefetches the Grype vulnerability database the same way into
-  `.grypedb/` (`ci/grype-db.sh`: the same stamp-beside-the-database scheme
-  and 18-hour window), shared with the `supply-chain-vex` job through the
-  `grype-db` cache (pulled only, never pushed by a gate). The matcher runs
-  against that prefetched database with updates disabled and fails closed
-  when the cache holds none — a gate never downloads a database itself, and
-  the prefetch job applies no severity threshold of its own: it only makes
-  the database available.
-- Both Trivy gates read their exclusion list from the committed
-  `.trivyignore` at the repository root and pass it explicitly to every scan
-  (`--ignorefile`): one entry per line (a `CVE-…` or misconfiguration check
-  id), `#` comments and blank lines allowed, every entry with its
-  justification beside it. An empty file is valid (nothing ignored); a
-  missing file fails both gates instead of scanning unfiltered, and the
-  gates carry no ignore entry of their own.
-- `reports/kingfisher.sarif`, `reports/semgrep.sarif`, `reports/trivy-sca.sarif`,
-  `reports/trivy-iac.sarif`, `reports/trivy-image.sarif`,
+- `grype-db` prefetches the Grype vulnerability database into `.grypedb/`
+  (`ci/grype-db.sh`: a stamp beside the database marks the last download;
+  older or missing — beyond the 18-hour window — means download), shared
+  with the `sca` and `supply-chain-vex` jobs through the `grype-db` cache
+  (pulled only, never pushed by a gate). Both Grype gates run against that
+  prefetched database with updates disabled and fail closed when the cache
+  holds none — a gate never downloads a database itself, and the prefetch
+  job applies no severity threshold of its own: it only makes the database
+  available. The Trivy configuration scan needs no database.
+- The configuration scan reads its exclusion list from the committed
+  `.trivyignore` at the repository root and passes it explicitly to every
+  scan (`--ignorefile`): one entry per line (a misconfiguration check id),
+  `#` comments and blank lines allowed, every entry with its justification
+  beside it. An empty file is valid (nothing ignored); a missing file fails
+  the gate instead of scanning unfiltered, and the gate carries no ignore
+  entry of its own. The Grype gates carry no exclusion list of their own:
+  vulnerability exclusions are the committed VEX statements the scanner
+  applies.
+- `reports/kingfisher.sarif`, `reports/semgrep.sarif`, `reports/grype-sca.sarif`,
+  `reports/trivy-iac.sarif`,
   `reports/image-digest.txt`, `reports/image.env`,
   `reports/pushed-image-digest.txt`, `reports/pushed-image.env`, the
   supply-chain evidence (`reports/sbom.spdx.json`, `reports/sbom.cdx.json`,
@@ -290,9 +315,9 @@ re-read from the registry and compared against the scanned digest by
     registry.
   - The VEX is **OpenVEX only** (`reports/vex.openvex.json`): the committed
     statements in force for this build, published verbatim and verified
-    identical to the committed input — the one format both consumers
-    actually read (Grype applies OpenVEX as its `--vex` input, and Trivy
-    applies OpenVEX to image targets). No CycloneDX VEX is produced and no
+    identical to the committed input — the one format the consumer actually
+    reads (the Grype matcher applies OpenVEX as its `--vex` input, for both
+    the image verdict and the source SCA). No CycloneDX VEX is produced and no
     conversion step runs: the upstream tools measured on this pipeline have
     no OpenVEX output format (Grype 0.122.1 refuses `-o openvex` and carries
     no trace of the applied VEX in its JSON — its CycloneDX and SARIF
@@ -322,21 +347,18 @@ re-read from the registry and compared against the scanned digest by
     catalogue);
     `prepare_vex` validates the catalogue it consumes (it must name the
     recorded digest), the committed VEX, the prefetched database and the
-    container scan's report → Grype matches over
-    the catalogue with the committed statements applied (scan record +
+    shared blocking severities → Grype matches over
+    the catalogue with the committed statements applied, carrying the image
+    blocking verdict (`--fail-on` from the shared threshold; scan record +
     CycloneDX + SARIF, prefetched database, updates disabled, no registry
     contact) → the committed OpenVEX is published verbatim;
     `prepare_sign` validates every document
     (identity
     markers, the digest in both SBOMs, the catalogue and the scan record,
     equal SBOM component sets at the purl-property level, the published VEX
-    identical to the committed input and carrying statements) and runs the
-    divergence cross-check — a HIGH/CRITICAL finding the container scan did
-    not report at all (identifiers reconciled across
-    CVE/GHSA aliases) fails it, unless the committed VEX already
-    suppresses it: a `not_affected` statement the matcher applies is the
-    adjudication record for that vulnerability and is no divergence
-    (design D10) → the slim driver generates the ephemeral
+    identical to the committed input and carrying statements) and applies
+    no severity policy of its own — the verdict is the matcher pass's own
+    `--fail-on` exit code (design D3) → the slim driver generates the ephemeral
     key pair → three attestations → signs the digest → verifies offline. Any
     missing input, document, attestation,
     signature or verification fails its job and everything later is never
@@ -363,7 +385,7 @@ re-read from the registry and compared against the scanned digest by
   Cosign versions live in `ci/tool-versions.list` (`SYFT_VERSION`,
   `GRYPE_VERSION`, `COSIGN_VERSION`) and are installed by
   `ci/install-syft.sh`, `ci/install-grype.sh` and `ci/install-cosign.sh` —
-  alongside Trivy (the `sca`, `iac` and `container-scan` jobs) and buildah
+  alongside Trivy (the pinned `TRIVY_IMAGE` serving the `iac` job) and buildah
   (the `docker-build` and `docker-promote` jobs).
 - `vexctl` (OpenVEX CLI, mise-pinned `aqua:openvex/vexctl` with release
   checksum verification) authors the statements of `vex/openvex.json` by
@@ -371,8 +393,9 @@ re-read from the registry and compared against the scanned digest by
   timeless statements (`unable to cascade timestamp from doc to timeless
   statement`). To justify a new finding, add a statement naming the affected
   package PURL
-  as trivy reports it, then re-run the scan locally (the trial commands above)
-  to confirm the matcher accepts it before pushing:
+  exactly as the matcher reports it (`reports/grype.json`), then re-run the
+  matcher locally (the trial commands below)
+  to confirm it accepts the statement before pushing:
 
   ```sh
   mise exec -- vexctl add -i vex/openvex.json \
@@ -388,8 +411,8 @@ re-read from the registry and compared against the scanned digest by
 - Node jobs (`lint`, `build`, `test`) extend a hidden `.node` template that
   installs the pinned pnpm and runs a frozen `pnpm ci` against the committed
   lockfile, caching the store across pipelines. The scanner and shell-only
-  guard jobs (`secrets`, `sast`, `iac`, `sca`, `vuln-db`, `grype-db`,
-  `check-digests`, `docker-build`, `container-scan`, `supply-chain-sbom`,
+  guard jobs (`secrets`, `sast`, `iac`, `sca`, `grype-db`,
+  `check-digests`, `docker-build`, `supply-chain-sbom`,
   `supply-chain-vex`, `supply-chain-sign`, `docker-promote`) do not extend
   it, so they never install Node dependencies.
 
@@ -566,48 +589,76 @@ curl -sI --cacert reports/format-trial/tls/registry.crt \
   -H "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
 ```
 
-### Container scan verification (real scanner)
+### Image matcher verification (real scanner)
 
-Executed against the pinned `aquasec/trivy:0.76.2` image and the trial registry
-above. The staged sample carries two `fix_deferred` HIGH findings from the
-distroless base (`libssl3t64`, no fixed package yet); the OpenVEX statement
-that justifies them must name the affected **package PURLs** — image-level
-product identifiers do not match:
-
-```json
-{
-  "@context": "https://openvex.dev/ns/v0.2.0",
-  "statements": [
-    {
-      "vulnerability": { "name": "CVE-2026-107494" },
-      "products": [
-        {
-          "@id": "pkg:deb/debian/libssl3t64@3.5.9-1~deb13u1?arch=amd64&distro=debian-13.8"
-        }
-      ],
-      "status": "not_affected",
-      "justification": "vulnerable_code_not_in_execute_path"
-    }
-  ]
-}
-```
+Executed against the pinned Syft 1.57.2 and Grype 0.122.1 (installed by
+`ci/install-syft.sh` / `ci/install-grype.sh`) and the pinned distroless base
+the Dockerfile builds on. The matcher consumes a Syft catalogue of the image
+by digest — never a registry contact — and carries the image blocking
+verdict (`--fail-on` from the shared threshold) with the committed
+`vex/openvex.json` applied; a statement must name the affected **package
+PURL** — image-level product identifiers do not match:
 
 ```sh
-# the real gate against the staged digest: the VEX-justified image exits 0
-# with reports/trivy-image.sarif holding every severity (61 findings);
-# the trial wiring sets the per-job variables (reports/ is gitignored) and
-# calls ci/run-container-scan.sh after its preparation
-docker run --rm --network host \
-  -e SSL_CERT_FILE=/work/reports/format-trial/tls/registry.crt \
-  -e VEX_FILE=/work/reports/format-trial/vex3.json \
-  --entrypoint sh \
-  "$(grep '^TRIVY_IMAGE=' ci/tool-images.env | cut -d= -f2-)" \
-  reports/format-trial/run-scan.sh
-
-# a deliberately vulnerable base (debian:11, pulled by digest, built and
-# staged the same way) blocks: exit non-zero, 129 HIGH/CRITICAL entries in
-# reports/trivy-image.sarif, and no promotion job runs
+# the catalogue and the matcher trial (reports/ is gitignored)
+mkdir -p reports/matcher-trial
+INSTALL_DIR="$PWD/reports/grype-trial" ci/install-syft.sh
+INSTALL_DIR="$PWD/reports/grype-trial" ci/install-grype.sh
+GRYPE_DB_CACHE_DIR="$PWD/reports/grype-db" PATH="$PWD/reports/grype-trial:$PATH" \
+  ci/grype-db.sh
+PATH="$PWD/reports/grype-trial:$PATH" syft -q \
+  docker:gcr.io/distroless/nodejs26-debian13@sha256:a84242e747fbb5aaaa0180c273b6f7130ca34b3300082192ef58eea96089eb3c \
+  -o syft-json=reports/matcher-trial/sbom.syft.json
+GRYPE_DB_CACHE_DIR="$PWD/reports/grype-db" PATH="$PWD/reports/grype-trial:$PATH" \
+  grype -q \
+  sbom:reports/matcher-trial/sbom.syft.json \
+  --fail-on high --vex vex/openvex.json \
+  -o json=reports/matcher-trial/grype.json \
+  -o cyclonedx-json=reports/matcher-trial/grype.cdx.json \
+  -o sarif=reports/matcher-trial/grype.sarif
 ```
+
+Measured (2026-12-02, fresh database): the pass exits 0 with every HIGH
+finding on the base (the `fix_deferred` OpenSSL issues of `libssl3t64`, the
+glibc gettext issue, and the libstdc++ issues of the GCC runtime) suppressed
+by the committed statements — each recorded in the report's
+`ignoredMatches` beside the statements that justify it. Removing a
+statement brings its finding back into the blocking set and the pass exits
+2: the verdict is live, not decoration. A deliberately vulnerable base
+(e.g. `debian:11`, catalogued the same way) blocks: exit 2, its HIGH/CRITICAL
+findings live in the report, and no promotion job runs.
+
+### SCA gate verification (real scanner)
+
+The SCA gate is one Grype invocation over the repository source (measured on
+the pinned Grype 0.122.1 with a locally prefetched database; the measured
+facts are recorded in the `ci/run-sca.sh` header): the complete reports are
+written before the blocking exit (`--fail-on` exits 2 on a finding at or
+above the threshold), a finding a committed `not_affected` statement justifies
+stays outside the blocking set (it moves to `ignoredMatches`), and the source
+scan catalogues `pnpm-lock.yaml`, `package.json` and `requirements.txt` (the
+preparation adds `package.json` through `SYFT_SELECT_CATALOGERS` — the default
+directory cataloger is lockfile-only on syft 1.57.2). The trial:
+
+```sh
+# the pinned Grype (checksum-verified install) and the prefetched database
+INSTALL_DIR="$PWD/reports/grype-trial" ci/install-grype.sh
+GRYPE_DB_CACHE_DIR="$PWD/reports/grype-db" PATH="$PWD/reports/grype-trial:$PATH" \
+  ci/grype-db.sh
+
+# the real gate against this checkout: preparation + wrapper through the
+# local entry — exits 0 with reports/grype-sca.json and reports/grype-sca.sarif
+# written (this repository is clean)
+PATH="$PWD/reports/grype-trial:$PATH" GRYPE_DB_CACHE_DIR="$PWD/reports/grype-db" \
+  VEX_FILE=vex/openvex.json python3 ci/gates/local.py sca
+```
+
+A deliberately vulnerable dependency sample (a `requirements.txt` pinning e.g.
+`pyyaml==5.1`, catalogued and matched offline against the prefetched database)
+blocks: exit non-zero, the finding named in `reports/grype-sca.sarif`, and
+both reports still written. The same sample with a committed `not_affected`
+OpenVEX statement naming its purl passes: exit 0, the finding recorded in the
+report's `ignoredMatches`.
 
 ### Refreshing a pinned image digest
 
@@ -625,12 +676,11 @@ by the digest guard (`PYTHONPATH=ci python3 -m gates.check_digests`, the
    interpreter on the same 3.13 minor (`mise.toml`).
 2. Update the reference — the two `ARG` pins at the top of the `Dockerfile`
    (build stage, distroless runtime), the entry in `ci/tool-images.env`
-   (Semgrep, Kingfisher, Trivy — `aquasec/trivy` serves the `sca`, `iac` and
-   `container-scan` jobs; buildah serves the `docker-build` and
-   `docker-promote` jobs; Alpine serves the `grype-db` and supply-chain
-   jobs; `python:3.13-slim` is `PYTHON_IMAGE`, the host of every gate
-   preparation and the gate-logic tests), or every job `image:` line in
-   `.gitlab-ci.yml`
+   (Trivy — `aquasec/trivy` serves the `iac` job; buildah serves the
+   `docker-build` and `docker-promote` jobs; Alpine serves the `grype-db`,
+   `sca` and supply-chain jobs; `python:3.13-slim` is `PYTHON_IMAGE`, the
+   host of every gate preparation and the gate-logic tests), or every job
+   `image:` line in `.gitlab-ci.yml`
    that reuses the Node build image — and commit the change for review.
    A supply-chain tool version bump is the same kind of reviewable change:
    bump the version in `ci/tool-versions.list` (`SYFT_VERSION`,
@@ -643,25 +693,29 @@ by the digest guard (`PYTHONPATH=ci python3 -m gates.check_digests`, the
    `pnpm build`, then rebuild the image and
    rerun the scanners without a baseline
    (`python3 ci/gates/local.py secrets`, `python3 ci/gates/local.py sast`):
-   full history for secrets, whole tree for static analysis. For a Trivy
-   bump, rerun both Trivy gates inside the new pinned image
-   (`ci/run-sca.sh` with a prefetched `TRIVY_CACHE_DIR`, `ci/run-iac.sh`, and
-   `ci/run-container-scan.sh` against a staged image, with the trial commands
-   above) — clean on this repository — and once on a deliberately vulnerable
-   lockfile, a deliberately misconfigured Dockerfile and a deliberately
-   vulnerable base image, so the verdict path is proven against the new
-   scanner version. For a buildah bump, re-run the build, the scan and the
-   promotion against the trial registry (the commands above): the recorded
-   digest must equal the registry's `Docker-Content-Digest` at both the
-   staging push and the promotion, and the promotion must refuse a mismatched
-   digest. For a supply-chain tool version bump (`ci/tool-versions.list`),
-   re-run the supply-chain evidence gate against a staged image: the install
-   scripts verify the new release checksums, the SBOM (both formats), the
-   OpenVEX, the attestations, the signature and the offline verification
-   must all succeed, and a deliberately bad sample (a dropped VEX statement,
-   a tampered digest, a mismatched checksum) must still fail the gate. After
-   any base-image bump, re-review
-   `vex/openvex.json`: the
+   full history for secrets, whole tree for static analysis. For a Grype
+   version bump, re-run **both vulnerability gates** — the SCA source scan
+   (`ci/run-sca.sh` with a prefetched `GRYPE_DB_CACHE_DIR`, trial commands
+   above) and the matcher pass against a catalogued image — clean on this
+   repository, and once on a deliberately vulnerable lockfile and a
+   deliberately vulnerable base image, so the verdict path is proven
+   against the new scanner version; a fresh database also re-reports the
+   base, so re-check `vex/openvex.json` (see below). For a `TRIVY_IMAGE`
+   digest bump, rerun the IaC gate inside the new pinned image
+   (`ci/run-iac.sh`) — clean on this repository — and once on a
+   deliberately misconfigured Dockerfile. For a buildah bump, re-run the
+   build, the matcher and the promotion against the trial registry (the
+   commands above): the recorded digest must equal the registry's
+   `Docker-Content-Digest` at both the staging push and the promotion, and
+   the promotion must refuse a mismatched digest. For a supply-chain tool
+   version bump (`ci/tool-versions.list`), re-run the supply-chain evidence
+   gate against a staged image: the install scripts verify the new release
+   checksums, the SBOM (both formats), the OpenVEX, the attestations, the
+   signature and the offline verification must all succeed, and a
+   deliberately bad sample (a dropped VEX statement, a tampered digest, a
+   mismatched checksum) must still fail the gate. After any base-image
+   bump — and whenever a fresh database reports a new HIGH on the base —
+   re-review `vex/openvex.json`: the
    statements name the affected package PURLs of the shipped base version and
    must be re-justified (or dropped, letting the gate speak) against the new
    package inventory.

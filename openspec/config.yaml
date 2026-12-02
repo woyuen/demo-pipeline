@@ -81,7 +81,7 @@ context: |
     plus pnpm typecheck.
   - Pre-push runs the fast gate: pnpm lint, pnpm lint:py, pnpm typecheck,
     pnpm test, plus Kingfisher and Semgrep through the local gate entry.
-    Heavy gates (Trivy, Syft, Cosign) run in CI only.
+    Heavy gates (Grype, Trivy, Syft, Cosign) run in CI only.
   - Hooks must never hide a failing check.
 
   CI pipeline
@@ -99,10 +99,11 @@ context: |
     are immutable identities. Blocking verdicts ride the tool's exit code;
     evidence verdicts chain through the consuming preparation, whose audit
     (the promotion's) checks the complete evidence set before publishing.
-  - "Stages: SAST (Semgrep), SCA (Trivy with its vulnerability DB downloaded in a prior job
-    and cached/passed explicitly), secret scanning (Kingfisher, offline), SBOM + VEX
-    (Syft emits the SBOM in both SPDX and CycloneDX; VEX is produced in both OpenVEX and
-    CycloneDX VEX, and OpenVEX tooling filters Trivy findings), signing (Cosign)."
+  - "Stages: SAST (Semgrep), SCA (Grype scanning the repository source, its vulnerability DB
+    downloaded in a prior job and cached/passed explicitly), configuration scan (Trivy,
+    no database), secret scanning (Kingfisher, offline), SBOM + VEX (Syft emits the SBOM
+    in both SPDX and CycloneDX; VEX is produced in OpenVEX only, and the matcher applies
+    the committed OpenVEX statements), signing (Cosign)."
   - Target registry is the GitLab Container Registry; the registry is reached
     only through the provider adapter.
   - No long-lived registry credentials: every registry authentication (staging
@@ -122,10 +123,11 @@ context: |
     differs from the scanned one. The staged image sits in the access-
     controlled project registry during the scan window; the published
     reference never exists before the gate.
-  - Gate blocking policy: CRITICAL/HIGH findings from SCA (Trivy) block
-    unless a signed VEX statement justifies them; MEDIUM/LOW are reported without
-    blocking. The gate exit codes and severity thresholds live in the provider-agnostic
-    ci/ wrappers and gate modules.
+  - Gate blocking policy: CRITICAL/HIGH findings from SCA (Grype) and from the
+    configuration scan (Trivy) block unless a committed VEX statement (the vulnerability
+    scans') or an ignore-file entry (the configuration scan's) justifies them;
+    MEDIUM/LOW are reported without blocking. The gate exit codes and severity
+    thresholds live in the provider-agnostic ci/ wrappers and gate modules.
   - OIDC trust is narrowed to the project and the default branch: the subject claim must
     identify this project and the protected/default branch (not a wildcard across
     projects or all refs), and the issuer/audience are fixed values documented in design.
@@ -160,7 +162,7 @@ context: |
 rules:
   proposal:
     - State explicitly what the pipeline and the product do NOT cover (out of scope).
-    - Every security tool introduced (Semgrep, Trivy, Kingfisher, Syft, Cosign) must name the artifact it produces.
+    - Every security tool introduced (Semgrep, Trivy, Kingfisher, Grype, Syft, Cosign) must name the artifact it produces.
     - Mark any change to an existing public API route as BREAKING.
   specs:
     - The API contract (routes, payloads, status codes, machine-readable error format) is defined here before implementation; the context fixes only the domain and its security behaviors.

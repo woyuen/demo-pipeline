@@ -5,13 +5,16 @@
 # addressed by digest everywhere after this push. No image layers are
 # uploaded as artifacts.
 
-# Image build preparation (design D1): validates the build inputs (the
+# Image build preparation (design D1, D6): validates the build inputs (the
 # registry variables, the Dockerfile) and writes the contract dotenv
 # consumed by the docker-build job. Runs on the pinned Python image;
-# failure prevents the build job from running.
+# failure prevents the build job from running. `needs: []` starts the image
+# chain at pipeline start, so the image is staged while the analysis gates
+# still run.
 docker-build-prepare:
   stage: package
   image: $PYTHON_IMAGE
+  needs: []
   script:
     - PYTHONPATH=ci python3 -m gates.docker_build
   artifacts:

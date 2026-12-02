@@ -109,10 +109,6 @@ def _write_docs(root: Path, grype_record: dict) -> None:
     (reports / "grype.json").write_text(json.dumps(record), encoding="utf-8")
     (reports / "grype.cdx.json").write_text('{"bomFormat": "CycloneDX"}\n', encoding="utf-8")
     (reports / "grype.sarif").write_text('{"version": "2.1.0"}\n', encoding="utf-8")
-    (reports / "trivy-image.sarif").write_text(
-        '{"runs": [{"results": [{"ruleId": "CVE-2099-0001"}]}]}\n',
-        encoding="utf-8",
-    )
 
 
 @pytest.fixture
@@ -172,11 +168,25 @@ def _argv_log(sandbox: Path) -> list[str]:
     return (sandbox / "cosign.log").read_text(encoding="utf-8").splitlines()
 
 
-# --- preparation: divergence cross-check ------------------------------------
+# --- preparation ------------------------------------------------------------
 
 
-def _divergent_record() -> dict:
-    return {
+def test_prepare_sign_requires_no_container_scan_report(
+    sandbox: Path, tmp_path: Path
+) -> None:
+    """A missing container-scan report is no input at all: the matcher pass
+    carries the image blocking verdict, so there is no divergence cross-check
+    and no second report to require."""
+    assert not (sandbox / "reports" / "trivy-image.sarif").exists()
+    supply_chain.prepare_sign(sandbox, _gate_env(sandbox), tmp_path / "sign.env")
+
+
+def test_prepare_sign_ignores_high_findings_in_the_scan_record(
+    sandbox: Path, tmp_path: Path
+) -> None:
+    """The verdict is the matcher pass's own --fail-on exit code; the sign
+    preparation re-validates the documents but applies no severity policy."""
+    record = {
         "matches": [
             {
                 "vulnerability": {
@@ -185,51 +195,6 @@ def _divergent_record() -> dict:
                     "relatedVulnerabilities": [{"id": "GHSA-abcdefgh"}],
                 }
             }
-        ],
-        "ignoredMatches": [],
-    }
-
-
-def test_prepare_sign_fails_naming_a_finding_the_scan_did_not_report(
-    sandbox: Path, tmp_path: Path
-) -> None:
-    _write_docs(sandbox, _divergent_record())
-    with pytest.raises(contracts.ContractError) as raised:
-        supply_chain.prepare_sign(sandbox, _gate_env(sandbox), tmp_path / "sign.env")
-    assert "CVE-2099-1234" in str(raised.value)
-    assert not (tmp_path / "sign.env").exists()
-
-
-def test_prepare_sign_reconciles_identifiers_across_aliases(
-    sandbox: Path, tmp_path: Path
-) -> None:
-    record = _divergent_record()
-    record["matches"][0]["vulnerability"]["relatedVulnerabilities"] = [
-        {"id": "CVE-2099-0001"}
-    ]
-    _write_docs(sandbox, record)
-    supply_chain.prepare_sign(sandbox, _gate_env(sandbox), tmp_path / "sign.env")
-
-
-def test_prepare_sign_does_not_count_a_vex_suppressed_finding(
-    sandbox: Path, tmp_path: Path
-) -> None:
-    record = {
-        "matches": [],
-        "ignoredMatches": [
-            {"vulnerability": {"id": "CVE-2099-1234", "severity": "Critical"}}
-        ],
-    }
-    _write_docs(sandbox, record)
-    supply_chain.prepare_sign(sandbox, _gate_env(sandbox), tmp_path / "sign.env")
-
-
-def test_prepare_sign_does_not_regate_other_severities(
-    sandbox: Path, tmp_path: Path
-) -> None:
-    record = {
-        "matches": [
-            {"vulnerability": {"id": "CVE-2099-1234", "severity": "Medium"}}
         ],
         "ignoredMatches": [],
     }

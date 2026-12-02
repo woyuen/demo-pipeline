@@ -25,9 +25,8 @@ from gates.contracts import (
 EVIDENCE_REPORTS = (
     "reports/semgrep.sarif",
     "reports/kingfisher.sarif",
-    "reports/trivy-sca.sarif",
+    "reports/grype-sca.sarif",
     "reports/trivy-iac.sarif",
-    "reports/trivy-image.sarif",
     "reports/sbom.spdx.json",
     "reports/sbom.cdx.json",
     "reports/sbom.syft.json",

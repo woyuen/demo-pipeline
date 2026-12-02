@@ -3,10 +3,11 @@ compute the three per-pass argv keys, and write the contract dotenv
 consumed by the ci/run-iac.sh wrapper.
 
 Fails closed, naming what is missing, before any tool runs: the committed
-ignore file, the VEX input and the blocking severities. The configuration
-scan needs no vulnerability database and declares no cache. Every policy
-default (the blocking severities, the skip directories, the documentation
-skip) is computed here — the wrapper holds none.
+ignore file and the blocking severities. The configuration scan needs no
+vulnerability database, declares no cache, and adjudicates no vulnerabilities
+— VEX is not an input (it stays with the grype gates). Every policy default
+(the blocking severities, the skip directories, the documentation skip) is
+computed here — the wrapper holds none.
 """
 
 import os
@@ -14,12 +15,9 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-from gates.contracts import ContractError, write_contract
+from gates.contracts import ContractError, require_blocking_severities, write_contract
 
 _IGNORE_FILE = Path(".trivyignore")
-
-_KNOWN_SEVERITIES = ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL")
-_DEFAULT_BLOCKING = "CRITICAL,HIGH"
 
 # Shared with the SCA gate: directories that are never repository source.
 _SKIP_DIRS = (
@@ -35,26 +33,8 @@ def _require_ignore_file(repo_root: Path) -> Path:
 
 
 def _blocking_severity(env: Mapping[str, str]) -> str:
-    raw = env.get("TRIVY_BLOCKING_SEVERITY", _DEFAULT_BLOCKING)
-    tokens = [token.strip() for token in raw.split(",") if token.strip()]
-    if not tokens:
-        raise ContractError(f"malformed TRIVY_BLOCKING_SEVERITY: '{raw}'")
-    for token in tokens:
-        if token not in _KNOWN_SEVERITIES:
-            raise ContractError(
-                f"malformed TRIVY_BLOCKING_SEVERITY: '{token}' in '{raw}'"
-                f" (known severities: {', '.join(_KNOWN_SEVERITIES)})"
-            )
+    tokens = require_blocking_severities(env)
     return ",".join(tokens)
-
-
-def _vex_file(env: Mapping[str, str]) -> list[str]:
-    vex = env.get("VEX_FILE", "")
-    if vex and (not Path(vex).is_file() or not os.access(vex, os.R_OK)):
-        raise ContractError(
-            f"trivy: configured VEX_FILE '{vex}' does not exist or is unreadable"
-        )
-    return ["--vex", vex] if vex else []
 
 
 def prepare(
@@ -63,12 +43,11 @@ def prepare(
     """Validate the IaC inputs and write the contract; return its values.
 
     Raises ContractError naming the offending input when the committed
-    ignore file is missing or unreadable, the configured VEX_FILE does not
-    exist, or the blocking severity list carries an unknown severity.
+    ignore file is missing or unreadable, or the blocking severity list
+    carries an unknown severity.
     """
     ignore = _require_ignore_file(repo_root)
     severity = _blocking_severity(env)
-    vex = _vex_file(env)
     shared = (
         "config",
         # Documentation is excluded like the SAST gate: prose produces
@@ -79,7 +58,6 @@ def prepare(
         _SKIP_DIRS,
         "--ignorefile",
         str(ignore),
-        *vex,
     )
     values = {
         # The verdict pass carries the severity filter and the blocking

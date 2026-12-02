@@ -26,6 +26,138 @@
       "justification": "vulnerable_code_not_in_execute_path",
       "timestamp": "2026-11-27T21:56:57+01:00",
       "detail": "OpenSSL QUIC-server issue (upstream severity Low): unbounded memory retention for rejected QUIC streams, reachable by a remote client that completes a QUIC handshake. The statement is reviewed when the base image is refreshed: the product is the demo-pipeline image, whose runtime is Node 26 with Express serving HTTP/1.1 over TCP; OpenSSL's QUIC server code path is never executed, and the process terminates no TLS itself. Debian 13 shipped openssl 3.5.9-1~deb13u1 with the fix (3.5.10) deferred by the maintainer; this statement applies to the shipped version and is re-reviewed on every base-image digest bump."
+    },
+    {
+      "vulnerability": { "name": "CVE-2026-95692" },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libssl3t64@3.5.9-1~deb13u1?arch=amd64&distro=debian-13.8"
+        },
+        { "@id": "pkg:deb/debian/libssl3t64" }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "timestamp": "2026-12-02T00:00:00Z",
+      "detail": "OpenSSL AES-GCM-SIV issue: EVP_CipherInit_ex() with a caller-supplied IV shorter than the expected nonce length reads past the caller's buffer, and a longer IV is silently truncated, letting an attacker who knows one message and tag forge messages under a different IV. Reachable only from application code that drives the AES-GCM-SIV cipher through OpenSSL's EVP API with a caller-supplied IV. The product is the demo-pipeline image: its runtime is Node 26 with Express serving HTTP/1.1 over TCP; the application never calls OpenSSL's EVP cipher API, selects no AES-GCM-SIV cipher (Node's TLS engine uses the standard TLS 1.3/1.2 suites, which exclude GCM-SIV), and the process terminates no TLS itself. Debian 13 shipped openssl 3.5.9-1~deb13u1 with the fix (3.5.10) deferred by the maintainer; this statement applies to the shipped version and is re-reviewed on every base-image digest bump."
+    },
+    {
+      "vulnerability": { "name": "CVE-2026-107496" },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libssl3t64@3.5.9-1~deb13u1?arch=amd64&distro=debian-13.8"
+        },
+        { "@id": "pkg:deb/debian/libssl3t64" }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "timestamp": "2026-12-02T00:00:00Z",
+      "detail": "OpenSSL CMS issue: CMS_encrypt() loops indefinitely when encrypting a message to an EC recipient certificate whose declared group order is 1, consuming a CPU core until terminated; upstream states the TLS and QUIC implementations do not use this path. Reachable only from application code performing CMS encryption. The product is the demo-pipeline image: its runtime is Node 26 with Express serving HTTP/1.1 over TCP; the application performs no CMS or S/MIME encryption and calls no OpenSSL CMS API, and the process terminates no TLS itself. Debian 13 shipped openssl 3.5.9-1~deb13u1 with the fix (3.5.10) deferred by the maintainer; this statement applies to the shipped version and is re-reviewed on every base-image digest bump."
+    },
+    {
+      "vulnerability": { "name": "CVE-2026-121482" },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libssl3t64@3.5.9-1~deb13u1?arch=amd64&distro=debian-13.8"
+        },
+        { "@id": "pkg:deb/debian/libssl3t64" }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "timestamp": "2026-12-02T00:00:00Z",
+      "detail": "OpenSSL CMS issue: verifying a maliciously crafted CMS or PKCS#7 SignedData message with CRL checking enabled consumes CPU time growing with the square of the message size; upstream states applications that leave CRL checking disabled are not affected. Reachable only from application code that verifies CMS/PKCS#7 signatures with CRL checking enabled. The product is the demo-pipeline image: its runtime is Node 26 with Express serving HTTP/1.1 over TCP; the application verifies no CMS or PKCS#7 messages and enables no CRL checking, so the vulnerable path is never executed. Debian 13 shipped openssl 3.5.9-1~deb13u1 with the fix (3.5.10) deferred by the maintainer; this statement applies to the shipped version and is re-reviewed on every base-image digest bump."
+    },
+    {
+      "vulnerability": { "name": "CVE-2026-84786" },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libssl3t64@3.5.9-1~deb13u1?arch=amd64&distro=debian-13.8"
+        },
+        { "@id": "pkg:deb/debian/libssl3t64" }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "timestamp": "2026-12-02T00:00:00Z",
+      "detail": "OpenSSL DANE issue: a DANE-enabled TLS client dereferences a NULL pointer when a server presents its CA certificate as an end-entity certificate with an unusual mix of TLSA record usages, crashing the client. Reachable only from a TLS client configured for DANE (DNS-based Authentication of Named Entities) validation. The product is the demo-pipeline image: its runtime is Node 26 with Express serving HTTP/1.1 over TCP; the application opens no outbound connection of any kind, performs no TLS client handshakes, and configures no DANE validation, so the vulnerable path is never executed. Debian 13 shipped openssl 3.5.9-1~deb13u1 with the fix (3.5.10) deferred by the maintainer; this statement applies to the shipped version and is re-reviewed on every base-image digest bump."
+    },
+    {
+      "vulnerability": { "name": "CVE-2026-95691" },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libssl3t64@3.5.9-1~deb13u1?arch=amd64&distro=debian-13.8"
+        },
+        { "@id": "pkg:deb/debian/libssl3t64" }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "timestamp": "2026-12-02T00:00:00Z",
+      "detail": "OpenSSL QUIC-client issue: a malicious QUIC server can cause a heap-use-after-free read in the OpenSSL QUIC client by retransmitting an overlapping QUIC CRYPTO frame, crashing the client or disclosing an allocator-adjacent byte. Reachable only from a process running OpenSSL's QUIC client. The product is the demo-pipeline image: its runtime is Node 26 with Express serving HTTP/1.1 over TCP; OpenSSL's QUIC implementation (client or server) is never executed, and the process terminates no TLS itself. Debian 13 shipped openssl 3.5.9-1~deb13u1 with the fix (3.5.10) deferred by the maintainer; this statement applies to the shipped version and is re-reviewed on every base-image digest bump."
+    },
+    {
+      "vulnerability": { "name": "CVE-2026-88823" },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libssl3t64@3.5.9-1~deb13u1?arch=amd64&distro=debian-13.8"
+        },
+        { "@id": "pkg:deb/debian/libssl3t64" }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "timestamp": "2026-12-02T00:00:00Z",
+      "detail": "OpenSSL AES-GCM-SIV issue: the implementation treats a zero-length Additional Authenticated Data update as a reset of all AAD supplied so far, so an application that passes AAD in fragments including an empty one produces or verifies messages whose authentication tag silently excludes earlier AAD, letting an attacker forge it. Reachable only from application code that drives the AES-GCM-SIV cipher through OpenSSL's EVP API with fragmented AAD. The product is the demo-pipeline image: its runtime is Node 26 with Express serving HTTP/1.1 over TCP; the application never calls OpenSSL's EVP cipher API and selects no AES-GCM-SIV cipher, and the process terminates no TLS itself. Debian 13 shipped openssl 3.5.9-1~deb13u1 with the fix (3.5.10) deferred by the maintainer; this statement applies to the shipped version and is re-reviewed on every base-image digest bump."
+    },
+    {
+      "vulnerability": { "name": "CVE-2026-107493" },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libssl3t64@3.5.9-1~deb13u1?arch=amd64&distro=debian-13.8"
+        },
+        { "@id": "pkg:deb/debian/libssl3t64" }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "timestamp": "2026-12-02T00:00:00Z",
+      "detail": "OpenSSL PEM issue: PEM_X509_INFO_read_bio_ex() frees every entry of a caller-supplied stack when the read fails but leaves the freed entries in the stack, so an application that keeps using the stack after a failed read can crash or corrupt memory; upstream states only applications that pass an existing stack are affected, and OpenSSL itself does not do this. Reachable only from application code that parses PEM certificate/key material through that API with a pre-populated stack. The product is the demo-pipeline image: its runtime is Node 26 with Express serving HTTP/1.1 over TCP; the application loads no certificates and parses no PEM data, so the vulnerable entry point is never called. Debian 13 shipped openssl 3.5.9-1~deb13u1 with the fix (3.5.10) deferred by the maintainer; this statement applies to the shipped version and is re-reviewed on every base-image digest bump."
+    },
+    {
+      "vulnerability": { "name": "CVE-2026-84243" },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libc6@2.41-12%2Bdeb13u5?arch=amd64&distro=debian-13.8"
+        },
+        { "@id": "pkg:deb/debian/libc6" }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "timestamp": "2026-12-02T00:00:00Z",
+      "detail": "GNU C Library gettext issue: the gettext-family functions accept LANGUAGE environment variable entries containing '/' or '..', letting an attacker who can set that variable across a trust boundary make the program load a crafted message catalog from an arbitrary filesystem path, with undefined behavior up to code execution under the program's privileges. Reachable only when a program that calls the gettext functions runs with an attacker-controlled LANGUAGE variable. The product is the demo-pipeline image: its runtime is Node 26 executing JavaScript; the application never calls glibc's gettext functions and loads no message catalog, and nothing sets LANGUAGE — the container runs a single non-root process whose environment is fixed by the orchestrator. This statement applies to the shipped version (glibc 2.41-12+deb13u5) and is re-reviewed on every base-image digest bump."
+    },
+    {
+      "vulnerability": { "name": "CVE-2026-95619" },
+      "products": [
+        { "@id": "pkg:deb/debian/gcc-14-base" },
+        { "@id": "pkg:deb/debian/libatomic1" },
+        { "@id": "pkg:deb/debian/libgcc-s1" },
+        { "@id": "pkg:deb/debian/libgomp1" },
+        { "@id": "pkg:deb/debian/libstdc++6" }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "timestamp": "2026-12-02T00:00:00Z",
+      "detail": "libstdc++ issue: an integer overflow in the aligned operator new can undersize a memory allocation when processing large inputs, causing memory corruption or application instability. Reachable only from C++ application code requesting an oversized aligned allocation through libstdc++'s operator new. The product is the demo-pipeline image: its runtime executes no C++ application code — the product is TypeScript running on Node 26, and the image's only native binary is Node itself, whose allocations are driven by V8's own allocators and never by attacker-controlled aligned allocation requests through libstdc++, so the vulnerable entry point is never called with attacker-controlled inputs. The listed packages ship with the Debian 13 base (gcc-14 14.2.0-19) and this statement is re-reviewed on every base-image digest bump."
+    },
+    {
+      "vulnerability": { "name": "CVE-2026-102010" },
+      "products": [
+        { "@id": "pkg:deb/debian/gcc-14-base" },
+        { "@id": "pkg:deb/debian/libatomic1" },
+        { "@id": "pkg:deb/debian/libgcc-s1" },
+        { "@id": "pkg:deb/debian/libgomp1" },
+        { "@id": "pkg:deb/debian/libstdc++6" }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "timestamp": "2026-12-02T00:00:00Z",
+      "detail": "libstdc++ issue: calling the erase_if family on a binary-heap priority queue reallocates storage without updating the library's internal entry pointer, causing a use-after-free that an attacker able to trigger the operation can turn into a crash or memory corruption. Reachable only from C++ application code calling that container operation. The product is the demo-pipeline image: its runtime executes no C++ application code — the product is TypeScript running on Node 26, and the image's only native binary is Node itself, which never invokes the libstdc++ priority-queue erase operation on attacker-controlled data, so the vulnerable entry point is never called. The listed packages ship with the Debian 13 base (gcc-14 14.2.0-19) and this statement is re-reviewed on every base-image digest bump."
     }
   ]
 }
