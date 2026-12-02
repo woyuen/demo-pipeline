@@ -12,6 +12,11 @@ coverage/
 reports/
 .semgrep-cache*/
 
+# Gate-logic tool caches (pytest, ruff) — the tools also self-ignore these,
+# but the explicit entry documents the intent
+.pytest_cache/
+.ruff_cache/
+
 # CI image artifact: the OCI layout the docker-build job exports and the
 # later jobs load (design D2); produced by every pipeline and locally by the
 # build script.
