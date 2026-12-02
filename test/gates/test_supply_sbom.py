@@ -1,8 +1,11 @@
-"""The supply-chain sbom mode: preparation and catalogue wrapper.
+"""The supply-chain sbom gate: the merged catalogue wrapper (design D5).
 
-Ported from spec/supply_chain_spec.sh, hermetically: syft is a stub on PATH;
-no registry, no network. A bare-tag target fails the preparation; the SBOM
-documents themselves are validated by the consuming preparation (7.2).
+The trivial prepare → execution pair is merged: the wrapper guards the
+trivial inputs it consumes fail-closed (naming what is missing, the
+recorded digest validated as a sha256 identity) and composes the catalogue
+argv itself — no preparation job, no contract dotenv. Hermetically: syft is
+a stub on PATH; no registry, no network. The SBOM documents themselves are
+validated by the consuming VEX preparation.
 """
 
 import os
@@ -11,19 +14,12 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from gates import contracts, supply_chain
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-_GATE_MODULES = (
-    "__init__.py",
-    "contracts.py",
-    "supply_chain.py",
-    "local.py",
-)
-
 HEX64 = "a" * 64
 DIGEST = f"sha256:{HEX64}"
+OTHER_DIGEST = "sha256:" + "b" * 64
 SECRET = "sup3rs3cret-registry-password"
 REGISTRY = "registry.test"
 IMAGE_PATH = "registry.test/group/project"
@@ -51,10 +47,9 @@ exit "${SYFT_STUB_RC:-0}"
 @pytest.fixture
 def sandbox(tmp_path: Path) -> Path:
     root = tmp_path / "repo"
-    (root / "ci" / "gates").mkdir(parents=True)
+    (root / "ci").mkdir(parents=True)
     (root / "bin").mkdir()
-    for module in _GATE_MODULES:
-        shutil.copy2(REPO_ROOT / "ci" / "gates" / module, root / "ci" / "gates" / module)
+    shutil.copy2(REPO_ROOT / "ci" / "lib.sh", root / "ci" / "lib.sh")
     shutil.copy2(REPO_ROOT / "ci" / "run-sbom.sh", root / "ci" / "run-sbom.sh")
     syft = root / "bin" / "syft"
     syft.write_text(_SYFT_STUB, encoding="utf-8")
@@ -65,7 +60,6 @@ def sandbox(tmp_path: Path) -> Path:
 def _gate_env(sandbox: Path, **extra: str) -> dict[str, str]:
     env = {
         "PATH": f"{sandbox / 'bin'}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
-        "PYTHONPATH": str(sandbox / "ci"),
         "STUB_LOG": str(sandbox / "syft.log"),
         "IMAGE_DIGEST": DIGEST,
         "CI_REGISTRY": REGISTRY,
@@ -79,10 +73,6 @@ def _gate_env(sandbox: Path, **extra: str) -> dict[str, str]:
 
 def _run_wrapper(sandbox: Path, **env_extra: str) -> subprocess.CompletedProcess[str]:
     env = _gate_env(sandbox)
-    contract = supply_chain.prepare_sbom(
-        sandbox, env, sandbox / "reports" / "supply-chain-sbom.env"
-    )
-    env.update(contract)
     env.update(env_extra)
     return subprocess.run(
         [str(sandbox / "ci" / "run-sbom.sh")],
@@ -98,53 +88,16 @@ def _argv_log(sandbox: Path) -> list[str]:
     return (sandbox / "syft.log").read_text(encoding="utf-8").splitlines()
 
 
-def test_prepare_emits_the_digest_target_and_the_catalogue_argv(
-    sandbox: Path, tmp_path: Path
-) -> None:
-    values = supply_chain.prepare_sbom(
-        sandbox, _gate_env(sandbox), tmp_path / "sbom.env"
-    )
-    assert values == {
-        "SC_TARGET": f"{IMAGE_PATH}@{DIGEST}",
-        "SC_REGISTRY": REGISTRY,
-        "SC_SBOM_ARGS": (
-            f"{IMAGE_PATH}@{DIGEST}"
-            " -o spdx-json=reports/sbom.spdx.json"
-            " -o cyclonedx-json=reports/sbom.cdx.json"
-            " -o syft-json=reports/sbom.syft.json"
-        ),
-    }
-    assert SECRET not in (tmp_path / "sbom.env").read_text(encoding="utf-8")
-
-
-def test_prepare_rejects_a_bare_tag_target(sandbox: Path, tmp_path: Path) -> None:
-    with pytest.raises(contracts.ContractError) as raised:
-        supply_chain.prepare_sbom(
-            sandbox, _gate_env(sandbox, IMAGE_DIGEST="staging"), tmp_path / "sbom.env"
-        )
-    assert "staging" in str(raised.value)
-    assert not (tmp_path / "sbom.env").exists()
-
-
-@pytest.mark.parametrize(
-    "variable",
-    ["IMAGE_DIGEST", "CI_REGISTRY", "CI_REGISTRY_IMAGE", "CI_REGISTRY_USER", "CI_REGISTRY_PASSWORD"],
-)
-def test_prepare_fails_closed_on_a_missing_input_naming_it(
-    sandbox: Path, variable: str
-) -> None:
-    with pytest.raises(contracts.ContractError) as raised:
-        supply_chain.prepare_sbom(
-            sandbox, _gate_env(sandbox, **{variable: ""}), sandbox / "no.env"
-        )
-    assert variable in str(raised.value)
-
-
 def test_wrapper_catalogues_the_staged_digest(sandbox: Path) -> None:
+    # The wrapper composes the catalogue argv itself: the staged digest —
+    # the only address, as a bare registry reference (syft's scheme — the
+    # docker:// scheme is cosign's and makes syft look for a local Docker
+    # daemon) — and the three documented outputs.
     result = _run_wrapper(sandbox)
     assert result.returncode == 0, result.stderr
     argv = " ".join(_argv_log(sandbox))
     assert f"{IMAGE_PATH}@{DIGEST}" in argv
+    assert "docker://" not in argv
     assert ":staging" not in argv
     for output in (
         "spdx-json=reports/sbom.spdx.json",
@@ -152,6 +105,39 @@ def test_wrapper_catalogues_the_staged_digest(sandbox: Path) -> None:
         "syft-json=reports/sbom.syft.json",
     ):
         assert output in argv
+
+
+@pytest.mark.parametrize(
+    "variable",
+    [
+        "IMAGE_DIGEST",
+        "CI_REGISTRY",
+        "CI_REGISTRY_IMAGE",
+        "CI_REGISTRY_USER",
+        "CI_REGISTRY_PASSWORD",
+    ],
+)
+def test_wrapper_fails_closed_on_a_missing_input_naming_it(
+    sandbox: Path, variable: str
+) -> None:
+    result = _run_wrapper(sandbox, **{variable: ""})
+    assert result.returncode != 0
+    assert variable in result.stderr
+    assert not (sandbox / "syft.log").exists()
+
+
+def test_wrapper_rejects_a_digest_that_is_not_a_sha256_identity(
+    sandbox: Path,
+) -> None:
+    # The recorded digest arrives through the dotenv report; a malformed one
+    # (the bad sample of a build that recorded verbatim) fails the catalogue
+    # closed before the registry is contacted.
+    for bad in ("staging", "not-a-digest", f"sha256:{'a' * 63}", f"sha256:{'A' * 64}"):
+        result = _run_wrapper(sandbox, IMAGE_DIGEST=bad)
+        assert result.returncode != 0, bad
+        assert "IMAGE_DIGEST" in result.stderr
+        assert bad in result.stderr
+        assert not (sandbox / "syft.log").exists()
 
 
 def test_wrapper_hands_the_credentials_to_the_tool_through_the_environment_only(
@@ -169,12 +155,7 @@ def test_wrapper_propagates_the_tool_verdict(sandbox: Path) -> None:
 
 
 def test_wrapper_needs_the_tool_on_path(sandbox: Path) -> None:
-    env = _gate_env(sandbox)
-    contract = supply_chain.prepare_sbom(
-        sandbox, env, sandbox / "reports" / "supply-chain-sbom.env"
-    )
-    env.update(contract)
-    env["PATH"] = "/usr/bin:/bin"
+    env = _gate_env(sandbox, PATH="/usr/bin:/bin")
     result = subprocess.run(
         [str(sandbox / "ci" / "run-sbom.sh")],
         env=env,

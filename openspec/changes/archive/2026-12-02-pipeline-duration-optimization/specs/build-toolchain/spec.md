@@ -2,40 +2,30 @@
 
 ## ADDED Requirements
 
-### Requirement: The image build caches its layers across pipelines
+### Requirement: The trivial image-flow gates are single jobs
 
-The image build SHALL persist its container storage root in a project cache
-so that build steps whose inputs are unchanged are reused instead of
-re-executed. The cache key SHALL be scoped to the branch — the reference slug
-of the pipeline — AND computed from the build inputs (the `Dockerfile` and
-the lockfiles the dependency layer consumes), so a merge-request pipeline can
-populate only its own branch's cache namespace: the cache the protected
-branch reads SHALL be written only by pipelines of the protected branch. The
-cached storage SHALL carry no registry credential. A cache entry that is
-absent, corrupt, or produced by an incompatible storage version SHALL be
-ignored without failing the pipeline: the build falls back to a complete cold
-build and satisfies the same staging guarantees. Whatever the cache reused,
-the recorded digest SHALL be the digest the registry retained for the push.
+The image build, the SBOM catalogue and the promotion SHALL be single
+jobs: each SHALL validate the trivial inputs it consumes fail-closed in
+its own POSIX-sh wrapper — naming any missing or malformed input and
+exiting non-zero before any tool runs, any artifact is written, or any
+registry reference is contacted. These jobs SHALL keep the official tool
+images and SHALL carry no gate policy of their own (no flag, threshold or
+exit-code mapping beyond the presence-and-format guards of the inputs
+they consume). The gates whose preparation parses documents or computes
+complete tool argv SHALL keep the contract-driven preparation →
+execution model on the pinned Python image.
 
-#### Scenario: An unchanged build reuses the dependency layer
-- **WHEN** the image build runs with a cache entry produced by a previous build whose `Dockerfile` and lockfiles are unchanged
-- **THEN** the dependency-installation step is reused from the cache rather than re-downloaded, and the build still pushes the complete image to `<registry image path>:staging`
+#### Scenario: A missing registry variable fails the build closed
+- **WHEN** the image build starts without a registry variable it consumes
+- **THEN** the wrapper exits non-zero naming the variable, and no build, login or push runs
 
-#### Scenario: A changed build input invalidates the cache
-- **WHEN** the `Dockerfile` or a lockfile consumed by a build step changes between pipelines
-- **THEN** the cache key changes, the previous entry is not reused for the changed step, and the changed steps re-execute
+#### Scenario: The catalogue job validates the digest contract
+- **WHEN** the SBOM catalogue job starts with a recorded digest that is missing, empty or not a sha256 identity
+- **THEN** the wrapper exits non-zero naming `IMAGE_DIGEST`, and the registry is not contacted
 
-#### Scenario: A merge-request pipeline cannot poison the protected branch's cache
-- **WHEN** a pipeline opened from a non-protected branch runs the image build
-- **THEN** it may only read and populate its own branch's cache namespace, and the cache namespace the protected branch's pipelines read is written only by those pipelines
-
-#### Scenario: An unusable cache entry falls back to a cold build
-- **WHEN** the build starts with a cache entry that is missing, corrupt, or produced by an incompatible storage version
-- **THEN** the build ignores it, performs a complete cold build, and still stages the image with the same recorded digest and fail-closed behavior
-
-#### Scenario: The cached storage carries no credential
-- **WHEN** the cached storage directory is inspected
-- **THEN** it contains no registry credential (the login secret lives outside the persisted storage root)
+#### Scenario: The promotion audits its evidence before the copy
+- **WHEN** the promotion job runs
+- **THEN** it verifies — before the copy — that every expected evidence report exists and is non-empty and that the digest the build recorded equals the digest the scan consumed; a failed audit exits non-zero, the registry holds no `<commit SHA>` tag for that build, and no pushed-digest artifact is published as evidence of success
 
 ## MODIFIED Requirements
 
@@ -45,11 +35,12 @@ The workflow SHALL be: build and stage the image, publish the digest as an
 artifact, catalogue the staged image by digest and match the catalogue with
 the image blocking verdict, produce and sign the SBOM and VEX evidence for
 that same digest, and promote it to `<registry image path>:<commit SHA>` only
-when the supply-chain step passed. The promotion SHALL copy the staged
-manifest **by digest** to the commit tag in a single registry-to-registry
-transfer, publishing the same manifest, and SHALL fail closed, naming both
-digests, when the digest the registry retains for the promoted tag differs
-from the staged digest.
+when the supply-chain step passed. The promotion job SHALL audit the
+complete evidence set in the same job — before the copy — and SHALL copy
+the staged manifest **by digest** to the commit tag in a single
+registry-to-registry transfer, publishing the same manifest, and SHALL
+fail closed, naming both digests, when the digest the registry retains for
+the promoted tag differs from the staged digest.
 
 #### Scenario: Clean scan allows the promotion
 - **WHEN** the supply-chain matcher finds nothing at or above the blocking severity for the staged digest and the supply-chain step succeeded
@@ -60,8 +51,8 @@ from the staged digest.
 - **THEN** the supply-chain step fails, the promotion job does not run, the registry holds no `<commit SHA>` tag for that build, and the pipeline fails with the matcher's reports published
 
 #### Scenario: Missing supply-chain evidence stops the promotion
-- **WHEN** the supply-chain step fails or did not run for the staged digest
-- **THEN** the promotion job does not run and the registry holds no `<commit SHA>` tag for that build
+- **WHEN** the supply-chain step fails or did not run for the staged digest, or its evidence report is missing or empty
+- **THEN** the promotion either never starts (a failed evidence job cancels the pipeline) or fails its in-job audit before the copy; in both cases the registry holds no `<commit SHA>` tag for that build
 
 #### Scenario: Promoted digest equals scanned digest
 - **WHEN** the promotion job copies the manifest to the commit tag

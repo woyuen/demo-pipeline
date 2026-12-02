@@ -17,6 +17,10 @@ reports/
 # build script.
 .image-artifact/
 
+# CI job caches, produced locally by the wrappers and installers too: the
+# release tarballs the installers fetch.
+.tarball-cache/
+
 # Local runtime artifacts
 *.log
 *.db

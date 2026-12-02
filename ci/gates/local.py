@@ -88,14 +88,11 @@ def _run_iac(repo_root: Path, paths: list[str], env: dict[str, str]) -> int:
 def _run_docker_build(
     repo_root: Path, paths: list[str], env: dict[str, str]
 ) -> int:
-    from gates import docker_build
-
-    contract = docker_build.prepare(
-        repo_root, env, repo_root / "reports" / "docker-build.env"
-    )
+    # The merged trivial pair (design D5): the wrapper guards its own
+    # inputs fail-closed; no Python preparation exists for it.
     result = subprocess.run(
         [str(repo_root / "ci" / "run-docker-build.sh"), *paths],
-        env={**env, **contract},
+        env=env,
         check=False,
     )
     return result.returncode
@@ -104,14 +101,11 @@ def _run_docker_build(
 def _run_docker_promote(
     repo_root: Path, paths: list[str], env: dict[str, str]
 ) -> int:
-    from gates import docker_promote
-
-    contract = docker_promote.prepare(
-        repo_root, env, repo_root / "reports" / "docker-promote.env"
-    )
+    # The merged trivial pair (design D5): the wrapper audits the evidence
+    # set fail-closed before the copy; no Python preparation exists for it.
     result = subprocess.run(
         [str(repo_root / "ci" / "run-docker-promote.sh"), *paths],
-        env={**env, **contract},
+        env=env,
         check=False,
     )
     return result.returncode

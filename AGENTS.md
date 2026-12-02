@@ -30,6 +30,16 @@ the pipeline, its gates, and the security behaviors they prove are the deliverab
   database prefetches); provider YAML only wires them together. Gate tests
   are hermetic under pytest (`test/gates/`); the Python is linted by ruff
   chained into `pnpm lint:py`.
+- Documented exception (user decision 2026-12-02, second measure; the
+  trivial image-flow pairs merged in the pipeline-duration-optimization
+  change): the image build, the SBOM catalogue and the promotion are single
+  jobs — their trivial inputs are guarded fail-closed in their POSIX-sh
+  wrappers (naming what is missing; the promotion audits its evidence set
+  in-job before the copy), because the official tool images they run in
+  ship no `python3` and no preparation moves into them. The wrappers carry
+  no gate policy of their own, their guards are hermetically tested under
+  pytest, and every non-trivial preparation (parsing, argv computation,
+  cross-checks) stays Python on `PYTHON_IMAGE`.
 - All code, comments, commits, and OpenSpec artifacts are written in English.
 
 ## Communication

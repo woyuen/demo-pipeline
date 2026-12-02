@@ -127,13 +127,26 @@ sca:
   dependencies: [sca-prepare]
   variables:
     GRYPE_DB_CACHE_DIR: ".grypedb"
+    # The helper only caches when the variable names the directory (the
+    # cache declaration and the variable are one contract — design D3).
+    TARBALL_CACHE_DIR: ".tarball-cache"
+  # Two cache entries (design D3 + the grype-db prefetch): the grype release
+  # tarball (version-keyed, pull-push — see supply-chain-sbom) and the
+  # prefetched database, pulled only.
   cache:
-    key: grype-db
-    # The paths are what make the entry restorable: a pull-only cache without
-    # them is silently dropped by the runner (no "Restoring cache" step).
-    paths:
-      - .grypedb/
-    policy: pull
+    - key:
+        files:
+          - ci/tool-versions.list
+        prefix: grype-release
+      paths:
+        - .tarball-cache/
+      policy: pull-push
+    - key: grype-db
+      # The paths are what make the entry restorable: a pull-only cache without
+      # them is silently dropped by the runner (no "Restoring cache" step).
+      paths:
+        - .grypedb/
+      policy: pull
   script:
     - ci/run-sca.sh
   artifacts:

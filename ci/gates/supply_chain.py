@@ -1,13 +1,15 @@
 """Preparations for the supply-chain evidence gate (design D1, D2, D3, D6).
 
-One module, three preparations — one per mode — each validating every input
-its mode needs and writing the mode's contract dotenv, failing closed and
-naming what is missing before any tool runs. The document validations the
-shell script performed by string surgery become real checks here: format
-identity, digest naming, and component-set reconciliation across the two SBOM
-formats. The vex mode carries the image blocking verdict (--fail-on from the
-shared threshold); the sign mode re-validates the complete document set with
-no severity policy of its own (the verdict is the matcher's exit code).
+Two preparations — the VEX matcher and the signing mode — each validating
+every input its mode needs and writing the mode's contract dotenv, failing
+closed and naming what is missing before any tool runs. The sbom mode is a
+merged trivial pair (design D5): its wrapper guards the digest contract and
+composes the catalogue argv. The document validations the shell script
+performed by string surgery become real checks here: format identity, digest
+naming, and component-set reconciliation across the two SBOM formats. The
+vex mode carries the image blocking verdict (--fail-on from the shared
+threshold); the sign mode re-validates the complete document set with no
+severity policy of its own (the verdict is the matcher's exit code).
 
 Every tool invocation addresses <registry image path>@<IMAGE_DIGEST> — the
 digest recorded by the build job, never a tag. Registry credentials reach
@@ -157,22 +159,7 @@ def _sbom_values(env: Mapping[str, str]) -> dict[str, str]:
     return {
         "SC_TARGET": target,
         "SC_REGISTRY": registry,
-        # The complete catalogue argv: the staged digest and the three
-        # documented outputs (the evidence layout is frozen).
-        "SC_SBOM_ARGS": (
-            f"{target}"
-            " -o spdx-json=reports/sbom.spdx.json"
-            " -o cyclonedx-json=reports/sbom.cdx.json"
-            " -o syft-json=reports/sbom.syft.json"
-        ),
     }
-
-
-def prepare_sbom(
-    repo_root: Path, env: Mapping[str, str], contract_path: Path
-) -> dict[str, str]:
-    """Validate the sbom mode's inputs and write its contract."""
-    return _write(contract_path, _sbom_values(env))
 
 
 def prepare_vex(
@@ -258,14 +245,18 @@ def prepare_sign(
 
 
 def main() -> int:
-    """The CI preparation entry: one mode per invocation."""
-    usage = "usage: python3 -m gates.supply_chain sbom|vex|sign"
-    if len(sys.argv) != 2 or sys.argv[1] not in ("sbom", "vex", "sign"):
+    """The CI preparation entry: one mode per invocation.
+
+    The sbom mode is gone (design D5): its trivial pair merged into the
+    catalogue wrapper, which guards its own inputs.
+    """
+    usage = "usage: python3 -m gates.supply_chain vex|sign"
+    if len(sys.argv) != 2 or sys.argv[1] not in ("vex", "sign"):
         print(usage, file=sys.stderr)
         return 2
     mode = sys.argv[1]
     repo_root = Path(__file__).resolve().parents[2]
-    prepare = {"sbom": prepare_sbom, "vex": prepare_vex, "sign": prepare_sign}[mode]
+    prepare = {"vex": prepare_vex, "sign": prepare_sign}[mode]
     try:
         prepare(
             repo_root,

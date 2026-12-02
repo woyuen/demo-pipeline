@@ -24,6 +24,8 @@ _WGET_STUB = """\
 #!/bin/sh
 # Stub download: serves the file whose basename matches the URL from
 # $WGET_FIXTURE; a missing file or WGET_RC != 0 simulates a failed download.
+# Every completed fetch is logged to $WGET_LOG (its basename), so a test can
+# count exactly what was fetched.
 out=
 url=
 prev=
@@ -39,6 +41,9 @@ done
 [ "${WGET_RC:-0}" -ne 0 ] && exit "$WGET_RC"
 if [ -n "${WGET_OMIT:-}" ] && [ "$(basename "$url")" = "$WGET_OMIT" ]; then
   exit 1
+fi
+if [ -n "${WGET_LOG:-}" ]; then
+  printf '%s\\n' "$(basename "$url")" >>"$WGET_LOG"
 fi
 src="$WGET_FIXTURE/$(basename "$url")"
 if [ ! -f "$src" ]; then
@@ -228,6 +233,109 @@ def test_installer_fails_closed_when_the_checksums_file_cannot_be_downloaded(
         in result.stdout + result.stderr
     )
     assert not (sandbox / "usr-local" / "syft").exists()
+
+
+def _asset_name(tool: str, version: str) -> str:
+    if tool == "cosign":
+        return "cosign-linux-amd64"
+    return f"{tool}_{version}_linux_amd64.tar.gz"
+
+
+def _checksums_name(tool: str, version: str) -> str:
+    if tool == "cosign":
+        return "cosign_checksums.txt"
+    return f"{tool}_{version}_checksums.txt"
+
+
+def test_installer_takes_a_cached_tarball_and_fetches_the_checksums_fresh(
+    sandbox: Path, release: Path
+) -> None:
+    """Design D3: a cached release tarball is used as-is — the tarball URL is
+    not fetched — while the release's published checksums file is fetched
+    fresh on every run and the cached bytes are verified against it."""
+    versions = _versions()
+    for tool in ("syft", "grype", "cosign"):
+        version = versions[f"{tool.upper()}_VERSION"]
+        cache = sandbox / "tarball-cache"
+        cache.mkdir(exist_ok=True)
+        shutil.copy2(
+            release / _asset_name(tool, version), cache / _asset_name(tool, version)
+        )
+        log = sandbox / f"wget-{tool}.log"
+        result = _run_install(
+            sandbox, tool, TARBALL_CACHE_DIR=str(cache), WGET_LOG=str(log)
+        )
+        assert result.returncode == 0, result.stderr
+        assert (sandbox / "usr-local" / tool).is_file()
+        fetched = log.read_text(encoding="utf-8").splitlines()
+        assert fetched == [_checksums_name(tool, version)], fetched
+
+
+def test_installer_downloads_the_tarball_only_on_a_cache_miss(
+    sandbox: Path, release: Path
+) -> None:
+    versions = _versions()
+    for tool in ("syft", "grype", "cosign"):
+        version = versions[f"{tool.upper()}_VERSION"]
+        # The cache directory does not exist yet: the helper must create it
+        # before storing, or the first run of a fresh workspace caches
+        # nothing (the "no matching files" warning the trial showed).
+        cache = sandbox / "tarball-cache"
+        log = sandbox / f"wget-{tool}.log"
+        result = _run_install(
+            sandbox, tool, TARBALL_CACHE_DIR=str(cache), WGET_LOG=str(log)
+        )
+        assert result.returncode == 0, result.stderr
+        fetched = log.read_text(encoding="utf-8").splitlines()
+        asset = _asset_name(tool, version)
+        assert fetched == [asset, _checksums_name(tool, version)], fetched
+        # The fetched tarball lands in the (newly created) cache for the
+        # next run.
+        assert (cache / asset).is_file()
+
+
+def test_installer_fails_closed_on_a_tampered_cached_tarball(
+    sandbox: Path, release: Path
+) -> None:
+    """The bad sample: a tampered cached tarball does not match the freshly
+    fetched checksums file — the installer exits non-zero naming the tool
+    and installs nothing."""
+    versions = _versions()
+    for tool in ("syft", "grype", "cosign"):
+        version = versions[f"{tool.upper()}_VERSION"]
+        cache = sandbox / "tarball-cache"
+        cache.mkdir(exist_ok=True)
+        asset = _asset_name(tool, version)
+        shutil.copy2(release / asset, cache / asset)
+        with (cache / asset).open("ab") as handle:
+            handle.write(b"tampered")
+        result = _run_install(sandbox, tool, TARBALL_CACHE_DIR=str(cache))
+        assert result.returncode != 0
+        assert "does not match the release checksums file" in result.stdout + result.stderr
+        assert f"install-{tool}" in result.stdout + result.stderr
+        assert not (sandbox / "usr-local" / tool).exists()
+
+
+def test_installer_fails_closed_when_the_checksums_fetch_fails_with_a_cache_hit(
+    sandbox: Path, release: Path
+) -> None:
+    """The checksums file is never cached: with the tarball in the cache but
+    the fresh checksums fetch failing, nothing is installed."""
+    versions = _versions()
+    tool = "syft"
+    version = versions["SYFT_VERSION"]
+    cache = sandbox / "tarball-cache"
+    cache.mkdir(exist_ok=True)
+    asset = _asset_name(tool, version)
+    shutil.copy2(release / asset, cache / asset)
+    result = _run_install(
+        sandbox, tool, TARBALL_CACHE_DIR=str(cache), WGET_OMIT=f"syft_{version}_checksums.txt"
+    )
+    assert result.returncode != 0
+    assert (
+        f"downloading syft_{version}_checksums.txt failed" in result.stdout + result.stderr
+    )
+    assert not (sandbox / "usr-local" / tool).exists()
 
 
 # --- database prefetches -----------------------------------------------------

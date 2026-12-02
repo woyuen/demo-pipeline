@@ -80,10 +80,17 @@ def test_no_template_references_the_removed_gates() -> None:
 
 def test_the_image_build_chain_starts_at_pipeline_start() -> None:
     _, jobs = _adapter()
-    assert _needs(jobs["docker-build-prepare"]) == [], (
-        "docker-build-prepare must start at pipeline start (needs: []), so the"
+    assert _needs(jobs["docker-build"]) == [], (
+        "docker-build must start at pipeline start (needs: []), so the"
         " image is staged while the analysis gates still run"
     )
+
+
+def test_the_image_build_declares_no_cache() -> None:
+    """The build cache is removed (design D1, revised decision): the build
+    stays cold and ephemeral — no project cache on the job."""
+    _, jobs = _adapter()
+    assert "cache" not in jobs["docker-build"]
 
 
 def test_the_grype_prefetch_precedes_both_grype_gates() -> None:
@@ -93,8 +100,11 @@ def test_the_grype_prefetch_precedes_both_grype_gates() -> None:
 
 
 def test_the_promotion_audits_the_complete_evidence_set() -> None:
+    """The merged promotion pair (design D5): the promotion job itself needs
+    the evidence of every gate (the wrapper audits it in-job before the
+    copy), and the removed audit job is gone."""
     _, jobs = _adapter()
-    needs = _needs(jobs["docker-promote-prepare"])
+    needs = _needs(jobs["docker-promote"])
     for evidence_job in (
         "docker-build",
         "sast",
@@ -106,9 +116,10 @@ def test_the_promotion_audits_the_complete_evidence_set() -> None:
         "supply-chain-sign",
     ):
         assert evidence_job in needs, (
-            f"docker-promote-prepare must audit the evidence of '{evidence_job}'"
+            f"docker-promote must audit the evidence of '{evidence_job}'"
         )
     assert "container-scan" not in needs
+    assert "docker-promote-prepare" not in jobs
 
 
 def test_a_failed_required_job_cancels_the_pipeline() -> None:
@@ -118,6 +129,84 @@ def test_a_failed_required_job_cancels_the_pipeline() -> None:
     root = yaml.safe_load((REPO_ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8"))
     auto_cancel = (root.get("workflow") or {}).get("auto_cancel") or {}
     assert auto_cancel.get("on_job_failure") == "all"
+
+
+def test_a_newer_pipeline_cancels_the_outdated_ones() -> None:
+    """A new pipeline on the same branch auto-cancels the outdated ones: the
+    root workflow cancels every interruptible job of an older pipeline as
+    soon as the new commit's pipeline starts, and every job inherits the
+    default interruptible: true — so the whole older pipeline is canceled
+    (the user's decision of 2026-12-02, never waste runtime). The project
+    setting 'Auto-cancel redundant pipelines' must be enabled for the
+    feature to apply at all (runner operator action, README)."""
+    root = yaml.safe_load((REPO_ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8"))
+    auto_cancel = (root.get("workflow") or {}).get("auto_cancel") or {}
+    assert auto_cancel.get("on_new_commit") == "interruptible"
+    assert (root.get("default") or {}).get("interruptible") is True
+
+
+def test_the_promotion_runs_on_the_pinned_skopeo_image() -> None:
+    """The promotion job (design D2): its image is the root SKOPEO_IMAGE
+    variable (pinned tag+digest in ci/tool-images.env), and buildah's (now
+    skopeo's) entrypoint is cleared so the job shell runs."""
+    _, jobs = _adapter()
+    image = jobs["docker-promote"]["image"]
+    assert image.get("name") == "$SKOPEO_IMAGE"
+    assert image.get("entrypoint") == [""]
+
+
+def test_root_image_variables_match_the_pinned_file() -> None:
+    """Single source of image identity: every ci/tool-images.env entry is
+    declared once in the root variables block with the same value, and the
+    root declares no image variable the pinned file does not pin."""
+    root = yaml.safe_load((REPO_ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8"))
+    variables = root.get("variables") or {}
+    pinned: dict[str, str] = {}
+    for line in (REPO_ROOT / "ci" / "tool-images.env").read_text(
+        encoding="utf-8"
+    ).splitlines():
+        if not line or line.startswith("#"):
+            continue
+        name, sep, value = line.partition("=")
+        assert sep, f"malformed entry in ci/tool-images.env: '{line}'"
+        pinned[name] = value
+    for name, value in pinned.items():
+        assert variables.get(name) == value, (
+            f"the root variables value for {name} does not match the pinned"
+            f" reference in ci/tool-images.env"
+        )
+    extra = sorted(
+        name for name in variables if name.endswith("_IMAGE") and name not in pinned
+    )
+    assert extra == [], f"image variables without a pinned entry: {extra}"
+
+
+def test_the_installer_jobs_carry_the_version_scoped_tarball_cache() -> None:
+    """Design D3: every job that runs an installer declares the tarball
+    cache — one entry per tool, keyed on the tool version file, so a version
+    bump changes the key and a retired version's tarball is never used."""
+    _, jobs = _adapter()
+    expected = {
+        "supply-chain-sbom": "syft-release",
+        "sca": "grype-release",
+        "supply-chain-vex": "grype-release",
+        "supply-chain-sign": "cosign-release",
+        "grype-db": "grype-release",
+    }
+    for name, prefix in expected.items():
+        caches = jobs[name].get("cache") or []
+        caches = caches if isinstance(caches, list) else [caches]
+        tarball = [c for c in caches if ".tarball-cache/" in (c.get("paths") or [])]
+        assert len(tarball) == 1, f"{name}: no tarball cache declared"
+        key = tarball[0].get("key") or {}
+        assert key.get("prefix") == prefix
+        assert list(key.get("files") or []) == ["ci/tool-versions.list"]
+        assert tarball[0].get("policy") == "pull-push"
+        # The helper only caches when the variable names the directory: the
+        # cache declaration and the variable are one contract.
+        assert (jobs[name].get("variables") or {}).get("TARBALL_CACHE_DIR") == (
+            ".tarball-cache"
+        )
 
 
 def test_no_gate_policy_appears_inline() -> None:

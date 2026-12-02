@@ -23,6 +23,7 @@ def _valid_tool_images() -> str:
         f"KINGFISHER_IMAGE=ghcr.io/mongodb/kingfisher:2.6.0@sha256:{DIGEST}\n"
         f"TRIVY_IMAGE=aquasec/trivy:0.76.2@sha256:{DIGEST}\n"
         f"BUILDAH_IMAGE=quay.io/buildah/stable:v1.41.5@sha256:{DIGEST}\n"
+        f"SKOPEO_IMAGE=quay.io/skopeo/stable:v1.25.1@sha256:{DIGEST}\n"
         f"ALPINE_IMAGE=alpine:3.24.2@sha256:{DIGEST}\n"
         f"PYTHON_IMAGE=python:3.13-slim@sha256:{DIGEST}\n"
     )
@@ -117,6 +118,20 @@ def test_guard_rejects_an_unresolvable_arg_in_a_from_line(
     dockerfile.write_text("FROM ${MISSING_ARG} AS build\n", encoding="utf-8")
     assert check_digests.main() == 1
     assert "unresolvable" in capsys.readouterr().err
+
+
+def test_guard_rejects_a_missing_skopeo_entry(
+    guard_files: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    images, _ = guard_files
+    kept = [
+        line
+        for line in _valid_tool_images().splitlines()
+        if not line.startswith("SKOPEO_IMAGE=")
+    ]
+    images.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    assert check_digests.main() == 1
+    assert "missing pinned image entry: SKOPEO_IMAGE" in capsys.readouterr().err
 
 
 def test_guard_rejects_a_missing_alpine_entry(

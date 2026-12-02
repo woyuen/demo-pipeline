@@ -78,13 +78,24 @@ grype-db:
   needs: []
   variables:
     GRYPE_DB_CACHE_DIR: ".grypedb"
+    TARBALL_CACHE_DIR: ".tarball-cache"
   script:
     - ci/grype-db.sh
+  # Two cache entries (design D3 + the database prefetch): the grype release
+  # tarball (version-keyed, see supply-chain-sbom) and the vulnerability
+  # database this job exists to prefetch.
   cache:
-    key: grype-db
-    paths:
-      - .grypedb/
-    policy: pull-push
+    - key:
+        files:
+          - ci/tool-versions.list
+        prefix: grype-release
+      paths:
+        - .tarball-cache/
+      policy: pull-push
+    - key: grype-db
+      paths:
+        - .grypedb/
+      policy: pull-push
 
 # IaC preparation (design D1): validates the committed ignore file and the
 # blocking severities, and writes the contract dotenv consumed by the iac

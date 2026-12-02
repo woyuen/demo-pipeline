@@ -16,29 +16,39 @@
 # D8), and publish their evidence even when they fail (when: always), so a
 # failing gate keeps its evidence.
 
-# Supply-chain sbom preparation (design D1): validates the digest contract
-# and the registry variables, and writes the contract dotenv consumed by the
-# catalogue job. Runs on the pinned Python image.
-supply-chain-sbom-prepare:
-  stage: secure
-  image: $PYTHON_IMAGE
-  needs: [docker-build]
-  dependencies: [docker-build]
-  script:
-    - PYTHONPATH=ci python3 -m gates.supply_chain sbom
-  artifacts:
-    reports:
-      dotenv: reports/supply-chain-sbom.env
+# Supply-chain sbom preparation removed (design D5): the trivial pair
+# merged into the catalogue wrapper — see supply-chain-sbom. The catalogue
+# the sbom job produces is validated by the vex preparation (it must name
+# the recorded digest).
 
 supply-chain-sbom:
   stage: secure
   image: $ALPINE_IMAGE
+  # The helper only caches when the variable names the directory (the
+  # cache declaration and the variable are one contract — design D3).
+  variables:
+    TARBALL_CACHE_DIR: ".tarball-cache"
   before_script:
     - ci/install-syft.sh
-  # The preparation must have passed (`needs` guarantees ordering) and its
-  # contract arrives as job variables; the credentials stay job environment.
-  needs: [docker-build, supply-chain-sbom-prepare]
-  dependencies: [docker-build, supply-chain-sbom-prepare]
+  # The merged trivial pair (design D5): the wrapper guards the trivial
+  # inputs it consumes (the recorded digest, validated as a sha256
+  # identity, and the registry variables) and composes the catalogue argv
+  # itself, so no preparation job runs. `needs` guarantees the staged
+  # digest exists; the credentials stay job environment.
+  needs: [docker-build]
+  dependencies: [docker-build]
+  # The release tarball the installer fetches is cached across pipelines
+  # (design D3), keyed on the tool version file — a version bump changes the
+  # key. The checksums file is fetched fresh and the cached tarball verified
+  # at every run (ci/lib.sh), so the cache only removes a re-download.
+  cache:
+    key:
+      files:
+        - ci/tool-versions.list
+      prefix: syft-release
+    paths:
+      - .tarball-cache/
+    policy: pull-push
   script:
     - ci/run-sbom.sh
   artifacts:
@@ -59,7 +69,6 @@ supply-chain-vex-prepare:
   stage: secure
   image: $PYTHON_IMAGE
   needs: [docker-build, grype-db, supply-chain-sbom]
-  dependencies: [docker-build, supply-chain-sbom]
   variables:
     GRYPE_DB_CACHE_DIR: ".grypedb"
     VEX_FILE: "vex/openvex.json"
@@ -84,22 +93,28 @@ supply-chain-vex:
   # preparation) and the grype-db prefetch through the shared cache, pulled
   # only. The published OpenVEX is the committed document itself; the pass
   # carries the image blocking verdict.
-  needs:
-    [
-      docker-build,
-      grype-db,
-      supply-chain-sbom-prepare,
-      supply-chain-sbom,
-      supply-chain-vex-prepare,
-    ]
+  needs: [docker-build, grype-db, supply-chain-sbom, supply-chain-vex-prepare]
   dependencies: [docker-build, supply-chain-sbom, supply-chain-vex-prepare]
   variables:
     GRYPE_DB_CACHE_DIR: ".grypedb"
+    TARBALL_CACHE_DIR: ".tarball-cache"
+  # Two cache entries (design D3 + the grype-db prefetch): the matcher's
+  # prefetched database, pulled only, and the grype release tarball
+  # (version-keyed, pull-push — see supply-chain-sbom).
   cache:
-    key: grype-db
-    paths:
-      - .grypedb/
-    policy: pull
+    - key: grype-db
+      # The paths are what make the entry restorable: a pull-only cache without
+      # them is silently dropped by the runner (no "Restoring cache" step).
+      paths:
+        - .grypedb/
+      policy: pull
+    - key:
+        files:
+          - ci/tool-versions.list
+        prefix: grype-release
+      paths:
+        - .tarball-cache/
+      policy: pull-push
   script:
     - ci/run-vex.sh
   artifacts:
@@ -140,6 +155,8 @@ supply-chain-sign-prepare:
 supply-chain-sign:
   stage: secure
   image: $ALPINE_IMAGE
+  variables:
+    TARBALL_CACHE_DIR: ".tarball-cache"
   before_script:
     - ci/install-cosign.sh
   # The ephemeral private key must never cross a job boundary (artifact,
@@ -150,6 +167,16 @@ supply-chain-sign:
   # it validated.
   needs: [supply-chain-sign-prepare]
   dependencies: [supply-chain-sign-prepare]
+  # The cosign release tarball is cached across pipelines (design D3),
+  # version-keyed — see supply-chain-sbom.
+  cache:
+    key:
+      files:
+        - ci/tool-versions.list
+      prefix: cosign-release
+    paths:
+      - .tarball-cache/
+    policy: pull-push
   script:
     - ci/run-sign.sh
   artifacts:
@@ -158,17 +185,24 @@ supply-chain-sign:
       - reports/cosign.pub
       - reports/cosign-*.bundle.json
 
-# Image promotion preparation (design D1): audits the complete evidence set
-# (every expected report exists and is non-empty) and the digest equality
-# between what the build recorded and what the scan consumed, then writes
-# the contract dotenv consumed by the docker-promote job. Runs on the
-# pinned Python image; failure prevents the promotion from running.
-docker-promote-prepare:
+# Image promotion (design D2, D5): the merged trivial pair — no separate
+# audit job. The wrapper audits the complete evidence set in-job, before
+# the copy: every expected report exists and is non-empty (every evidence
+# job's artifacts are downloaded, `when: always` keeps a failing gate's
+# evidence published) and the digest equality between what the build
+# recorded and what the scan consumed holds; a failed audit exits non-zero
+# before the registry is contacted.
+docker-promote:
   stage: secure
-  image: $PYTHON_IMAGE
-  # The one consumer that needs the complete evidence set: every evidence
-  # job's artifacts are downloaded (`when: always` keeps a failing gate's
-  # evidence published) and audited before any promotion happens.
+  # skopeo's entrypoint would swallow the job's shell — cleared so the
+  # script runs in sh (design D2: the promotion is one registry-to-registry
+  # skopeo copy, no container storage involved).
+  image:
+    name: $SKOPEO_IMAGE
+    entrypoint: [""]
+  # The promotion runs only when the audited evidence jobs passed
+  # (`needs` edges); the wrapper audits their artifacts in-job before the
+  # copy.
   needs:
     - docker-build
     - sast
@@ -187,30 +221,6 @@ docker-promote-prepare:
     - supply-chain-sbom
     - supply-chain-vex
     - supply-chain-sign
-  script:
-    - PYTHONPATH=ci python3 -m gates.docker_promote
-  artifacts:
-    reports:
-      dotenv: reports/docker-promote.env
-
-docker-promote:
-  stage: secure
-  # buildah's entrypoint would swallow the job's shell — cleared so the
-  # script runs in sh.
-  image:
-    name: $BUILDAH_IMAGE
-    entrypoint: [""]
-  # The promotion runs only when the audited evidence set passed
-  # (`needs` edge); the contract carries the staged digest and the published
-  # tag, so no other artifacts are received.
-  needs: [docker-promote-prepare]
-  dependencies: [docker-promote-prepare]
-  variables:
-    # buildah cannot stack overlayfs on the (overlayfs) job root, and chroot
-    # isolation needs no extra runner capabilities (design D4). The script
-    # scopes the storage roots under the project directory.
-    STORAGE_DRIVER: vfs
-    BUILDAH_ISOLATION: chroot
   script:
     - ci/run-docker-promote.sh
   artifacts:

@@ -126,16 +126,29 @@ edge every job declares; a job starts when every job it needs has succeeded,
 and the image build chain starts at pipeline start so the image is staged
 while the analysis gates still run):
 
-| Stage     | Jobs                                                                                                                                          |
-| --------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `check`   | `lint`, `secrets-prepare` → `secrets`, `check-digests`, `iac-prepare` → `iac`, `grype-db`                                                     |
-| `build`   | `build`, `test`, `gate-logic`, `sast-prepare` → `sast`, `sca-prepare` → `sca`                                                                 |
-| `package` | `docker-build-prepare` (`needs: []`) → `docker-build`                                                                                         |
-| `secure`  | `supply-chain-*-prepare` → `supply-chain-*` (catalogue, matcher with the image verdict, signing), `docker-promote-prepare` → `docker-promote` |
+| Stage     | Jobs                                                                                                                                       |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `check`   | `lint`, `secrets-prepare` → `secrets`, `check-digests`, `iac-prepare` → `iac`, `grype-db`                                                  |
+| `build`   | `build`, `test`, `gate-logic`, `sast-prepare` → `sast`, `sca-prepare` → `sca`                                                              |
+| `package` | `docker-build` (merged trivial pair, `needs: []`)                                                                                          |
+| `secure`  | `supply-chain-vex-prepare` → `supply-chain-vex`, `supply-chain-sign-prepare` → `supply-chain-sign`, `docker-promote` (merged trivial pair) |
 
 The image flow is **stage → scan → evidence → promote** (design D1), with the
 scan meaning the Grype matcher pass over the Syft catalogue of the staged
 digest:
+
+### Outdated pipelines are canceled
+
+A new pipeline on the same branch cancels the outdated ones: the root
+workflow declares `workflow:auto_cancel` with `on_job_failure: all` (a
+failing gate stops the whole pipeline and its running jobs) and
+`on_new_commit: interruptible` (a new commit's pipeline cancels every
+interruptible job of an older pipeline on that branch as soon as it starts —
+every job inherits `default: interruptible: true`, so the whole outdated
+pipeline is canceled, never wasting runners on stale work). Both behaviors
+require the project setting **Auto-cancel redundant pipelines** (Settings →
+CI/CD → General pipelines) — an operator action like the `pull_policy`
+below; without it only the pending older pipelines are canceled.
 
 **Runner image caching.** The runners should keep pulled images on the node
 instead of starting from a blank machine every job: in the GitLab Runner's
@@ -144,17 +157,40 @@ the equivalent `imagePullPolicy: IfNotPresent`). This is safe here precisely
 because every image is digest-pinned — a `tag@sha256` reference is immutable,
 so a cached copy can never be stale in a way that changes what runs (never do
 this behind floating tags). The expensive non-image state is already cached
-in-repo: the pnpm store and the Grype database (`grype-db` cache; the Trivy
-configuration scan needs no database).
+in-repo: the pnpm store, the release tarballs the installers fetch
+(version-keyed, checksum-verified at every run), and the Grype database
+(`grype-db` cache; the Trivy configuration scan needs no database).
 
 ```
-docker-build (buildah, starts at t=0)   supply-chain (alpine, three jobs)          docker-promote (buildah)
+docker-build (buildah, starts at t=0)   supply-chain (alpine, three jobs)          docker-promote (skopeo)
 -------------------------------------   ------------------------------------------  ------------------------
-build the image                         catalogue the SBOM (SPDX + CDX)             pull <registry>@sha256:D
-push <registry>:staging                 match the catalogue with the image verdict  push <registry>:<commit SHA>
-record digest D                         (grype --fail-on, the committed OpenVEX)    verify retained digest == D
-                                        attest + sign the digest, verify
+build the image (cached layers          catalogue the SBOM (SPDX + CDX)             copy <registry>@sha256:D
+  when the inputs are unchanged)        match the catalogue with the image verdict    → <registry>:<commit SHA>
+push <registry>:staging                 (grype --fail-on, the committed OpenVEX)    verify retained digest == D
+record digest D                         attest + sign the digest, verify
 ```
+
+### The image build's storage
+
+The image build is **cold and ephemeral by measurement** (design D1,
+revised user decision): the build of this `Dockerfile` took 75 s locally
+and ~2–3 minutes in CI — under the 3-minute line the build-cache decision
+table draws — while the persisted buildah storage cost more to fill,
+restore and save (upload) than the warm run saved, so no project cache is
+declared on the `docker-build` job and no storage conf is written. The
+measured facts that motivated the (reverted) experiment — layer reuse
+requires `--layers` on the pinned buildah, changed inputs re-execute only
+the changed steps, the login authfile stays outside a scoped graphroot,
+and a relative storage-conf path breaks buildah's build subprocesses —
+stay recorded in the `ci/run-docker-build.sh` header, so a future change
+can re-open the question with the same instruments.
+
+The known faster driver is documented, not wired: `fuse-overlayfs` ships
+in the pinned `BUILDAH_IMAGE` and often halves build time, but it requires
+a privileged runner (`/dev/fuse` and user namespaces are refused in this
+unprivileged job — measured). Switching `STORAGE_DRIVER` alone would break
+the build until the runner operator changes the `config.toml`; treat it as
+an operator-verified alternative.
 
 First full run on GitLab: the initial pipeline blocked at the container image
 scan on the two `fix_deferred` libssl HIGHs of the distroless base (the gate
@@ -170,12 +206,24 @@ minutes** end to end — its stage barriers serialized jobs with no data
 dependency between them (the image build waited for every build-stage gate).
 The first post-change pipeline, green from `check` to `docker-promote`, ran
 in **6 min 05 s** — the critical path is now
-`max(cheap gates, docker-build) → sbom → vex → sign → promote-audit →
-promote`, with the image chain overlapping every analysis gate. The change
-had targeted roughly half of the ~8 minutes; the measured saving is about a
-quarter, and the honest remaining cost is the serial supply-chain chain
-(three preparation → execution pairs) behind the image build — the
-non-goals list of the change keeps those job pairs separate by design.
+`max(cheap gates, docker-build) → sbom → vex → sign → promote`, with the
+image chain overlapping every analysis gate. The duration-optimization
+change measured both regimes on the first GitLab runs (2026-12-02): the
+**cold run — caches empty, cache-fill cost included — 8 min 53 s**, and the
+**warm run — 4 min 56 s**, a minute under the single-scanner baseline. The
+measured mechanisms behind the warm run: three job starts removed from the
+critical path (the merged trivial pairs — build, catalogue, promotion), the
+promotion as a single registry-to-registry skopeo copy instead of a
+buildah pull + push, and the whole image chain overlapping the analysis
+gates. The build itself is cold by measurement (no layer cache — see the
+build-storage note). Two warm runs are recorded: **4 min 56 s** with the
+`TARBALL_CACHE_DIR` fix just landed (the installer tarball cache was
+declared but not yet named to the helper — the
+`.tarball-cache/: no matching files` warning was the symptom) and
+**5 min 06 s** with the tarball cache active (checksums fetched fresh, the
+tarballs served from the cache): the tarball saving — release downloads of
+a few MB against the registry and runner transfers that dominate — is
+within the run-to-run variance of the same pipeline.
 
 - The guarantee: the published `<commit SHA>` tag is created only by the
   promotion, which runs only when the scan passed, and it is verified to hold
@@ -183,22 +231,31 @@ non-goals list of the change keeps those job pairs separate by design.
   intra-pipeline handoff only; every step after the push addresses the image
   by digest, so a concurrent pipeline overwriting `staging` cannot change
   what is scanned or published.
-- `docker-build-prepare` validates the registry variables and the
-  `Dockerfile` (stdlib Python on `PYTHON_IMAGE`) and composes the staging
-  reference into the build contract; `docker-build` runs
-  `ci/run-docker-build.sh` in the pinned buildah image (no
-  daemon, `STORAGE_DRIVER=vfs`, chroot isolation, storage scoped to the
-  project directory): it builds the `Dockerfile`, pushes
+- The image build is a **merged trivial pair** (design D5): no preparation
+  job. `docker-build` runs `ci/run-docker-build.sh` in the pinned buildah
+  image
+  (no daemon, `STORAGE_DRIVER=vfs`, chroot isolation — no extra runner
+  capabilities; the build is cold and ephemeral, no project cache). The
+  wrapper guards its trivial
+  inputs fail-closed before any tool runs (each registry variable named when
+  missing, the Dockerfile present): it builds the `Dockerfile`, pushes
   `<CI_REGISTRY_IMAGE>:staging` with the per-job ephemeral credentials (the
   password on standard input), and the record step writes the digest the
   registry retained (`buildah push --digestfile`) verbatim to
   `reports/image-digest.txt` and
   `reports/image.env` — published even when the job fails, the dotenv report
   injecting `IMAGE_DIGEST` into the jobs that depend on it. The recorded
-  digest is not format-checked by the build itself: the consuming
-  preparations (the supply-chain step and the promotion) reject anything that
+  digest is not format-checked by the build itself: the consuming wrappers
+  (the catalogue and the promotion) reject anything that
   is not a sha256 identity, naming `IMAGE_DIGEST`. The build job fails
-  closed when the build, the login or the push fails.
+  closed when the build, the login or the push fails, and never because a
+  cache entry was unusable: that degrades to a cold build.
+- The SBOM catalogue is also a **merged trivial pair** (design D5): no
+  preparation job. `supply-chain-sbom` runs `ci/run-sbom.sh` after
+  installing Syft, and the wrapper guards the digest contract fail-closed
+  (`IMAGE_DIGEST` a sha256 identity, the registry variables present) and
+  composes the catalogue argv itself. The catalogue the job produces is
+  validated by the VEX preparation (it must name the recorded digest).
 - `supply-chain-vex-prepare` validates the catalogue the sbom job produced
   (it must name the recorded digest), the prefetched Grype database, the
   committed `vex/openvex.json` and the shared blocking severities, and
@@ -224,18 +281,23 @@ non-goals list of the change keeps those job pairs separate by design.
   no DANE, no gettext, no C++ application code). Re-review them on every
   base-image bump and whenever the fresh database reports a new HIGH on the
   base.
-- `docker-promote-prepare` audits the complete evidence set — every expected
-  report exists and is non-empty — and the digest equality between what the
-  build recorded and what the scan consumed, carrying the staged digest as
-  its own contract value; `docker-promote` runs
-  `ci/run-docker-promote.sh` in the pinned buildah image:
-  it pulls the staged image **by digest**, pushes
-  `<CI_REGISTRY_IMAGE>:<CI_COMMIT_SHA>`, re-reads the digest the registry
-  retains for that tag, and fails closed naming both digests when it differs
-  from the staged digest. `needs: [docker-promote-prepare]` makes it run
-  only after the audited evidence passed. It publishes
+- The promotion is also a **merged trivial pair** (design D5): no separate
+  audit job. `docker-promote` runs `ci/run-docker-promote.sh` in the pinned
+  skopeo image and audits the complete evidence set in-job, before the copy
+  — every expected report exists and is non-empty (the evidence jobs'
+  artifacts are downloaded into the job) and the digest the build recorded
+  equals the digest the scan consumed; a failed audit exits non-zero before
+  the registry is contacted. Then it performs
+  one registry-to-registry `skopeo copy` of the staged image **by digest**
+  to `<CI_REGISTRY_IMAGE>:<CI_COMMIT_SHA>` (no pull-into-storage hop), then
+  it re-reads the digest the registry retains for that tag and fails closed
+  naming both digests when it differs
+  from the staged digest. `needs:` makes it run
+  only after the evidence jobs passed. It publishes
   `reports/pushed-image-digest.txt` and `reports/pushed-image.env` (even on
-  failure, as failure evidence).
+  failure, as failure evidence). The credentials reach skopeo through the
+  job environment only (the password on standard input into a job-local
+  authfile, removed with the job's temp directory).
 - The secret and analysis jobs are diff-aware: on a merge-request pipeline
   the adapter declares `BASELINE_COMMIT: $CI_MERGE_REQUEST_DIFF_BASE_SHA` on
   the preparation jobs; a pipeline without a diff base scans everything
@@ -338,11 +400,13 @@ non-goals list of the change keeps those job pairs separate by design.
     transparency-log verifiability. Cosign keyless signing (Fulcio/Rekor) was
     rejected: it needs project-level OIDC configuration and outbound access
     to a transparency log, dependencies this demo's gate deliberately avoids.
-  - The gate is three ordered, fail-closed job pairs — preparation
-    (`PYTHON_IMAGE`, stdlib Python) → execution (pinned alpine, tool
-    installed at job start from its checksum-verified release) — chained
-    with `needs:`:
-    `prepare_sbom` validates the digest contract and the registry variables →
+  - The gate is ordered, fail-closed steps — the catalogue is a merged
+    trivial pair (its wrapper guards the digest contract), and the VEX
+    matcher and the signing preparations run on `PYTHON_IMAGE` (stdlib
+    Python) before their executions (pinned alpine, tool installed at job
+    start from its checksum-verified release), chained with `needs:`:
+    the catalogue wrapper guards the digest contract and the registry
+    variables →
     Syft catalogues the staged digest (both SBOM formats + the native
     catalogue);
     `prepare_vex` validates the catalogue it consumes (it must name the
@@ -385,8 +449,16 @@ non-goals list of the change keeps those job pairs separate by design.
   Cosign versions live in `ci/tool-versions.list` (`SYFT_VERSION`,
   `GRYPE_VERSION`, `COSIGN_VERSION`) and are installed by
   `ci/install-syft.sh`, `ci/install-grype.sh` and `ci/install-cosign.sh` —
-  alongside Trivy (the pinned `TRIVY_IMAGE` serving the `iac` job) and buildah
-  (the `docker-build` and `docker-promote` jobs).
+  alongside Trivy (the pinned `TRIVY_IMAGE` serving the `iac` job), buildah
+  (the `docker-build` job) and skopeo (the `docker-promote` job).
+  The release tarball is taken from the project cache when the job restored
+  it (one version-keyed cache entry per tool — a version bump changes the
+  key), but the release's published checksums file is fetched fresh on every
+  run — never cached — and the tarball is verified against it before use
+  (`cached_release_asset` in `ci/lib.sh`): a failed checksum fetch, or a
+  mismatch against a cached tarball, fails closed naming the tool, exactly
+  as a failed download does. The cache only removes a re-download, never a
+  verification.
 - `vexctl` (OpenVEX CLI, mise-pinned `aqua:openvex/vexctl` with release
   checksum verification) authors the statements of `vex/openvex.json` by
   hand. Each statement must carry a `timestamp` — the Grype matcher refuses
@@ -587,6 +659,39 @@ docker run --rm --network host --cap-add SYS_ADMIN --cap-add SYS_RESOURCE \
 curl -sI --cacert reports/format-trial/tls/registry.crt \
   "https://localhost:5000/v2/trial/build/manifests/staging" \
   -H "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
+
+# the promotion: one registry-to-registry skopeo copy from the staged digest
+# to the commit tag, then the wrapper re-reads the digest the registry
+# retains for the tag and compares it against the staged digest. Hand-set
+# contract values (the preparation's audit needs the CI evidence set).
+TRIAL_DIGEST=<the Docker-Content-Digest the curl above returned>
+docker run --rm --network host --entrypoint /bin/sh \
+  -e SSL_CERT_FILE=/work/reports/format-trial/tls/registry.crt \
+  -e PROMOTE_REGISTRY=localhost:5000 \
+  -e PROMOTE_IMAGE_PATH=localhost:5000/trial/build \
+  -e PROMOTE_STAGED_REF="localhost:5000/trial/build@${TRIAL_DIGEST}" \
+  -e PROMOTE_STAGED_DIGEST="$TRIAL_DIGEST" \
+  -e PROMOTE_PUBLISHED_TAG=<a commit SHA> \
+  -e CI_REGISTRY_USER=ci-user \
+  -e CI_REGISTRY_PASSWORD="<per-job ephemeral password>" \
+  -v "$PWD:/work" -w /work \
+  "$(grep '^SKOPEO_IMAGE=' ci/tool-images.env | cut -d= -f2-)" \
+  ./ci/run-docker-promote.sh
+
+# the fail-closed sample: a staged digest the registry does not retain for
+# the promoted tag fails the promotion naming both digests
+docker run --rm --network host --entrypoint /bin/sh \
+  -e SSL_CERT_FILE=/work/reports/format-trial/tls/registry.crt \
+  -e PROMOTE_REGISTRY=localhost:5000 \
+  -e PROMOTE_IMAGE_PATH=localhost:5000/trial/build \
+  -e PROMOTE_STAGED_REF="localhost:5000/trial/build@${TRIAL_DIGEST}" \
+  -e PROMOTE_STAGED_DIGEST="sha256:0000000000000000000000000000000000000000000000000000000000000000" \
+  -e PROMOTE_PUBLISHED_TAG=<the same commit SHA> \
+  -e CI_REGISTRY_USER=ci-user \
+  -e CI_REGISTRY_PASSWORD="<per-job ephemeral password>" \
+  -v "$PWD:/work" -w /work \
+  "$(grep '^SKOPEO_IMAGE=' ci/tool-images.env | cut -d= -f2-)" \
+  ./ci/run-docker-promote.sh   # exits non-zero, naming both digests
 ```
 
 ### Image matcher verification (real scanner)
@@ -677,10 +782,10 @@ by the digest guard (`PYTHONPATH=ci python3 -m gates.check_digests`, the
 2. Update the reference — the two `ARG` pins at the top of the `Dockerfile`
    (build stage, distroless runtime), the entry in `ci/tool-images.env`
    (Trivy — `aquasec/trivy` serves the `iac` job; buildah serves the
-   `docker-build` and `docker-promote` jobs; Alpine serves the `grype-db`,
-   `sca` and supply-chain jobs; `python:3.13-slim` is `PYTHON_IMAGE`, the
-   host of every gate preparation and the gate-logic tests), or every job
-   `image:` line in `.gitlab-ci.yml`
+   `docker-build` job; skopeo serves the `docker-promote` job; Alpine serves
+   the `grype-db`, `sca` and supply-chain jobs; `python:3.13-slim` is
+   `PYTHON_IMAGE`, the host of every gate preparation and the gate-logic
+   tests), or every job `image:` line in `.gitlab-ci.yml`
    that reuses the Node build image — and commit the change for review.
    A supply-chain tool version bump is the same kind of reviewable change:
    bump the version in `ci/tool-versions.list` (`SYFT_VERSION`,
@@ -707,7 +812,12 @@ by the digest guard (`PYTHONPATH=ci python3 -m gates.check_digests`, the
    build, the matcher and the promotion against the trial registry (the
    commands above): the recorded digest must equal the registry's
    `Docker-Content-Digest` at both the staging push and the promotion, and
-   the promotion must refuse a mismatched digest. For a supply-chain tool
+   the promotion must refuse a mismatched digest. A buildah bump always
+   re-runs the whole build: the storage is ephemeral and cold, so every
+   bump re-downloads the base layers and re-runs every step. For a
+   skopeo digest bump, re-run the promotion (the trial commands above): the
+   copy must preserve the staged digest and the fail-closed sample must
+   still refuse a mismatched digest. For a supply-chain tool
    version bump (`ci/tool-versions.list`), re-run the supply-chain evidence
    gate against a staged image: the install scripts verify the new release
    checksums, the SBOM (both formats), the OpenVEX, the attestations, the

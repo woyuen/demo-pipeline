@@ -59,6 +59,26 @@ image_for() {
   printf '%s\n' "$_ref"
 }
 
+# require_sha256_digest NAME VALUE
+# Validates VALUE as a sha256 image digest (`sha256:` plus exactly 64
+# lowercase hexadecimal characters). Fails, naming NAME, otherwise. This is
+# the merged trivial pairs' guard (design D5) for the recorded digests they
+# consume: a malformed digest never reaches a registry reference.
+require_sha256_digest() {
+  _name=$1
+  _value=${2:-}
+  _hex=
+  case $_value in
+    sha256:*) _hex=${_value#sha256:} ;;
+  esac
+  if [ -z "$_hex" ] \
+    || [ "${#_hex}" -ne 64 ] \
+    || [ -n "$(printf '%s' "$_hex" | tr -d '0-9a-f')" ]; then
+    echo "malformed digest: $_name is not a sha256 identity ('$_value')" >&2
+    return 1
+  fi
+}
+
 # tool_version NAME
 # Reads NAME_VERSION (for example SYFT_VERSION) from ci/tool-versions.list and
 # prints it. Fails, naming the entry, when the file or the entry is missing,
@@ -81,4 +101,50 @@ tool_version() {
     return 1
   fi
   printf '%s\n' "$_v"
+}
+
+# cached_release_asset TOOL ASSET_URL CHECKSUMS_URL DIR
+# The installer release path (design D3): the release's published checksums
+# file is fetched fresh on every run — never cached — and the release asset
+# is verified against it before use, whether the asset came from the project
+# cache (TARBALL_CACHE_DIR/<asset>; the job's cache key is scoped to the tool
+# version, so a version bump is a different entry) or was downloaded. On a
+# checksum-fetch failure or a mismatch the helper fails closed, naming the
+# tool; the caller installs nothing. A fetched tarball is stored in the
+# cache only after it verified. Prints the verified asset's path.
+cached_release_asset() {
+  _tool=$1
+  _asset_url=$2
+  _checksums_url=$3
+  _dir=$4
+  _asset=$(basename -- "$_asset_url")
+  _checksums=$(basename -- "$_checksums_url")
+  _from=
+  if [ -n "${TARBALL_CACHE_DIR:-}" ] && [ -f "$TARBALL_CACHE_DIR/$_asset" ]; then
+    _from=$TARBALL_CACHE_DIR/$_asset
+  fi
+  if [ -z "$_from" ]; then
+    if ! wget -q -O "$_dir/$_asset" "$_asset_url"; then
+      echo "install-$_tool: downloading $_asset failed" >&2
+      return 1
+    fi
+    _from=$_dir/$_asset
+  fi
+  if ! wget -q -O "$_dir/$_checksums" "$_checksums_url"; then
+    echo "install-$_tool: downloading $_checksums failed" >&2
+    return 1
+  fi
+  _asset_dir=$(dirname -- "$_from")
+  if ! (cd "$_asset_dir" && grep -E "[[:space:]]${_asset}\$" "$_dir/$_checksums" | sha256sum -c - >/dev/null); then
+    echo "install-$_tool: the checksum of $_asset does not match the release checksums file" >&2
+    return 1
+  fi
+  if [ -n "${TARBALL_CACHE_DIR:-}" ] && [ "$_from" = "$_dir/$_asset" ]; then
+    # Best-effort: a failed cache write costs the next run its hit, not the
+    # install. The directory is created here — a fresh workspace restoring
+    # a cache miss has none.
+    mkdir -p "$TARBALL_CACHE_DIR"
+    cp -f "$_from" "$TARBALL_CACHE_DIR/$_asset" 2>/dev/null || true
+  fi
+  printf '%s\n' "$_from"
 }

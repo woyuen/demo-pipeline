@@ -1,8 +1,9 @@
 #!/bin/sh
 # Install Cosign into this job from its checksum-verified GitHub release
-# (design D8): the release ships a bare binary, downloaded together with the
-# release's published checksums file; the binary's line is checked with
-# sha256sum before anything is installed into $INSTALL_DIR. The version comes
+# (design D8, D3): the release ships a bare binary, taken from the project
+# cache when the job restored it, or downloaded, and verified against the
+# release's published checksums file — fetched fresh on every run, never
+# cached — before anything is installed into $INSTALL_DIR. The version comes
 # from ci/tool-versions.list; the download uses the busybox wget of the
 # pinned Alpine base, so no package is installed at runtime.
 set -eu
@@ -27,20 +28,9 @@ asset="cosign-linux-${arch}"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-if ! wget -q -O "$tmp/$asset" "$base/$asset"; then
-  echo "install-cosign: downloading $asset failed" >&2
-  exit 1
-fi
-if ! wget -q -O "$tmp/checksums.txt" "$base/cosign_checksums.txt"; then
-  echo "install-cosign: downloading cosign_checksums.txt failed" >&2
-  exit 1
-fi
-if ! (cd "$tmp" && grep -E "[[:space:]]${asset}\$" checksums.txt | sha256sum -c -); then
-  echo "install-cosign: the checksum of $asset does not match the release checksums file" >&2
-  exit 1
-fi
+asset_path=$(cached_release_asset cosign "$base/$asset" "$base/cosign_checksums.txt" "$tmp") || exit 1
 
 mkdir -p "$install_dir"
-cp "$tmp/$asset" "$install_dir/cosign"
+cp "$asset_path" "$install_dir/cosign"
 chmod 0755 "$install_dir/cosign"
 echo "install-cosign: cosign ${version} installed in $install_dir"
