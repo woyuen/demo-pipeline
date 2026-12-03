@@ -29,6 +29,14 @@ pre-commit:
     gitlab-ci-schema:
       glob: ["*gitlab-ci*.yml", "ci/templates/*.yml"]
       run: mise exec -- check-jsonschema --builtin-schema vendor.gitlab-ci {staged_files}
+    github-workflow-schema:
+      # The GitHub adapter's schema check: the same pinned check-jsonschema
+      # (0.39.0), whose vendored github-workflows builtin validates
+      # .github/workflows/*.yml offline, blocking the commit on any schema
+      # error and naming the offending keys (design D9,
+      # add-github-actions-check-pipeline).
+      glob: [".github/workflows/*.yml"]
+      run: mise exec -- check-jsonschema --builtin-schema vendor.github-workflows {staged_files}
 
 pre-push:
   commands:
