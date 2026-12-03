@@ -601,10 +601,16 @@ adapter's patterns are measured on real runs.
   write the runner's file-commands directory (`secrets`) — the job runs on
   the GitHub-hosted runner and invokes the same digest-pinned image (the
   workflow `env` block's variable, where a shell variable works) through
-  the container runtime in one invocation that chains the committed
-  scripts, with the workspace mounted read-only and only the directories
-  the job must write mounted read-write over it: the scanner never writes
-  into the project.
+  the container runtime, with the image's entrypoint cleared (the
+  Kingfisher entrypoint IS the tool), in one invocation that chains the
+  committed scripts, with the workspace mounted read-only and only the
+  directories the job must write mounted read-write over it: the scanner
+  never writes into the project. Two measured accommodations make the
+  writes work: the report directory is opened for the image's own uid
+  (`chmod 0777 reports` — Kingfisher's `app` user writes the SARIF), and
+  the grype-db container runs as the runner's own uid with grype installed
+  through a writable bin mount (grype creates its database directory
+  700-root, which the cache save's tar cannot read otherwise).
 - **Concurrency.** A newer run on the same ref cancels the outdated
   in-progress one (`concurrency` with `cancel-in-progress: true`), and it
   needs no operator project setting. The documented deviation: GitLab's

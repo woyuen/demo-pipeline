@@ -132,7 +132,10 @@ jobs:
         run: |
           mkdir -p reports
           chmod 0777 reports
+          # The image's ENTRYPOINT is the tool: cleared, so the wrapper runs
+          # in the image's shell (the twin of the GitLab entrypoint: [""]).
           docker run --rm \
+            --entrypoint "" \
             --volume "$PWD":/work:ro \
             --volume "$PWD/reports":/work/reports \
             --workdir /work \
@@ -189,7 +192,16 @@ jobs:
           key: grype-db
       - name: Prefetch the Grype vulnerability database in the pinned image
         run: |
+          # The container runs as the runner's own uid (measured: grype
+          # creates its database directory 700-root, which the runner-side
+          # cache tar cannot read) and installs grype through the writable
+          # bin mount — /usr/local/bin is empty in the pinned base and
+          # already on its PATH, so the wrapper finds the binary unchanged.
+          mkdir -p .grype-bin
           docker run --rm \
+            --entrypoint "" \
+            --user "$(id -u):$(id -g)" \
+            --volume "$PWD/.grype-bin":/usr/local/bin \
             --volume "$PWD":/work:ro \
             --volume "$PWD/reports":/work/reports \
             --volume "$PWD/.grypedb":/work/.grypedb \

@@ -410,6 +410,14 @@ _FALLBACKS = {
         ),
         "envs": ("--env SECRETS_SCAN_ARGS", "--env SECRETS_BLOCKING"),
         "script": "ci/run-secrets.sh",
+        # Measured (first real run, 2026-12-03): the image's container user
+        # (a non-root uid of its own) must be able to write the report
+        # directory through the mount, and the invocation must clear the
+        # tool entrypoint before the wrapper's shell.
+        "requires": (
+            "mkdir -p reports",
+            "chmod 0777 reports",
+        ),
     },
     "grype-db": {
         "image": "ALPINE_IMAGE",
@@ -424,6 +432,16 @@ _FALLBACKS = {
             "--env TARBALL_CACHE_DIR=.tarball-cache",
         ),
         "script": "ci/install-grype.sh && ci/grype-db.sh",
+        # Measured (first real run, 2026-12-03): grype creates its database
+        # directory 700-root, which the runner-side cache tar cannot read —
+        # the container runs as the runner's own uid and installs grype
+        # through the writable bin mount (empty in the pinned base, already
+        # on its PATH).
+        "requires": (
+            "mkdir -p .grype-bin",
+            '--volume "$PWD/.grype-bin":/usr/local/bin',
+            '--user "$(id -u):$(id -g)"',
+        ),
     },
 }
 
@@ -486,13 +504,21 @@ def _check_hosting(doc: dict) -> list[str]:
 
 
 def _check_fallbacks(doc: dict) -> list[str]:
-    """The D3 fallback shape: the committed scripts run inside the pinned
-    container, chained in one invocation; the workspace is mounted read-only
-    and only the writable directories are mounted read-write over it; the
-    contract variables the wrapper consumes are passed in by name."""
+    """The D3 fallback shape: the image's entrypoint is cleared (the twin of
+    the GitLab entrypoint: [""] — the tool-entrypoint images would otherwise
+    swallow the shell), the committed scripts run inside the pinned container
+    chained in one invocation; the workspace is mounted read-only and only
+    the writable directories are mounted read-write over it; the contract
+    variables the wrapper consumes are passed in by name."""
     defects = []
     for name, fallback in _FALLBACKS.items():
         runs = "\n".join(_runs(doc.get("jobs", {}).get(name) or {}))
+        if '--entrypoint ""' not in runs:
+            defects.append(
+                f"fallback ({name}): the invocation must clear the image's"
+                ' entrypoint (--entrypoint ""), whose tool would otherwise'
+                " swallow the wrapper's shell"
+            )
         for mount in fallback["mounts"]:
             if mount not in runs:
                 defects.append(
@@ -505,6 +531,12 @@ def _check_fallbacks(doc: dict) -> list[str]:
                 defects.append(
                     f"fallback ({name}): the runtime fallback must pass"
                     f" {env_arg}"
+                )
+        for required in fallback["requires"]:
+            if required not in runs:
+                defects.append(
+                    f"fallback ({name}): the measured accommodation is"
+                    f" missing: {required}"
                 )
         if f"sh -c '{fallback['script']}'" not in runs:
             defects.append(
@@ -904,6 +936,17 @@ def test_a_fallback_with_a_read_write_workspace_is_refused() -> None:
             step["run"] = step["run"].replace('"$PWD":/work:ro', '"$PWD":/work')
     defects = _defects(doc)
     assert any(defect.startswith("fallback (secrets):") for defect in defects)
+
+
+def test_a_root_uid_container_in_the_fallback_is_refused() -> None:
+    doc = _mutated()
+    for step in doc["jobs"]["grype-db"]["steps"]:
+        if "docker" in str(step.get("run", "")):
+            step["run"] = step["run"].replace(
+                '--user "$(id -u):$(id -g)" \\\n  ', ""
+            )
+    defects = _defects(doc)
+    assert any(defect.startswith("fallback (grype-db):") for defect in defects)
 
 
 def test_a_contract_downloaded_under_the_wrong_name_is_refused() -> None:

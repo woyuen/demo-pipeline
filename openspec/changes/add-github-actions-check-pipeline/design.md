@@ -104,7 +104,7 @@ Default mapping: a job whose pinned image hosts the runner's job shell
 runs as a `container:` job with the pinned reference and, where the
 image's entrypoint is the tool (Trivy), `options:
 --entrypoint ""` — the direct twin of GitLab's `entrypoint: [""]`.
-Known exceptions, both measured: the `grype-db` job's `ALPINE_IMAGE`
+Known exceptions, all measured: the `grype-db` job's `ALPINE_IMAGE`
 (alpine:3.24.2) is musl-based and ships no bash, so it cannot be a job
 container at all; and the `secrets` job's Kingfisher image cannot be
 hosted either — measured on the first real run (2026-12-03): the image's
@@ -112,15 +112,26 @@ container user cannot write the runner's file-commands directory, and
 the in-container checkout dies with `EACCES` on
 `_runner_file_commands/save_state`. Both jobs run on the pinned
 GitHub-hosted runner and execute the same digest-pinned image through
-the container runtime in one invocation that chains the committed
-scripts (`ci/install-grype.sh` then `ci/grype-db.sh`; `ci/run-secrets.sh`
-with the contract variables passed in by name), with the workspace
-mounted read-only and only the directories the job must write
-(`reports/` plus, for grype-db, `.grypedb/` and `.tarball-cache/`)
-mounted read-write over it — the scanner never writes into the project,
-which even improves on the GitLab container form. Whether `iac` (Trivy
-image) can stay a `container:` job is the remaining measured fact of
-the runs; the wiring tests freeze whichever form lands.
+the container runtime in one invocation, with the image's entrypoint
+cleared (the twin of GitLab's `entrypoint: [""]` — the Kingfisher
+entrypoint IS the tool and swallows the first `sh` otherwise), the
+committed scripts chained inside it unchanged (`ci/install-grype.sh`
+then `ci/grype-db.sh`; `ci/run-secrets.sh` with the contract variables
+passed in by name), the workspace mounted read-only and only the
+directories the job must write mounted read-write over it — the scanner
+never writes into the project, which even improves on the GitLab
+container form. Two measured accommodations make the writes work: the
+report directory is pre-created and opened for the image's own uid
+(`mkdir -p reports && chmod 0777 reports` — Kingfisher's `app` user
+writes the SARIF through the mount), and the grype-db container runs as
+the runner's own uid with grype installed through a writable bin mount
+(measured: grype creates its database directory 700-root, which the
+runner-side cache tar of actions/cache cannot read; as the runner's uid
+the cache is runner-owned and the tar succeeds — `/usr/local/bin` is
+empty in the pinned base and already on its PATH, so the wrapper finds
+the binary unchanged). Whether `iac` (Trivy image) can stay a
+`container:` job is measured too: it runs (2026-12-03). The wiring tests
+freeze every one of these forms.
 *Rejected:* a derived image with bash baked in (breaks the pinned
 identity), `gcompat`-style patching of the pinned base (mutates the
 image the digest promises), and abandoning the pinned base (violates the
@@ -284,11 +295,12 @@ no secret, no `id-token: write`, no registry reference.
 
 ## Open Questions
 
-- Whether `iac` (Trivy image) stays a `container:` job is the remaining
-  measured fact of the real runs; `secrets` is measured and settled (the D3
-  fallback — the container user cannot write the runner's file-commands
-  directory, 2026-12-03). The spec allows both forms, so the measurement can
-  land during implementation.
+- None open for the check stage: the hosting forms are all measured and
+  frozen (`secrets` and `grype-db` on the D3 runtime fallback with the
+  measured accommodations, `iac` measured as a `container:` job,
+  2026-12-03). The remaining observation is only the wiring's steady state
+  (the SARIF artifacts downloadable, a second push canceling the in-flight
+  run).
 - The exact commit SHAs of the four actions are resolved when the
   workflow file is written (majors: checkout v7, upload-artifact v7,
   download-artifact v8, cache v6 after the first run's Node-20 deprecation
