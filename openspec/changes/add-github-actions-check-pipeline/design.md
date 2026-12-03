@@ -120,8 +120,11 @@ then `ci/grype-db.sh`; `ci/run-secrets.sh` with the contract variables
 passed in by name), the workspace mounted read-only and only the
 directories the job must write mounted read-write over it — the scanner
 never writes into the project, which even improves on the GitLab
-container form. Two measured accommodations make the writes work: the
-report directory is pre-created and opened for the image's own uid
+container form. Three measured accommodations make the writes work: the
+writable directories are pre-created runner-owned before the invocation
+(a cache-restore miss leaves no directory, and docker would create the
+mount point root-owned, unwritable by the runner uid — measured),
+the report directory is opened for the image's own uid
 (`mkdir -p reports && chmod 0777 reports` — Kingfisher's `app` user
 writes the SARIF through the mount), and the grype-db container runs as
 the runner's own uid with grype installed through a writable bin mount

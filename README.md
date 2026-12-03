@@ -605,8 +605,11 @@ adapter's patterns are measured on real runs.
   Kingfisher entrypoint IS the tool), in one invocation that chains the
   committed scripts, with the workspace mounted read-only and only the
   directories the job must write mounted read-write over it: the scanner
-  never writes into the project. Two measured accommodations make the
-  writes work: the report directory is opened for the image's own uid
+  never writes into the project. Three measured accommodations make the
+  writes work: the writable directories are pre-created runner-owned
+  (a cache-restore miss leaves no directory, and docker would create the
+  mount point root-owned, unwritable by the runner uid), the report
+  directory is opened for the image's own uid
   (`chmod 0777 reports` — Kingfisher's `app` user writes the SARIF), and
   the grype-db container runs as the runner's own uid with grype installed
   through a writable bin mount (grype creates its database directory

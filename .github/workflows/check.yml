@@ -197,7 +197,10 @@ jobs:
           # cache tar cannot read) and installs grype through the writable
           # bin mount — /usr/local/bin is empty in the pinned base and
           # already on its PATH, so the wrapper finds the binary unchanged.
-          mkdir -p .grype-bin
+          # The writable directories are pre-created runner-owned (measured:
+          # a cache-restore miss leaves no directory, and docker would
+          # create the mount point root-owned, unwritable by the runner uid).
+          mkdir -p reports .grypedb .tarball-cache .grype-bin
           docker run --rm \
             --entrypoint "" \
             --user "$(id -u):$(id -g)" \

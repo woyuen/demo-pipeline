@@ -438,7 +438,7 @@ _FALLBACKS = {
         # through the writable bin mount (empty in the pinned base, already
         # on its PATH).
         "requires": (
-            "mkdir -p .grype-bin",
+            "mkdir -p reports .grypedb .tarball-cache .grype-bin",
             '--volume "$PWD/.grype-bin":/usr/local/bin',
             '--user "$(id -u):$(id -g)"',
         ),
