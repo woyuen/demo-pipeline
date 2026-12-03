@@ -75,11 +75,11 @@ or exit-code mapping of its own.
 
 ### Requirement: Every job runs in its pinned image
 Every workflow job SHALL run its gates inside the same digest-pinned
-image its GitLab counterpart uses, declared as the identical entry of
-`ci/tool-images.env`: a literal reference for the container-hosted jobs
-(the platform rejects the `env` context in `container.image`), and the
-workflow-level `env` variable for the image invoked through the container
-runtime. The wiring suite SHALL enforce the parity entry-for-entry.
+image its GitLab counterpart uses, declared as the literal identical
+entry of `ci/tool-images.env` — for the container-hosted jobs (the
+platform rejects the `env` context in `container.image`) and for the
+images invoked through the container runtime alike. The wiring suite
+SHALL enforce the parity entry-for-entry.
 Where GitHub's runner cannot host that image as a job container (a musl
 base or a shell the runner cannot drive), the job SHALL execute the same
 image through the container runtime on the runner, with the committed
@@ -87,14 +87,14 @@ scripts running inside it unchanged.
 
 #### Scenario: Single source of image identity
 - **WHEN** the workflow's image declarations are compared with `ci/tool-images.env`
-- **THEN** every container image is the identical pinned entry of the variable its job maps to, the workflow's env block matches the pinned file exactly, and the workflow declares no image variable without a pinned entry
+- **THEN** every image reference — each job container and each runtime invocation — is the identical pinned entry of the variable its job maps to, and the workflow declares no workflow-level image `env` block
 
 #### Scenario: Gates execute inside the pinned image
 - **WHEN** a job whose pinned image cannot host the runner's job shell runs
 - **THEN** the job runs on the GitHub-hosted runner, invokes the same pinned env reference through the container runtime, and the committed scripts execute inside that container — no gate ever runs outside a pinned image
 
 #### Scenario: Pinned images pass
-- **WHEN** every workflow job's image reference is the pinned entry (a literal or a workflow env variable)
+- **WHEN** every workflow job's image reference is the literal pinned entry
 - **THEN** the image-pinning rule reports no finding for the workflow
 
 ### Requirement: Newer runs cancel outdated ones

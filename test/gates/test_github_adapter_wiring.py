@@ -255,24 +255,6 @@ def _pinned_images() -> dict[str, str]:
     return pinned
 
 
-def _check_env_parity(doc: dict) -> list[str]:
-    pinned = _pinned_images()
-    env = doc.get("env") or {}
-    defects = []
-    for name, value in env.items():
-        if pinned.get(name) != value:
-            defects.append(
-                f"images: the workflow env value for {name} does not match the"
-                " pinned reference in ci/tool-images.env"
-            )
-    extra = sorted(
-        name for name in env if name.endswith("_IMAGE") and name not in pinned
-    )
-    if extra:
-        defects.append(f"images: image variables without a pinned entry: {extra}")
-    return defects
-
-
 def _check_command_parity(doc: dict) -> list[str]:
     """Every GitLab check-stage command appears verbatim among its GitHub
     job's run steps — the same pnpm script, gate-module call, or committed
@@ -448,10 +430,9 @@ _FALLBACKS = {
 
 def _check_hosting(doc: dict) -> list[str]:
     """Every job runs inside the pinned image its GitLab counterpart uses
-    (design D3): a `container:` job whose image is the identical entry of
-    ci/tool-images.env, or the D3 runtime fallback for the jobs the runner
-    cannot host."""
-    env = doc.get("env") or {}
+    (design D3): a `container:` job or a runtime fallback whose image is the
+    identical entry of ci/tool-images.env — the literal reference, since the
+    platform rejects the env context in container.image."""
     pinned = _pinned_images()
     defects = []
     for name, job in doc.get("jobs", {}).items():
@@ -484,17 +465,12 @@ def _check_hosting(doc: dict) -> list[str]:
                     " through the container runtime (the D3 fallback)"
                 )
             else:
-                image_var = _FALLBACKS[name]["image"]
-                if f'"${image_var}"' not in runs:
+                variable = _FALLBACKS[name]["image"]
+                if pinned.get(variable, "") not in runs:
                     defects.append(
                         f"fallback ({name}): the job must invoke the pinned"
-                        f" {image_var} env reference through the container"
-                        " runtime"
-                    )
-                if image_var not in env:
-                    defects.append(
-                        f"fallback ({name}): the runtime-invoked {image_var}"
-                        " must be declared in the workflow env block"
+                        f" {variable} entry of ci/tool-images.env through the"
+                        " container runtime"
                     )
         else:
             defects.append(
@@ -648,7 +624,6 @@ CHECKS = (
     _check_job_set,
     _check_needs,
     _check_baseline,
-    _check_env_parity,
     _check_command_parity,
     _check_node_setup,
     _check_no_inline_policy,
@@ -791,18 +766,27 @@ def test_a_preparation_missing_its_baseline_variable_is_refused() -> None:
     assert any(defect.startswith("baseline:") for defect in defects)
 
 
-def test_a_drifted_env_value_is_refused() -> None:
+def test_a_drifted_runtime_image_is_refused() -> None:
+    """A drifted digest in a runtime invocation is the single-source
+    violation the suite exists to catch."""
     doc = _mutated()
-    doc["env"]["ALPINE_IMAGE"] = "alpine:3.24.2"
+    drifted = "alpine:3.24.2@sha256:" + "0" * 64
+    for step in doc["jobs"]["grype-db"]["steps"]:
+        if "docker" in str(step.get("run", "")):
+            step["run"] = step["run"].replace(
+                _pinned_images()["ALPINE_IMAGE"], drifted
+            )
     defects = _defects(doc)
-    assert any(defect.startswith("images:") for defect in defects)
+    assert any(defect.startswith("fallback (grype-db):") for defect in defects)
 
 
-def test_an_image_variable_without_a_pinned_entry_is_refused() -> None:
+def test_a_bare_tag_runtime_image_is_refused() -> None:
     doc = _mutated()
-    doc["env"]["SKOPEO_IMAGE"] = "quay.io/skopeo/stable:v1.25.1@sha256:" + "a" * 64
+    for step in doc["jobs"]["grype-db"]["steps"]:
+        if "docker" in str(step.get("run", "")):
+            step["run"] = step["run"].replace(_pinned_images()["ALPINE_IMAGE"], "alpine:3.24.2")
     defects = _defects(doc)
-    assert any(defect.startswith("images:") for defect in defects)
+    assert any(defect.startswith("fallback (grype-db):") for defect in defects)
 
 
 def test_a_missing_gate_command_is_refused() -> None:
@@ -888,15 +872,6 @@ def test_a_job_without_a_pinned_image_is_refused() -> None:
     doc["jobs"]["check-digests"]["container"] = None
     defects = _defects(doc)
     assert any(defect.startswith("hosting:") for defect in defects)
-
-
-def test_a_runtime_fallback_without_the_pinned_env_reference_is_refused() -> None:
-    doc = _mutated()
-    for step in doc["jobs"]["grype-db"]["steps"]:
-        if "docker" in str(step.get("run", "")):
-            step["run"] = step["run"].replace('"$ALPINE_IMAGE"', "alpine:3.24.2")
-    defects = _defects(doc)
-    assert any(defect.startswith("fallback (grype-db):") for defect in defects)
 
 
 def test_a_workspace_mounted_read_write_in_the_fallback_is_refused() -> None:

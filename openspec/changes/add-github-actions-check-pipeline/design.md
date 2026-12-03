@@ -77,26 +77,26 @@ and generating both adapters from a shared source (a generation step is
 new supply-chain surface; duplication between thin adapters is cheaper
 to review than a tool to keep them in sync).
 
-### D2. Images: literal pinned references in `container:`, env block for the runtime invocation
+### D2. Images: the literal pinned references, enforced by the suite
 
 GitHub resolves `container:` before any step runs, and it rejects the `env`
 context in `jobs.<id>.container.image` (measured at the first push,
-2026-12-03: `Unrecognized named-value: 'env'` on every container line). So
-the container-hosted jobs carry the literal `tag@sha256` reference from
+2026-12-03). So the workflow declares no `env:` block at all: every image
+reference — in the container-hosted jobs and in the images invoked through
+the container runtime alike — is the literal `tag@sha256` reference from
 `ci/tool-images.env`, and the single-source guarantee is enforced by the
-wiring suite instead of by an env reference: the test asserts each job's
-container image equals the pinned entry of the variable the job maps to,
-entry-for-entry — the same enforcement that keeps the GitLab root variables
-block honest. The workflow-level `env:` block carries only the image a run
-step invokes through the container runtime (`ALPINE_IMAGE`, the grype-db
-fallback), where a shell variable works. A digest refresh updates
-`ci/tool-images.env`, the GitLab root block, and the workflow — its env block
-and container literals — in one reviewable change; the README names them.
-*Rejected:* the `vars` context (operator-maintained repository
-configuration: the pinned identity would live outside the repository); the
-D3 fallback for every job (no container jobs at all — a heavier invocation
-for every gate); parsing `tool-images.env` at runtime (impossible before
-steps run).
+wiring suite: each job's image must equal the pinned entry of the variable
+the job maps to, entry-for-entry — the same enforcement that keeps the
+GitLab root variables block honest. A digest refresh updates
+`ci/tool-images.env`, the GitLab root block, and the workflow in one
+reviewable change; the README names them. *Rejected:* the `vars` context
+(operator-maintained repository configuration: the pinned identity would
+live outside the repository); a workflow `env` block behind `${{ env.X }}`
+references (the platform rejects the context in `container.image`, and for
+the runtime invocations it would be one indirection more than the literal);
+the D3 fallback for every job (no container jobs at all — a heavier
+invocation for every gate); parsing `tool-images.env` at runtime
+(impossible before steps run).
 
 ### D3. Container hosting: `container:` where the runner can host the image, container-runtime fallback where it cannot
 
@@ -272,10 +272,9 @@ no secret, no `id-token: write`, no registry reference.
 - [Contract artifacts are downloaded by the wrong job or collide in
   names] → one artifact name per contract, download-by-name only, wiring
   tests assert the preparation→consumer pairing.
-- [A container literal or the env block drifts from `ci/tool-images.env`]
+- [A workflow image reference drifts from `ci/tool-images.env`]
   → the entry-for-entry wiring test, the same enforcement pattern that
-  keeps the GitLab root block honest.
-- [Adapter logic creeps into the workflow over time] → the wiring tests
+  keeps the GitLab root block honest.- [Adapter logic creeps into the workflow over time] → the wiring tests
   and the no-inline-policy token scan run in every pre-push and CI gate
   run, for both adapters.
 - [Push and pull_request double-run open PRs] → parity with GitLab's
