@@ -80,6 +80,11 @@ attest_doc() {
 attest_doc reports/sbom.spdx.json spdxjson sbom-spdx
 attest_doc reports/sbom.cdx.json cyclonedx sbom-cdx
 attest_doc reports/vex.openvex.json openvex vex
+# The CBOM's predicate type is the full URI (design D6): cosign fetches
+# attestations by predicate type, and the SBOM already owns the `cyclonedx`
+# shorthand — a second attestation with that type would make the per-type
+# bundle fetch ambiguous.
+attest_doc reports/cbom.cdx.json https://cyclonedx.org/capabilities/cbom cbom
 
 if ! COSIGN_PASSWORD="$key_password" \
   cosign sign --key "$tmp/cosign.key" --tlog-upload=false --yes "$SC_TARGET"; then

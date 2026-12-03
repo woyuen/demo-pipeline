@@ -26,6 +26,7 @@ def _valid_tool_images() -> str:
         f"SKOPEO_IMAGE=quay.io/skopeo/stable:v1.25.1@sha256:{DIGEST}\n"
         f"ALPINE_IMAGE=alpine:3.24.2@sha256:{DIGEST}\n"
         f"PYTHON_IMAGE=python:3.13-slim@sha256:{DIGEST}\n"
+        f"CBOMKIT_THEIA_IMAGE=ghcr.io/cbomkit/cbomkit-theia:1.1.2@sha256:{DIGEST}\n"
     )
 
 
@@ -109,6 +110,47 @@ def test_guard_rejects_a_bare_tag_buildah_entry(
     assert check_digests.main() == 1
     stderr = capsys.readouterr().err
     assert "malformed pinned image for BUILDAH_IMAGE" in stderr
+
+
+def test_guard_rejects_a_missing_cbomkit_theia_entry(
+    guard_files: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The CBOMkit-theia image (the image CBOM pass, design D2) is pinned in
+    the single source of image identity like every other tool image: a
+    pinned file without the entry is refused, naming it."""
+    images, _ = guard_files
+    kept = [
+        line
+        for line in _valid_tool_images().splitlines()
+        if not line.startswith("CBOMKIT_THEIA_IMAGE=")
+    ]
+    images.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    assert check_digests.main() == 1
+    assert "missing pinned image entry: CBOMKIT_THEIA_IMAGE" in capsys.readouterr().err
+
+
+def test_guard_rejects_a_bare_tag_cbomkit_theia_entry(
+    guard_files: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The deliberately bad sample: a bare tag entry for the CBOMkit-theia
+    image is refused, naming the entry and the tag."""
+    images, _ = guard_files
+    with images.open("a", encoding="utf-8") as handle:
+        handle.write("CBOMKIT_THEIA_IMAGE=ghcr.io/cbomkit/cbomkit-theia:1.1.2\n")
+    assert check_digests.main() == 1
+    stderr = capsys.readouterr().err
+    assert "malformed pinned image for CBOMKIT_THEIA_IMAGE" in stderr
+    assert "cbomkit-theia:1.1.2" in stderr
+
+
+def test_guard_rejects_a_malformed_cbomkit_theia_digest(
+    guard_files: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    images, _ = guard_files
+    with images.open("a", encoding="utf-8") as handle:
+        handle.write(f"CBOMKIT_THEIA_IMAGE=ghcr.io/cbomkit/cbomkit-theia:1.1.2@sha256:{'a' * 63}\n")
+    assert check_digests.main() == 1
+    assert "malformed pinned image for CBOMKIT_THEIA_IMAGE" in capsys.readouterr().err
 
 
 def test_guard_rejects_an_unresolvable_arg_in_a_from_line(

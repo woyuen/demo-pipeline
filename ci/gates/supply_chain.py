@@ -43,6 +43,13 @@ GRYPE_CDX = ("reports/grype.cdx.json", "the Grype CycloneDX report (reports/gryp
 GRYPE_SARIF = ("reports/grype.sarif", "the Grype SARIF report (reports/grype.sarif)", '"version"', False)
 OPENVEX_DOC = ("reports/vex.openvex.json", "the OpenVEX document (reports/vex.openvex.json)", "https://openvex.dev/ns/", False)
 
+# The CBOM documents (design D5): the two scan passes' outputs and their
+# merged document. Unlike the SBOM documents, they name no digest — the
+# image pass's input and the attestation carry the linkage.
+CBOM_REPO_DOC = ("reports/cbom.repo.cdx.json", "the repository CBOM (reports/cbom.repo.cdx.json)")
+CBOM_IMAGE_DOC = ("reports/cbom.image.cdx.json", "the image CBOM (reports/cbom.image.cdx.json)")
+MERGED_CBOM_DOC = ("reports/cbom.cdx.json", "the merged CBOM (reports/cbom.cdx.json)")
+
 _PURL_SPDX = re.compile(r'"referenceLocator":\s*"([^"]*)"')
 _PURL_CDX = re.compile(r'"purl":\s*"([^"]*)"')
 
@@ -210,6 +217,101 @@ def prepare_vex(
     return _write(contract_path, values)
 
 
+def _require_cyclonedx_16(repo_root: Path, relative: str, label: str) -> Path:
+    """Require a CBOM document: present, non-empty, valid JSON, declaring
+    the CycloneDX format at spec version 1.6.
+
+    Raises ContractError naming the document otherwise. This is the whole
+    CBOM format verdict: no content policy is applied here (design D5).
+    """
+    path = repo_root / relative
+    if not path.is_file() or path.stat().st_size == 0:
+        raise ContractError(f"{label} was not written ('{relative}' missing or empty)")
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if not text.strip():
+        raise ContractError(f"{label} is empty ('{relative}')")
+    try:
+        document = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ContractError(
+            f"{label} is not valid JSON ('{relative}': {error.msg})"
+        ) from error
+    if not isinstance(document, dict) or document.get("bomFormat") != "CycloneDX":
+        raise ContractError(
+            f"{label} is not a CycloneDX document"
+            f" ('{relative}' carries no CycloneDX format identity)"
+        )
+    if document.get("specVersion") != "1.6":
+        raise ContractError(
+            f"{label} does not declare spec version 1.6"
+            f" ('{relative}' carries '{document.get('specVersion')}')"
+        )
+    return path
+
+
+def _merge_cbom_documents(repo_doc: dict, image_doc: dict) -> dict:
+    """The merged document: the component union of both inputs.
+
+    cyclonedx-cli's merge was measured (2026-12-02, v0.33.1 — the newest
+    release) to inject `"state": "null"` strings into
+    relatedCryptoMaterialProperties and `"size": 0` fields, turning valid
+    input documents into schema-invalid output — reproducible on a single
+    input, with no upstream fix. The union is therefore gate logic here:
+    the repository document first (its metadata subject is the project —
+    the image document carries none), the image document's components
+    deduplicated by identity (bom-ref, else name@version) after it.
+    """
+    merged = json.loads(json.dumps(repo_doc))
+    components: dict[str, dict] = {}
+    for component in [*repo_doc.get("components", []), *image_doc.get("components", [])]:
+        reference = component.get("bom-ref")
+        key = (
+            f"ref:{reference}"
+            if reference
+            else f"name:{component.get('name')}@{component.get('version')}"
+        )
+        if key not in components:
+            components[key] = component
+    merged["components"] = list(components.values())
+    return merged
+
+
+def prepare_cbom(
+    repo_root: Path, env: Mapping[str, str], contract_path: Path
+) -> dict[str, str]:
+    """Validate both CBOM documents, merge them, and write the contract.
+
+    The merged trivial pair rule (design D5): the two scan passes' wrappers
+    guard their own outputs, so this preparation's non-trivial work is the
+    document validation — each document must be a CycloneDX 1.6 JSON
+    document — and the component-union merge into the merged document, plus
+    the complete validation argv. The env carries nothing: the passes'
+    outputs and the pinned spec version are the only inputs.
+    """
+    repo_doc_path = _require_cyclonedx_16(repo_root, *CBOM_REPO_DOC)
+    image_doc_path = _require_cyclonedx_16(repo_root, *CBOM_IMAGE_DOC)
+    merged = _merge_cbom_documents(
+        json.loads(repo_doc_path.read_text(encoding="utf-8", errors="replace")),
+        json.loads(image_doc_path.read_text(encoding="utf-8", errors="replace")),
+    )
+    merged_path = repo_root / MERGED_CBOM_DOC[0]
+    merged_path.parent.mkdir(parents=True, exist_ok=True)
+    merged_path.write_text(json.dumps(merged, indent=1) + "\n", encoding="utf-8")
+    return _write(
+        contract_path,
+        {
+            # The validation exit code is the schema verdict — the only
+            # verdict in the chain (a format verdict, not a content policy);
+            # the merged document is pinned to 1.6 — theia emits 1.6 only
+            # and the inputs are 1.6.
+            "CBOM_VALIDATE_ARGS": (
+                "--input-file reports/cbom.cdx.json"
+                " --input-version v1_6 --fail-on-errors"
+            ),
+        },
+    )
+
+
 def prepare_sign(
     repo_root: Path, env: Mapping[str, str], contract_path: Path
 ) -> dict[str, str]:
@@ -228,6 +330,10 @@ def prepare_sign(
     for spec in (SPDX_SBOM, CDX_SBOM, SYFT_CATALOGUE, GRYPE_RECORD, GRYPE_CDX, GRYPE_SARIF, OPENVEX_DOC):
         _require_doc(repo_root, spec, digest=digest)
     _reconcile_sbom_components(repo_root)
+    # The merged CBOM joins the validated document set (design D6): the
+    # driver attests exactly what this preparation validated, and a failed
+    # CBOM generation blocks here as it blocked the merge pass.
+    _require_cyclonedx_16(repo_root, *MERGED_CBOM_DOC)
     vex_file = _require_env(env, "VEX_FILE", "the committed OpenVEX statements")
     committed = Path(vex_file)
     if not committed.is_file() or not os.access(committed, os.R_OK):
@@ -250,13 +356,13 @@ def main() -> int:
     The sbom mode is gone (design D5): its trivial pair merged into the
     catalogue wrapper, which guards its own inputs.
     """
-    usage = "usage: python3 -m gates.supply_chain vex|sign"
-    if len(sys.argv) != 2 or sys.argv[1] not in ("vex", "sign"):
+    usage = "usage: python3 -m gates.supply_chain vex|sign|cbom"
+    if len(sys.argv) != 2 or sys.argv[1] not in ("vex", "sign", "cbom"):
         print(usage, file=sys.stderr)
         return 2
     mode = sys.argv[1]
     repo_root = Path(__file__).resolve().parents[2]
-    prepare = {"vex": prepare_vex, "sign": prepare_sign}[mode]
+    prepare = {"vex": prepare_vex, "sign": prepare_sign, "cbom": prepare_cbom}[mode]
     try:
         prepare(
             repo_root,

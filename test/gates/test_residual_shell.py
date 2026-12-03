@@ -59,6 +59,15 @@ _DATE_STUB = """\
 printf '%s\\n' "$FAKE_NOW"
 """
 
+_APK_STUB = """\
+#!/bin/sh
+# Stub package manager: records every invocation and returns a controlled
+# verdict, so the runtime-library preinstall is provable without a network.
+: "${APK_STUB_LOG:?APK_STUB_LOG must be set}"
+printf '%s\\n' "$*" >>"$APK_STUB_LOG"
+exit "${APK_STUB_RC:-0}"
+"""
+
 
 def _versions() -> dict[str, str]:
     versions = {}
@@ -71,6 +80,21 @@ def _versions() -> dict[str, str]:
     return versions
 
 
+# The version entry each installer reads in ci/tool-versions.list: cbom is
+# cdxgen's CBOM alias, so its entry carries the tool's full name
+# (CDXGEN_CBOM_VERSION), not CBOM_VERSION.
+_VERSION_VARS = {
+    "syft": "SYFT_VERSION",
+    "grype": "GRYPE_VERSION",
+    "cosign": "COSIGN_VERSION",
+    "cbom": "CDXGEN_CBOM_VERSION",
+}
+
+
+def _version_var(tool: str) -> str:
+    return _VERSION_VARS[tool]
+
+
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -81,7 +105,7 @@ def sandbox(tmp_path: Path) -> Path:
     (root / "ci").mkdir(parents=True)
     (root / "bin").mkdir()
     shutil.copy2(REPO_ROOT / "ci" / "lib.sh", root / "ci" / "lib.sh")
-    for installer in ("syft", "grype", "cosign"):
+    for installer in ("syft", "grype", "cosign", "cbom", "cyclonedx-cli"):
         shutil.copy2(
             REPO_ROOT / "ci" / f"install-{installer}.sh",
             root / "ci" / f"install-{installer}.sh",
@@ -94,6 +118,9 @@ def sandbox(tmp_path: Path) -> Path:
     date = root / "bin" / "date"
     date.write_text(_DATE_STUB, encoding="utf-8")
     date.chmod(0o755)
+    apk = root / "bin" / "apk"
+    apk.write_text(_APK_STUB, encoding="utf-8")
+    apk.chmod(0o755)
     return root
 
 
@@ -101,6 +128,7 @@ def _base_env(sandbox: Path) -> dict[str, str]:
     return {
         "PATH": f"{sandbox / 'bin'}{os.pathsep}/usr/bin:/bin",
         "FAKE_NOW": str(_NOW),
+        "APK_STUB_LOG": str(sandbox / "apk.log"),
     }
 
 
@@ -115,6 +143,15 @@ def _make_release(root: Path, tool: str, version: str) -> Path:
         shutil.copy2(binary, asset)
         checksums = release / "cosign_checksums.txt"
         checksums.write_text(f"{_sha256(asset)}  {asset.name}\n", encoding="utf-8")
+        return release
+    if tool == "cbom":
+        # cdxgen's release ships the CBOM alias as a standalone (musl)
+        # binary beside a `.sha256` sidecar in sha256sum format — no
+        # tarball, no aggregated checksums file.
+        asset = release / "cbom-linux-amd64-musl"
+        shutil.copy2(binary, asset)
+        sidecar = release / f"{asset.name}.sha256"
+        sidecar.write_text(f"{_sha256(asset)}  {asset.name}\n", encoding="utf-8")
         return release
     asset_name = f"{tool}_{version}_linux_amd64.tar.gz"
     subprocess.run(
@@ -149,12 +186,12 @@ def _run_install(sandbox: Path, tool: str, **env_extra: str) -> subprocess.Compl
 @pytest.fixture
 def release(sandbox: Path) -> Path:
     versions = _versions()
-    for tool in ("syft", "grype", "cosign"):
-        _make_release(sandbox, tool, versions[f"{tool.upper()}_VERSION"])
+    for tool in ("syft", "grype", "cosign", "cbom"):
+        _make_release(sandbox, tool, versions[_version_var(tool)])
     return sandbox / "release"
 
 
-@pytest.mark.parametrize("tool", ["syft", "grype", "cosign"])
+@pytest.mark.parametrize("tool", ["syft", "grype", "cosign", "cbom"])
 def test_installer_installs_from_the_checksum_verified_release(
     sandbox: Path, release: Path, tool: str
 ) -> None:
@@ -162,7 +199,7 @@ def test_installer_installs_from_the_checksum_verified_release(
     result = _run_install(sandbox, tool)
     assert result.returncode == 0, result.stderr
     assert (sandbox / "usr-local" / tool).is_file()
-    version = versions[f"{tool.upper()}_VERSION"]
+    version = versions[_version_var(tool)]
     assert f"{tool} {version} installed" in result.stdout + result.stderr
 
 
@@ -238,12 +275,16 @@ def test_installer_fails_closed_when_the_checksums_file_cannot_be_downloaded(
 def _asset_name(tool: str, version: str) -> str:
     if tool == "cosign":
         return "cosign-linux-amd64"
+    if tool == "cbom":
+        return "cbom-linux-amd64-musl"
     return f"{tool}_{version}_linux_amd64.tar.gz"
 
 
 def _checksums_name(tool: str, version: str) -> str:
     if tool == "cosign":
         return "cosign_checksums.txt"
+    if tool == "cbom":
+        return "cbom-linux-amd64-musl.sha256"
     return f"{tool}_{version}_checksums.txt"
 
 
@@ -254,8 +295,8 @@ def test_installer_takes_a_cached_tarball_and_fetches_the_checksums_fresh(
     not fetched — while the release's published checksums file is fetched
     fresh on every run and the cached bytes are verified against it."""
     versions = _versions()
-    for tool in ("syft", "grype", "cosign"):
-        version = versions[f"{tool.upper()}_VERSION"]
+    for tool in ("syft", "grype", "cosign", "cbom"):
+        version = versions[_version_var(tool)]
         cache = sandbox / "tarball-cache"
         cache.mkdir(exist_ok=True)
         shutil.copy2(
@@ -275,8 +316,8 @@ def test_installer_downloads_the_tarball_only_on_a_cache_miss(
     sandbox: Path, release: Path
 ) -> None:
     versions = _versions()
-    for tool in ("syft", "grype", "cosign"):
-        version = versions[f"{tool.upper()}_VERSION"]
+    for tool in ("syft", "grype", "cosign", "cbom"):
+        version = versions[_version_var(tool)]
         # The cache directory does not exist yet: the helper must create it
         # before storing, or the first run of a fresh workspace caches
         # nothing (the "no matching files" warning the trial showed).
@@ -301,8 +342,8 @@ def test_installer_fails_closed_on_a_tampered_cached_tarball(
     fetched checksums file — the installer exits non-zero naming the tool
     and installs nothing."""
     versions = _versions()
-    for tool in ("syft", "grype", "cosign"):
-        version = versions[f"{tool.upper()}_VERSION"]
+    for tool in ("syft", "grype", "cosign", "cbom"):
+        version = versions[_version_var(tool)]
         cache = sandbox / "tarball-cache"
         cache.mkdir(exist_ok=True)
         asset = _asset_name(tool, version)
@@ -336,6 +377,229 @@ def test_installer_fails_closed_when_the_checksums_fetch_fails_with_a_cache_hit(
         f"downloading syft_{version}_checksums.txt failed" in result.stdout + result.stderr
     )
     assert not (sandbox / "usr-local" / tool).exists()
+
+
+def test_cbom_installer_preinstalls_the_cxx_runtime(
+    sandbox: Path, release: Path
+) -> None:
+    """Measured on the first real run (2026-12-02): the caxa-packaged
+    cdxgen binary embeds a Node runtime that dynamically links the C++
+    runtime shared libraries, which the pinned Alpine base does not ship —
+    the binary failed to load with `libstdc++.so.6: No such file or
+    directory`. The installer preinstalls them at job start, before the
+    binary is ever executed."""
+    result = _run_install(sandbox, "cbom")
+    assert result.returncode == 0, result.stderr
+    log = (sandbox / "apk.log").read_text(encoding="utf-8")
+    assert "add --no-cache libstdc++ libgcc" in log, log
+
+
+def test_cbom_installer_fails_closed_when_the_runtime_preinstall_fails(
+    sandbox: Path, release: Path
+) -> None:
+    """A failed preinstall is a failed install: without the C++ runtime the
+    binary cannot run, so nothing is installed and the job fails."""
+    result = _run_install(sandbox, "cbom", APK_STUB_RC="1")
+    assert result.returncode != 0
+    assert not (sandbox / "usr-local" / "cbom").exists()
+
+
+def test_cbom_installer_installs_where_no_package_manager_exists(
+    sandbox: Path, release: Path
+) -> None:
+    """Without apk on PATH (no package repository to install from) the
+    preinstall step is a no-op: the checksum-verified binary still installs.
+    (A host that is not Alpine must carry the runtime libraries another
+    way — the Alpine job base is where the installer is contractually
+    run.)"""
+    (sandbox / "bin" / "apk").unlink()
+    log = sandbox / "apk.log"
+    result = _run_install(sandbox, "cbom", APK_STUB_LOG=str(log))
+    assert result.returncode == 0, result.stderr
+    assert (sandbox / "usr-local" / "cbom").is_file()
+    assert not log.exists()
+
+
+# --- committed-digest installer (cyclonedx-cli) -------------------------------
+# cyclonedx-cli publishes no checksums sidecar: its integrity pin is the
+# committed digest in ci/tool-versions.list (design D2) — verified in-repo,
+# never fetched at runtime. The tests override the digest entry with the
+# fixture asset's honest sha256, so the verification is provable by
+# tampering with the fixture.
+
+
+def _set_entry(sandbox: Path, entry: str) -> None:
+    """Replace or append one entry in the sandbox's tool-versions.list."""
+    versions_file = sandbox / "ci" / "tool-versions.list"
+    kept = [
+        line
+        for line in versions_file.read_text(encoding="utf-8").splitlines()
+        if not line.startswith(f"{entry.partition('=')[0]}=")
+    ]
+    kept.append(entry)
+    versions_file.write_text("\n".join(kept) + "\n", encoding="utf-8")
+
+
+@pytest.fixture
+def cli_release(sandbox: Path) -> Path:
+    """A fixture cyclonedx-cli release: the standalone musl binary, hashed
+    honestly, with the committed digest entry pointing at it."""
+    release = sandbox / "release"
+    release.mkdir(exist_ok=True)
+    asset = release / "cyclonedx-linux-musl-x64"
+    asset.write_text("#!/bin/sh\necho cyclonedx\n", encoding="utf-8")
+    _set_entry(sandbox, f"CYCLONEDX_CLI_SHA256=sha256:{_sha256(asset)}")
+    return release
+
+
+def test_committed_digest_installer_installs_from_the_pinned_release(
+    sandbox: Path, cli_release: Path
+) -> None:
+    """The committed-digest pattern: the download is verified against the
+    committed digest — no sidecar is fetched at runtime (the wget log holds
+    the asset only) — and the standalone binary is installed under its
+    stable command name."""
+    log = sandbox / "wget-cli.log"
+    result = _run_install(sandbox, "cyclonedx-cli", WGET_LOG=str(log))
+    assert result.returncode == 0, result.stderr
+    assert (sandbox / "usr-local" / "cyclonedx").is_file()
+    assert (sandbox / "usr-local" / "cyclonedx-cli").exists() is False
+    version = _versions()["CYCLONEDX_CLI_VERSION"]
+    assert f"cyclonedx {version} installed" in result.stdout + result.stderr
+    assert log.read_text(encoding="utf-8").splitlines() == [
+        "cyclonedx-linux-musl-x64"
+    ]
+
+
+def test_committed_digest_installer_fails_closed_on_a_tampered_download(
+    sandbox: Path, cli_release: Path
+) -> None:
+    """The bad sample: the download does not match the committed digest —
+    the installer exits non-zero naming the mismatch and installs nothing."""
+    asset = cli_release / "cyclonedx-linux-musl-x64"
+    asset.write_text("#!/bin/sh\necho tampered\n", encoding="utf-8")
+    result = _run_install(sandbox, "cyclonedx-cli")
+    assert result.returncode != 0
+    assert "does not match the committed digest" in result.stdout + result.stderr
+    assert not (sandbox / "usr-local" / "cyclonedx").exists()
+
+
+def test_committed_digest_installer_fails_closed_when_the_version_entry_is_missing(
+    sandbox: Path, cli_release: Path
+) -> None:
+    versions_file = sandbox / "ci" / "tool-versions.list"
+    kept = [
+        line
+        for line in versions_file.read_text(encoding="utf-8").splitlines()
+        if not line.startswith("CYCLONEDX_CLI_VERSION=")
+    ]
+    versions_file.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    result = _run_install(sandbox, "cyclonedx-cli")
+    assert result.returncode != 0
+    assert "missing tool version: CYCLONEDX_CLI_VERSION" in result.stdout + result.stderr
+    assert not (sandbox / "usr-local" / "cyclonedx").exists()
+
+
+@pytest.mark.parametrize(
+    "digest", ["", "0095dcfe", "sha256:short", "sha256:" + "A" * 64, "not-a-digest"]
+)
+def test_committed_digest_installer_fails_closed_on_a_malformed_digest_entry(
+    sandbox: Path, cli_release: Path, digest: str
+) -> None:
+    _set_entry(sandbox, f"CYCLONEDX_CLI_SHA256={digest}")
+    result = _run_install(sandbox, "cyclonedx-cli")
+    assert result.returncode != 0
+    assert "CYCLONEDX_CLI_SHA256" in result.stdout + result.stderr
+    assert not (sandbox / "usr-local" / "cyclonedx").exists()
+
+
+def test_committed_digest_installer_takes_a_cached_binary_and_verifies_it(
+    sandbox: Path, cli_release: Path
+) -> None:
+    """A cached release asset is still verified against the committed
+    digest: nothing is fetched at all (there is no sidecar to fetch), the
+    cached bytes are verified, and the binary installs."""
+    cache = sandbox / "tarball-cache"
+    cache.mkdir(exist_ok=True)
+    asset = "cyclonedx-linux-musl-x64"
+    shutil.copy2(cli_release / asset, cache / asset)
+    log = sandbox / "wget-cli.log"
+    result = _run_install(
+        sandbox, "cyclonedx-cli", TARBALL_CACHE_DIR=str(cache), WGET_LOG=str(log)
+    )
+    assert result.returncode == 0, result.stderr
+    assert (sandbox / "usr-local" / "cyclonedx").is_file()
+    assert not log.exists()
+
+
+def test_committed_digest_installer_fails_closed_on_a_tampered_cached_binary(
+    sandbox: Path, cli_release: Path
+) -> None:
+    """The cached copy is never trusted: tampered cached bytes do not match
+    the committed digest, the installer fails closed and installs nothing."""
+    cache = sandbox / "tarball-cache"
+    cache.mkdir(exist_ok=True)
+    asset = "cyclonedx-linux-musl-x64"
+    shutil.copy2(cli_release / asset, cache / asset)
+    with (cache / asset).open("ab") as handle:
+        handle.write(b"tampered")
+    result = _run_install(sandbox, "cyclonedx-cli", TARBALL_CACHE_DIR=str(cache))
+    assert result.returncode != 0
+    assert "does not match the committed digest" in result.stdout + result.stderr
+    assert not (sandbox / "usr-local" / "cyclonedx").exists()
+
+
+def test_committed_digest_installer_preinstalls_the_cxx_runtime(
+    sandbox: Path, cli_release: Path
+) -> None:
+    """Measured on the first real run (2026-12-02): the cyclonedx-linux-musl
+    binary dynamically links the C++ runtime shared libraries, which the
+    pinned Alpine base does not ship — the binary failed to load with
+    `libstdc++.so.6: No such file or directory`. The installer preinstalls
+    them at job start, before the binary is ever executed."""
+    result = _run_install(sandbox, "cyclonedx-cli")
+    assert result.returncode == 0, result.stderr
+    log = (sandbox / "apk.log").read_text(encoding="utf-8")
+    assert "add --no-cache libstdc++ libgcc" in log, log
+
+
+def test_committed_digest_installer_fails_closed_when_the_runtime_preinstall_fails(
+    sandbox: Path, cli_release: Path
+) -> None:
+    """A failed preinstall is a failed install: without the C++ runtime the
+    binary cannot run, so nothing is installed and the job fails."""
+    result = _run_install(sandbox, "cyclonedx-cli", APK_STUB_RC="1")
+    assert result.returncode != 0
+    assert not (sandbox / "usr-local" / "cyclonedx").exists()
+
+
+def test_committed_digest_installer_installs_where_no_package_manager_exists(
+    sandbox: Path, cli_release: Path
+) -> None:
+    """Without apk on PATH the preinstall step is a no-op: the
+    digest-verified binary still installs. (A host that is not Alpine must
+    carry the runtime libraries another way — the Alpine job base is where
+    the installer is contractually run.)"""
+    (sandbox / "bin" / "apk").unlink()
+    log = sandbox / "apk.log"
+    result = _run_install(sandbox, "cyclonedx-cli", APK_STUB_LOG=str(log))
+    assert result.returncode == 0, result.stderr
+    assert (sandbox / "usr-local" / "cyclonedx").is_file()
+    assert not log.exists()
+
+
+def test_committed_digest_installer_preinstalls_icu(
+    sandbox: Path, cli_release: Path
+) -> None:
+    """Measured on the first real run (2026-12-02): cyclonedx-cli is a .NET
+    single-file application and .NET FailFasts without ICU (the
+    localization data) — the pinned Alpine base ships none. The installer
+    preinstalls `icu-libs` beside the C++ runtime, from the base's own
+    package repository (the v3.24 APKINDEX carries it)."""
+    result = _run_install(sandbox, "cyclonedx-cli")
+    assert result.returncode == 0, result.stderr
+    log = (sandbox / "apk.log").read_text(encoding="utf-8")
+    assert "add --no-cache icu-libs" in log, log
 
 
 # --- database prefetches -----------------------------------------------------

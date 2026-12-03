@@ -103,6 +103,61 @@ tool_version() {
   printf '%s\n' "$_v"
 }
 
+# ensure_apk_packages PACKAGES
+# The pinned Alpine base ships only the C runtime: the release binaries the
+# installers fetch need more of the runtime (measured on the first real
+# run, 2026-12-02 — the caxa-packaged cdxgen alias and the cyclonedx-cli
+# musl binary dynamically link libstdc++.so.6/libgcc_s.so.1 and fail to
+# load without them, and cyclonedx-cli is a .NET single-file application
+# that FailFasts without ICU). Preinstalls the named packages from the
+# base's own package repository — a failed install is a failed installer
+# (fail-closed, the binary cannot run without them); where no package
+# manager exists the step is a no-op (the hermetic test sandboxes, any
+# non-Alpine host carrying the libraries another way).
+ensure_apk_packages() {
+  _packages=${1:-}
+  if command -v apk >/dev/null 2>&1; then
+    # shellcheck disable=SC2086
+    apk add --no-cache $_packages
+  fi
+}
+
+# tool_digest NAME
+# Reads NAME_SHA256 (for example CYCLONEDX_CLI_SHA256) from
+# ci/tool-versions.list and prints the committed digest. This is the
+# committed-digest pattern (design D2): the tool publishes no checksums
+# sidecar, so the integrity pin is the in-repo digest — verified in-repo,
+# never fetched at runtime. Fails, naming the entry, when the file or the
+# entry is missing, or the value is not a sha256:<64 hex> identity.
+tool_digest() {
+  _name=$1
+  _var=${_name}_SHA256
+  _file=$CI_REPO_ROOT/ci/tool-versions.list
+  if [ ! -f "$_file" ] || [ ! -r "$_file" ]; then
+    echo "missing tool version file: $_file" >&2
+    return 1
+  fi
+  _v=$(grep -E "^${_var}=" "$_file" | tail -n 1 | cut -d= -f2-)
+  if [ -z "$_v" ]; then
+    echo "missing tool digest: $_var in ci/tool-versions.list" >&2
+    return 1
+  fi
+  case $_v in
+    sha256:*) ;;
+    *)
+      echo "malformed tool digest for $_var in ci/tool-versions.list: '$_v' (expected sha256:<64 hex>)" >&2
+      return 1
+      ;;
+  esac
+  _hex=${_v#sha256:}
+  if [ "${#_hex}" -ne 64 ] \
+    || [ -n "$(printf '%s' "$_hex" | tr -d '0-9a-f')" ]; then
+    echo "malformed tool digest for $_var in ci/tool-versions.list: '$_v' (expected sha256:<64 hex>)" >&2
+    return 1
+  fi
+  printf '%s\n' "$_v"
+}
+
 # cached_release_asset TOOL ASSET_URL CHECKSUMS_URL DIR
 # The installer release path (design D3): the release's published checksums
 # file is fetched fresh on every run — never cached — and the release asset

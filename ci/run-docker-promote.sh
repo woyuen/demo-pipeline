@@ -22,8 +22,8 @@
 # The credentials reach skopeo through the job environment only: the password
 # is read on standard input into a job-local authfile (the ephemeral temp
 # directory, removed on exit) — never an argument, never a contract.
-# Measured on the pinned SKOPEO_IMAGE
-# (quay.io/skopeo/stable:v1.25.1@sha256:e47b76ec1a1addfec0298b71ffe3f2212fa60593e87139513ccb87c84e4135a6):
+# Measured on the pinned SKOPEO_IMAGE (the digest-pinned identity lives in
+# ci/tool-images.env — refreshed there when upstream re-pushes the tag):
 #   - `skopeo copy` between two registry references preserves the manifest
 #     digest exactly (local-registry trial: source and promoted digests
 #     identical).
@@ -65,10 +65,12 @@ reports/grype.json \
 reports/grype.cdx.json \
 reports/grype.sarif \
 reports/vex.openvex.json \
+reports/cbom.cdx.json \
 reports/cosign.pub \
 reports/cosign-sbom-spdx.bundle.json \
 reports/cosign-sbom-cdx.bundle.json \
 reports/cosign-vex.bundle.json \
+reports/cosign-cbom.bundle.json \
 reports/image-digest.txt \
 "
 for report in $evidence_reports; do

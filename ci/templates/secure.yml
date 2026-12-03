@@ -16,6 +16,127 @@
 # D8), and publish their evidence even when they fail (when: always), so a
 # failing gate keeps its evidence.
 
+# Repository CBOM pass (design D3, D4): the merged trivial pair. cdxgen's
+# `cbom` alias catalogues the cryptographic assets of the repository source
+# (JS/TS algorithm inventory, keystores, certificates) into
+# reports/cbom.repo.cdx.json. It consumes nothing but the checkout, so it
+# needs no upstream job and starts when the pipeline starts (design D3:
+# cheap work early, `needs:` drives scheduling). The wrapper composes the
+# argv and guards its own output; the document is published even on
+# failure.
+cbom-repo:
+  stage: secure
+  image: $ALPINE_IMAGE
+  variables:
+    TARBALL_CACHE_DIR: ".tarball-cache"
+  before_script:
+    - ci/install-cbom.sh
+  needs: []
+  cache:
+    key:
+      files:
+        - ci/tool-versions.list
+      prefix: cdxgen-release
+    paths:
+      - .tarball-cache/
+    policy: pull-push
+  script:
+    - ci/run-cbom-repo.sh
+  artifacts:
+    when: always
+    paths:
+      - reports/cbom.repo.cdx.json
+
+# Image CBOM pass (design D3, D4): CBOMkit-theia scans the staged image **by
+# digest** from the registry — certificates, keys/secrets, OpenSSL
+# configuration — into reports/cbom.image.cdx.json. The job runs on the
+# pinned theia image; its entrypoint IS the tool (measured on the first
+# real run: the job script arrived as `cbomkit-theia sh …`), so it is
+# cleared and the committed wrapper runs in the image's shell — the same
+# category as the promotion's skopeo image. Theia logs its failure and
+# exits 0, so the wrapper never trusts the exit code: the fresh-output
+# check fails closed on a missing or empty document. The per-job registry
+# credentials stay job-local (the wrapper's DOCKER_CONFIG auth file).
+# Same position as the SBOM catalogue: `needs: [docker-build]` + the
+# dotenv handoff.
+cbom-image:
+  stage: secure
+  image:
+    name: $CBOMKIT_THEIA_IMAGE
+    entrypoint: [""]
+  # The image's entrypoint IS the tool at /app/cbomkit-theia (measured), so
+  # the cleared entrypoint leaves it off the shell's PATH: the tool path is
+  # a fact of the pinned image, pinned here as a variable the wrapper
+  # consumes fail-closed.
+  variables:
+    CBOMKIT_THEIA_BIN: /app/cbomkit-theia
+  needs: [docker-build]
+  dependencies: [docker-build]
+  script:
+    - ci/run-cbom-image.sh
+  artifacts:
+    when: always
+    paths:
+      - reports/cbom.image.cdx.json
+
+# Merge preparation (design D5): Python gate logic on PYTHON_IMAGE. The
+# trivial guards are the two scan passes' wrappers; this preparation's
+# non-trivial work is the document validation — both documents must exist,
+# be non-empty, parse as JSON, and declare the CycloneDX format at spec
+# version 1.6 — then the merge itself, the stdlib component union into
+# reports/cbom.cdx.json (cyclonedx-cli's merge is measured to emit
+# schema-invalid output from valid inputs; design D5 amendment), and the
+# complete validation argv, written as the contract dotenv the execution
+# job consumes as injected variables.
+cbom-merge-prepare:
+  stage: secure
+  image: $PYTHON_IMAGE
+  needs: [cbom-repo, cbom-image]
+  dependencies: [cbom-repo, cbom-image]
+  script:
+    - PYTHONPATH=ci python3 -m gates.supply_chain cbom
+  artifacts:
+    # The contract cannot carry files: the documents the preparation
+    # validated — and the merged document it wrote — travel to the
+    # execution job through this job's artifacts (the same rule as the
+    # sign preparation, design D6).
+    when: always
+    paths:
+      - reports/cbom.repo.cdx.json
+      - reports/cbom.image.cdx.json
+      - reports/cbom.cdx.json
+    reports:
+      dotenv: reports/supply-chain-cbom.env
+
+# Merge execution (design D2, D5): cyclonedx-cli (installed at job start
+# from its committed-digest release) validates the merged document the
+# preparation wrote — the validation exit code is the chain's schema
+# verdict. The wrapper word-splits exactly the contract's argv; no flags
+# live here.
+cbom-merge:
+  stage: secure
+  image: $ALPINE_IMAGE
+  variables:
+    TARBALL_CACHE_DIR: ".tarball-cache"
+  before_script:
+    - ci/install-cyclonedx-cli.sh
+  needs: [cbom-merge-prepare]
+  dependencies: [cbom-merge-prepare]
+  cache:
+    key:
+      files:
+        - ci/tool-versions.list
+      prefix: cyclonedx-release
+    paths:
+      - .tarball-cache/
+    policy: pull-push
+  script:
+    - ci/run-cbom-merge.sh
+  artifacts:
+    when: always
+    paths:
+      - reports/cbom.cdx.json
+
 # Supply-chain sbom preparation removed (design D5): the trivial pair
 # merged into the catalogue wrapper — see supply-chain-sbom. The catalogue
 # the sbom job produces is validated by the vex preparation (it must name
@@ -134,8 +255,8 @@ supply-chain-vex:
 supply-chain-sign-prepare:
   stage: secure
   image: $PYTHON_IMAGE
-  needs: [docker-build, supply-chain-sbom, supply-chain-vex]
-  dependencies: [docker-build, supply-chain-sbom, supply-chain-vex]
+  needs: [docker-build, supply-chain-sbom, supply-chain-vex, cbom-merge]
+  dependencies: [docker-build, supply-chain-sbom, supply-chain-vex, cbom-merge]
   variables:
     VEX_FILE: "vex/openvex.json"
   script:
@@ -149,6 +270,7 @@ supply-chain-sign-prepare:
       - reports/sbom.spdx.json
       - reports/sbom.cdx.json
       - reports/vex.openvex.json
+      - reports/cbom.cdx.json
     reports:
       dotenv: reports/supply-chain-sign.env
 
@@ -180,10 +302,14 @@ supply-chain-sign:
   script:
     - ci/run-sign.sh
   artifacts:
+    # The attested CBOM travels on to the promotion's evidence audit
+    # through the sign job's artifacts (design D6: no new promotion
+    # dependency — the CBOM reaches the promotion transitively).
     when: always
     paths:
       - reports/cosign.pub
       - reports/cosign-*.bundle.json
+      - reports/cbom.cdx.json
 
 # Image promotion (design D2, D5): the merged trivial pair — no separate
 # audit job. The wrapper audits the complete evidence set in-job, before

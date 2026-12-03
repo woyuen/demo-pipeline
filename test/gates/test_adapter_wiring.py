@@ -78,6 +78,119 @@ def test_no_template_references_the_removed_gates() -> None:
     assert not (REPO_ROOT / "ci" / "templates" / "vuln-db.yml").exists()
 
 
+def test_the_repository_cbom_pass_starts_at_pipeline_start() -> None:
+    """The repository CBOM pass consumes only the checkout (design D3): it
+    needs no upstream job and starts when the pipeline starts, like the
+    image build — off the post-build critical path."""
+    _, jobs = _adapter()
+    assert _needs(jobs["cbom-repo"]) == [], (
+        "cbom-repo must start at pipeline start (needs: []): its scan"
+        " consumes the checkout alone"
+    )
+
+
+def test_the_repository_cbom_job_runs_the_pinned_wrapper_on_alpine() -> None:
+    """The merged trivial pair (design D4): the job installs cdxgen's `cbom`
+    at job start, then makes one call into the committed wrapper — no flags,
+    no gate policy inline. The document is published even on failure."""
+    _, jobs = _adapter()
+    job = jobs["cbom-repo"]
+    assert job["image"] == "$ALPINE_IMAGE"
+    assert job["before_script"] == ["ci/install-cbom.sh"]
+    assert job["script"] == ["ci/run-cbom-repo.sh"]
+    artifacts = job["artifacts"]
+    assert artifacts["when"] == "always"
+    assert "reports/cbom.repo.cdx.json" in artifacts["paths"]
+
+
+def test_the_image_cbom_job_scans_the_staged_digest_on_the_theia_image() -> None:
+    """The image CBOM pass (design D4): it runs on the pinned
+    CBOMKIT_THEIA_IMAGE — whose entrypoint IS the tool (measured on the
+    first real run: the job script arrived as `cbomkit-theia sh …` and died
+    with `unknown command "sh"`) — so the entrypoint is cleared and the
+    wrapper runs in the image's shell. One call into the wrapper with no
+    flags inline, and the document is published even on failure."""
+    _, jobs = _adapter()
+    job = jobs["cbom-image"]
+    image = job["image"]
+    assert image.get("name") == "$CBOMKIT_THEIA_IMAGE"
+    assert image.get("entrypoint") == [""]
+    # The image's entrypoint IS the tool at /app/cbomkit-theia (measured on
+    # the first real run): the tool path is pinned as a job variable the
+    # wrapper consumes fail-closed.
+    assert (job.get("variables") or {}).get("CBOMKIT_THEIA_BIN") == (
+        "/app/cbomkit-theia"
+    )
+    assert job["script"] == ["ci/run-cbom-image.sh"]
+    assert "cbomkit-theia" not in " ".join(job["script"])
+    artifacts = job["artifacts"]
+    assert artifacts["when"] == "always"
+    assert "reports/cbom.image.cdx.json" in artifacts["paths"]
+
+
+def test_the_image_cbom_job_consumes_the_staged_digest() -> None:
+    """The image pass consumes the digest the build recorded (design D4):
+    the dotenv handoff is the declared dependency."""
+    _, jobs = _adapter()
+    job = jobs["cbom-image"]
+    assert _needs(job) == ["docker-build"]
+    assert job["dependencies"] == ["docker-build"]
+
+
+def test_the_cbom_merge_preparation_runs_on_python_and_publishes_the_contract() -> None:
+    """The merge preparation (design D5): Python gate logic on PYTHON_IMAGE
+    — one call, no flags — whose dotenv report carries the execution job's
+    argv, published even on failure."""
+    _, jobs = _adapter()
+    job = jobs["cbom-merge-prepare"]
+    assert job["image"] == "$PYTHON_IMAGE"
+    assert job["script"] == ["PYTHONPATH=ci python3 -m gates.supply_chain cbom"]
+    artifacts = job["artifacts"]
+    assert artifacts["when"] == "always"
+    assert artifacts["reports"]["dotenv"] == "reports/supply-chain-cbom.env"
+
+
+def test_the_cbom_inputs_travel_through_the_preparation() -> None:
+    """The contract cannot carry files (design D5): the two scan-pass
+    documents must reach the execution job through its dependency, so the
+    merge preparation re-publishes them — measured on the first real run:
+    without the paths, `cbom-merge` died with DirectoryNotFoundException on
+    reports/cbom.repo.cdx.json."""
+    _, jobs = _adapter()
+    paths = jobs["cbom-merge-prepare"]["artifacts"]["paths"]
+    for document in ("reports/cbom.repo.cdx.json", "reports/cbom.image.cdx.json"):
+        assert document in paths, (
+            f"cbom-merge consumes {document} via the contract argv, but its"
+            " only dependency (cbom-merge-prepare) does not publish it:"
+            " the merge job never sees the input"
+        )
+
+
+def test_the_cbom_merge_execution_runs_on_alpine_with_the_installer() -> None:
+    """The merge execution (design D2, D5): the pinned Alpine base with
+    cyclonedx-cli installed at job start from its committed-digest release,
+    one call into the wrapper, the version-keyed tarball cache, and the
+    document published even on failure."""
+    _, jobs = _adapter()
+    job = jobs["cbom-merge"]
+    assert job["image"] == "$ALPINE_IMAGE"
+    assert job["before_script"] == ["ci/install-cyclonedx-cli.sh"]
+    assert job["script"] == ["ci/run-cbom-merge.sh"]
+    artifacts = job["artifacts"]
+    assert artifacts["when"] == "always"
+    assert "reports/cbom.cdx.json" in artifacts["paths"]
+    assert (job["variables"] or {}).get("TARBALL_CACHE_DIR") == ".tarball-cache"
+
+
+def test_the_cbom_chain_is_scheduled_by_data_dependency() -> None:
+    """The CBOM job graph (design D3): the merge preparation needs both
+    scan passes, the execution needs the preparation — the CBOM chain joins
+    the sign gate through cbom-merge."""
+    _, jobs = _adapter()
+    assert _needs(jobs["cbom-merge-prepare"]) == ["cbom-repo", "cbom-image"]
+    assert _needs(jobs["cbom-merge"]) == ["cbom-merge-prepare"]
+
+
 def test_the_image_build_chain_starts_at_pipeline_start() -> None:
     _, jobs = _adapter()
     assert _needs(jobs["docker-build"]) == [], (
@@ -192,6 +305,8 @@ def test_the_installer_jobs_carry_the_version_scoped_tarball_cache() -> None:
         "supply-chain-vex": "grype-release",
         "supply-chain-sign": "cosign-release",
         "grype-db": "grype-release",
+        "cbom-repo": "cdxgen-release",
+        "cbom-merge": "cyclonedx-release",
     }
     for name, prefix in expected.items():
         caches = jobs[name].get("cache") or []

@@ -27,6 +27,7 @@ REQUIRED_IMAGES = (
     "SKOPEO_IMAGE",
     "ALPINE_IMAGE",
     "PYTHON_IMAGE",
+    "CBOMKIT_THEIA_IMAGE",
 )
 
 _FROM_LINE = re.compile(r"\s*FROM\s", re.IGNORECASE)

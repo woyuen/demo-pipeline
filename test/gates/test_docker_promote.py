@@ -38,10 +38,12 @@ EVIDENCE_REPORTS = (
     "reports/grype.cdx.json",
     "reports/grype.sarif",
     "reports/vex.openvex.json",
+    "reports/cbom.cdx.json",
     "reports/cosign.pub",
     "reports/cosign-sbom-spdx.bundle.json",
     "reports/cosign-sbom-cdx.bundle.json",
     "reports/cosign-vex.bundle.json",
+    "reports/cosign-cbom.bundle.json",
     "reports/image-digest.txt",
 )
 

@@ -126,12 +126,12 @@ edge every job declares; a job starts when every job it needs has succeeded,
 and the image build chain starts at pipeline start so the image is staged
 while the analysis gates still run):
 
-| Stage     | Jobs                                                                                                                                       |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `check`   | `lint`, `secrets-prepare` → `secrets`, `check-digests`, `iac-prepare` → `iac`, `grype-db`                                                  |
-| `build`   | `build`, `test`, `gate-logic`, `sast-prepare` → `sast`, `sca-prepare` → `sca`                                                              |
-| `package` | `docker-build` (merged trivial pair, `needs: []`)                                                                                          |
-| `secure`  | `supply-chain-vex-prepare` → `supply-chain-vex`, `supply-chain-sign-prepare` → `supply-chain-sign`, `docker-promote` (merged trivial pair) |
+| Stage     | Jobs                                                                                                                                                                                                                     |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `check`   | `lint`, `secrets-prepare` → `secrets`, `check-digests`, `iac-prepare` → `iac`, `grype-db`                                                                                                                                |
+| `build`   | `build`, `test`, `gate-logic`, `sast-prepare` → `sast`, `sca-prepare` → `sca`                                                                                                                                            |
+| `package` | `docker-build` (merged trivial pair, `needs: []`)                                                                                                                                                                        |
+| `secure`  | `cbom-repo` (`needs: []`), `cbom-image`, `cbom-merge-prepare` → `cbom-merge`, `supply-chain-vex-prepare` → `supply-chain-vex`, `supply-chain-sign-prepare` → `supply-chain-sign`, `docker-promote` (merged trivial pair) |
 
 The image flow is **stage → scan → evidence → promote** (design D1), with the
 scan meaning the Grype matcher pass over the Syft catalogue of the staged
@@ -162,12 +162,20 @@ in-repo: the pnpm store, the release tarballs the installers fetch
 (`grype-db` cache; the Trivy configuration scan needs no database).
 
 ```
-docker-build (buildah, starts at t=0)   supply-chain (alpine, three jobs)          docker-promote (skopeo)
--------------------------------------   ------------------------------------------  ------------------------
-build the image (cached layers          catalogue the SBOM (SPDX + CDX)             copy <registry>@sha256:D
-  when the inputs are unchanged)        match the catalogue with the image verdict    → <registry>:<commit SHA>
-push <registry>:staging                 (grype --fail-on, the committed OpenVEX)    verify retained digest == D
-record digest D                         attest + sign the digest, verify
+docker-build (buildah, starts at t=0)   cbom-repo (starts at t=0)                  docker-promote (skopeo)
+-------------------------------------   -----------------------------------------  ------------------------
+build the image (cached layers          catalogue the source CBOM (cdxgen cbom)     copy <registry>@sha256:D
+  when the inputs are unchanged)                                                   → <registry>:<commit SHA>
+push <registry>:staging                 supply-chain (alpine, three passes)         verify retained digest == D
+record digest D                         catalogue the SBOM (SPDX + CDX) over the
+                                        staged digest, match the catalogue with
+                                        the image verdict (grype --fail-on, the
+                                        committed OpenVEX), scan the image CBOM
+                                        (CBOMkit-theia over the staged digest),
+                                        merge + validate both CBOMs
+                                        (cyclonedx-cli --fail-on-errors), attest
+                                        the four documents + sign the digest,
+                                        verify offline
 ```
 
 ### The image build's storage
@@ -354,10 +362,12 @@ within the run-to-run variance of the same pipeline.
   `reports/image-digest.txt`, `reports/image.env`,
   `reports/pushed-image-digest.txt`, `reports/pushed-image.env`, the
   supply-chain evidence (`reports/sbom.spdx.json`, `reports/sbom.cdx.json`,
-  `reports/grype.json`, `reports/vex.openvex.json`, `reports/cosign.pub`,
+  `reports/grype.json`, `reports/vex.openvex.json`, the CBOM documents
+  (`reports/cbom.repo.cdx.json`, `reports/cbom.image.cdx.json`,
+  `reports/cbom.cdx.json`), `reports/cosign.pub`,
   `reports/cosign-*.bundle.json`) are published as artifacts (the digest
-  pairs and the supply-chain evidence even when their job fails), so a
-  failing gate keeps its evidence and later stages share it.
+  pairs, the supply-chain evidence and the CBOM documents even when their
+  job fails), so a failing gate keeps its evidence and later stages share it.
 - `check-digests` runs the stdlib-only Python guard directly
   (`PYTHONPATH=ci python3 -m gates.check_digests`, on `PYTHON_IMAGE`) over
   the pinned image file and the
@@ -368,7 +378,10 @@ within the run-to-run variance of the same pipeline.
 - The supply-chain evidence (`ci/run-sbom.sh`, `ci/run-vex.sh` and
   `ci/run-sign.sh` in three sequential jobs —
   `supply-chain-sbom`, `supply-chain-vex`, `supply-chain-sign`, chained with
-  `needs:`, hermetically tested under `pnpm test:py`):
+  `needs:`, hermetically tested under `pnpm test:py`; the CBOM chain joins
+  it as the fourth pass: `ci/run-cbom-repo.sh`, `ci/run-cbom-image.sh` and
+  `ci/run-cbom-merge.sh` in
+  `cbom-repo` → `cbom-image` → `cbom-merge-prepare` → `cbom-merge`):
   - The SBOM is produced by Syft from a single catalogue pass over the image
     digest, in both CRA-recognised formats: SPDX (`reports/sbom.spdx.json`)
     and CycloneDX (`reports/sbom.cdx.json`), plus the native catalogue
@@ -390,6 +403,35 @@ within the run-to-run variance of the same pipeline.
     beside the scan record; they are vulnerability reports, not VEX
     documents. The SBOM is the document published in both CRA-recognised
     formats. Grype requires the statements to carry `timestamp` fields.
+  - The CBOM is the cryptographic bill of materials, in **four passes**:
+    `cbom-repo` (cdxgen's `cbom` alias, installed at job start from its
+    checksum-verified release; the binary is caxa-packaged and its embedded
+    Node runtime links the C++ runtime libraries the Alpine base does not
+    ship, so `install-cbom.sh` preinstalls `libstdc++` and `libgcc` from the
+    base's own repository — measured on the first run, 2026-12-02)
+    catalogues the cryptographic assets of the
+    repository source into `reports/cbom.repo.cdx.json`; `cbom-image`
+    (CBOMkit-theia, digest-pinned `CBOMKIT_THEIA_IMAGE`) scans the staged
+    image **by digest** — certificates, keys/secrets, OpenSSL configuration —
+    into `reports/cbom.image.cdx.json`; `cbom-merge-prepare` (the
+    `gates.supply_chain cbom` preparation) validates both documents
+    (CycloneDX format identity, specVersion 1.6, non-empty content) and
+    merges them itself — the stdlib component union into
+    `reports/cbom.cdx.json` (cyclonedx-cli's merge is measured to inject
+    schema-invalid `"state": "null"` strings into valid inputs, with no
+    upstream fix; the merge is gate logic) — and writes the contract
+    carrying the complete validation argv; `cbom-merge` (cyclonedx-cli,
+    installed from its committed-digest release) validates the merged
+    document, whose `--fail-on-errors` exit code is the chain's schema
+    verdict. The CBOM is **evidence with no policy
+    verdict**: no cryptographic asset found in it (MD5, SHA-1, DES, small
+    keys, expired certificates) blocks the pipeline — scanning it is a
+    deliberate later change — while a failed generation (a missing, empty,
+    or invalid document) blocks, and everything written is published even
+    on failure. CBOMkit-theia logs its failure and exits 0, so its wrapper
+    never trusts the exit code and fails closed on a missing or empty
+    document; the merged document names no digest — the image pass consumes
+    the recorded digest, and the CBOM attestation carries the linkage.
   - Cosign signs the image digest and attaches each document as a signed
     in-toto attestation using a **per-job ephemeral key pair**: the private
     key never leaves the job; only the public key (`reports/cosign.pub`) and
@@ -422,8 +464,10 @@ within the run-to-run variance of the same pipeline.
     equal SBOM component sets at the purl-property level, the published VEX
     identical to the committed input and carrying statements) and applies
     no severity policy of its own — the verdict is the matcher pass's own
-    `--fail-on` exit code (design D3) → the slim driver generates the ephemeral
-    key pair → three attestations → signs the digest → verifies offline. Any
+    `--fail-on` exit code (design D3); it validates the merged CBOM the
+    same way (CycloneDX identity, specVersion 1.6) and re-publishes it →
+    the slim driver generates the ephemeral
+    key pair → four attestations → signs the digest → verifies offline. Any
     missing input, document, attestation,
     signature or verification fails its job and everything later is never
     started, so nothing later is claimed as evidence; whatever was already
@@ -437,19 +481,32 @@ within the run-to-run variance of the same pipeline.
     committed statements applied), `reports/grype.cdx.json` and
     `reports/grype.sarif` (the matcher's CycloneDX and SARIF reports of the
     same scan), `reports/vex.openvex.json` (the
-    VEX), `reports/cosign.pub` (the public key verifying everything), and
-    `reports/cosign-sbom-spdx.bundle.json`, `reports/cosign-sbom-cdx.bundle.json`
-    and `reports/cosign-vex.bundle.json` (one attestation bundle per
-    document, each naming its predicate type and the digest). The signature
+    VEX), the three CBOM documents (`reports/cbom.repo.cdx.json`,
+    `reports/cbom.image.cdx.json` and the merged, validated
+    `reports/cbom.cdx.json`), `reports/cosign.pub` (the public key
+    verifying everything), and the four attestation bundles —
+    `reports/cosign-sbom-spdx.bundle.json`,
+    `reports/cosign-sbom-cdx.bundle.json`,
+    `reports/cosign-vex.bundle.json` and `reports/cosign-cbom.bundle.json`
+    (one per document, each naming its predicate type and the digest; the
+    CBOM's predicate type is the full URI
+    `https://cyclonedx.org/capabilities/cbom`, so the per-type bundle fetch
+    stays unambiguous beside the SBOM's `cyclonedx` shorthand). The
+    signature
     and the attestations themselves are attached to the digest in the
     registry; the bundles are the offline-verifiable evidence.
 - The supply-chain
   jobs run on the pinned Alpine base (`ALPINE_IMAGE`) and install their tool
-  at job start from a checksum-verified GitHub release: the Syft, Grype and
-  Cosign versions live in `ci/tool-versions.list` (`SYFT_VERSION`,
-  `GRYPE_VERSION`, `COSIGN_VERSION`) and are installed by
-  `ci/install-syft.sh`, `ci/install-grype.sh` and `ci/install-cosign.sh` —
-  alongside Trivy (the pinned `TRIVY_IMAGE` serving the `iac` job), buildah
+  at job start from a checksum-verified GitHub release: the Syft, Grype,
+  Cosign, cdxgen `cbom` and cyclonedx-cli versions live in
+  `ci/tool-versions.list` (`SYFT_VERSION`, `GRYPE_VERSION`, `COSIGN_VERSION`,
+  `CDXGEN_CBOM_VERSION`, `CYCLONEDX_CLI_VERSION`) and are installed by
+  `ci/install-syft.sh`, `ci/install-grype.sh`, `ci/install-cosign.sh`,
+  `ci/install-cbom.sh` and `ci/install-cyclonedx-cli.sh`
+  —
+  alongside Trivy (the pinned `TRIVY_IMAGE` serving the `iac` job), the
+  CBOMkit-theia image (the pinned `CBOMKIT_THEIA_IMAGE` serving the
+  `cbom-image` job), buildah
   (the `docker-build` job) and skopeo (the `docker-promote` job).
   The release tarball is taken from the project cache when the job restored
   it (one version-keyed cache entry per tool — a version bump changes the
@@ -458,7 +515,11 @@ within the run-to-run variance of the same pipeline.
   (`cached_release_asset` in `ci/lib.sh`): a failed checksum fetch, or a
   mismatch against a cached tarball, fails closed naming the tool, exactly
   as a failed download does. The cache only removes a re-download, never a
-  verification.
+  verification. The exception is cyclonedx-cli, which publishes no
+  checksums sidecar: `install-cyclonedx-cli.sh` verifies the download (and
+  the cached copy, identically) against the **committed** digest
+  `CYCLONEDX_CLI_SHA256` in `ci/tool-versions.list` — reviewed in-repo with
+  the version bump, never fetched at runtime.
 - `vexctl` (OpenVEX CLI, mise-pinned `aqua:openvex/vexctl` with release
   checksum verification) authors the statements of `vex/openvex.json` by
   hand. Each statement must carry a `timestamp` — the Grype matcher refuses
@@ -484,7 +545,8 @@ within the run-to-run variance of the same pipeline.
   installs the pinned pnpm and runs a frozen `pnpm ci` against the committed
   lockfile, caching the store across pipelines. The scanner and shell-only
   guard jobs (`secrets`, `sast`, `iac`, `sca`, `grype-db`,
-  `check-digests`, `docker-build`, `supply-chain-sbom`,
+  `check-digests`, `docker-build`, `cbom-repo`, `cbom-image`,
+  `cbom-merge-prepare`, `cbom-merge`, `supply-chain-sbom`,
   `supply-chain-vex`, `supply-chain-sign`, `docker-promote`) do not extend
   it, so they never install Node dependencies.
 
@@ -616,8 +678,8 @@ which `buildah push --digestfile` reports — verified against a live registry's
 The pipeline flow is **stage → scan → evidence → promote**: the build job pushes the image
 to `<registry image path>:staging`, records the registry-retained digest in
 `reports/image-digest.txt` and `reports/image.env`, the scan job scans
-`<registry image path>@sha256:<digest>` from the registry, the three
-supply-chain jobs produce the signed SBOM and VEX evidence for that same
+`<registry image path>@sha256:<digest>` from the registry, the
+supply-chain evidence jobs produce the signed SBOM, VEX and CBOM evidence for that same
 digest, and the promotion
 job — only after the scan and the supply-chain evidence passed — pulls the
 staged image **by digest** and publishes it under
@@ -785,13 +847,24 @@ by the digest guard (`PYTHONPATH=ci python3 -m gates.check_digests`, the
    `docker-build` job; skopeo serves the `docker-promote` job; Alpine serves
    the `grype-db`, `sca` and supply-chain jobs; `python:3.13-slim` is
    `PYTHON_IMAGE`, the host of every gate preparation and the gate-logic
-   tests), or every job `image:` line in `.gitlab-ci.yml`
+   tests; CBOMkit-theia (`ghcr.io/cbomkit/cbomkit-theia`) is
+   `CBOMKIT_THEIA_IMAGE`, the host of the `cbom-image` job), or every job
+   `image:` line in `.gitlab-ci.yml`
    that reuses the Node build image — and commit the change for review.
    A supply-chain tool version bump is the same kind of reviewable change:
    bump the version in `ci/tool-versions.list` (`SYFT_VERSION`,
-   `GRYPE_VERSION` or `COSIGN_VERSION`); the installers
-   (`ci/install-*.sh`) verify the downloaded artifact against the release's
-   published checksums file at job start.
+   `GRYPE_VERSION`, `COSIGN_VERSION` or `CDXGEN_CBOM_VERSION`; the
+   installers (`ci/install-*.sh`) verify the downloaded artifact against
+   the release's published checksums file at job start — and for
+   cyclonedx-cli, `CYCLONEDX_CLI_VERSION` and `CYCLONEDX_CLI_SHA256`
+   **together**, since the committed digest is that release's integrity
+   pin). The cdxgen and cyclonedx-cli binaries need more of the runtime
+   than the Alpine base ships — the C++ runtime libraries (`libstdc++`,
+   `libgcc`) and, for the .NET cyclonedx-cli, ICU (`icu-libs`) — and both
+   installers preinstall them from the base's own repository at job start
+   (`ensure_apk_packages` in `ci/lib.sh`; measured on the first run,
+   2026-12-02; no-op where no package manager exists, and the
+   checksum/digest verification stays fail-closed).
 3. Re-run the gates it feeds: `PYTHONPATH=ci python3 -m gates.check_digests`,
    `pnpm lint`,
    `pnpm lint:py`, `pnpm typecheck`, `pnpm test`, `pnpm test:py`,

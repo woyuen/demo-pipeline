@@ -7,3 +7,15 @@
 SYFT_VERSION=1.57.2
 GRYPE_VERSION=0.122.1
 COSIGN_VERSION=2.6.5
+# CDXGEN_CBOM_VERSION is cdxgen's CBOM alias (design D2): the standalone
+# musl binary ci/install-cbom.sh installs, verified against the release's
+# published `.sha256` sidecar.
+CDXGEN_CBOM_VERSION=13.9.0
+# CYCLONEDX_CLI_VERSION is cyclonedx-cli (design D2): the standalone
+# self-contained musl binary ci/install-cyclonedx-cli.sh installs as
+# `cyclonedx`. The release publishes no checksums sidecar, so the integrity
+# pin is the committed digest of the `cyclonedx-linux-musl-x64` asset below
+# — verified in-repo, never fetched at runtime. Bump version and digest
+# together, an explicit reviewable change.
+CYCLONEDX_CLI_VERSION=0.33.1
+CYCLONEDX_CLI_SHA256=sha256:0095dcfeec6ea1a3f6598d8e0257d52903341d0df21a325fb1510aee7c6b30dd

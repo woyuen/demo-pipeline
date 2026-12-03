@@ -7,6 +7,7 @@ scan did not report at all fails it, naming the finding), and computes the
 signing arguments; the driver is a cosign command sequence with key hygiene.
 """
 
+import fnmatch
 import json
 import os
 import shutil
@@ -54,6 +55,11 @@ _VEX_STATEMENT = (
     '  "statements": [{"vulnerability": {"name": "CVE-2099-0001"},'
     ' "status": "not_affected", "timestamp": "2026-01-01T00:00:00Z"}]\n}\n'
 )
+_MERGED_CBOM = (
+    '{"bomFormat": "CycloneDX", "specVersion": "1.6",'
+    ' "metadata": {"component": {"name": "demo-pipeline"}},'
+    ' "components": [{"name": "rsa-2048-key", "type": "cryptographic-asset"}]}\n'
+)
 
 _COSIGN_STUB = """\
 #!/bin/sh
@@ -78,7 +84,22 @@ case ${1:-} in
     done
     exit "${STUB_KEYGEN_RC:-0}"
     ;;
-  attest) exit "${STUB_ATTEST_RC:-0}" ;;
+  attest)
+    prev=
+    for arg in "$@"; do
+      case $prev in
+        --type) type=$arg ;;
+      esac
+      prev=$arg
+    done
+    # A failing CBOM attachment is the failed-attachment bad sample: the
+    # driver must stop before the digest signature.
+    if [ -n "${STUB_ATTEST_FAIL_TYPE:-}" ] \
+      && [ "${type:-}" = "$STUB_ATTEST_FAIL_TYPE" ]; then
+      exit 1
+    fi
+    exit "${STUB_ATTEST_RC:-0}"
+    ;;
   download)
     prev=
     for arg in "$@"; do
@@ -109,6 +130,10 @@ def _write_docs(root: Path, grype_record: dict) -> None:
     (reports / "grype.json").write_text(json.dumps(record), encoding="utf-8")
     (reports / "grype.cdx.json").write_text('{"bomFormat": "CycloneDX"}\n', encoding="utf-8")
     (reports / "grype.sarif").write_text('{"version": "2.1.0"}\n', encoding="utf-8")
+    # The merged CBOM travels from the merge pass through the sign
+    # preparation's artifacts: the driver attests exactly what the
+    # preparation validated.
+    (reports / "cbom.cdx.json").write_text(_MERGED_CBOM, encoding="utf-8")
 
 
 @pytest.fixture
@@ -259,6 +284,48 @@ def test_prepare_sign_rejects_a_published_vex_differing_from_the_committed(
     assert "does not match the committed" in str(raised.value)
 
 
+_BAD_CBOM_SAMPLES = {
+    "missing": None,
+    "empty": "",
+    "whitespace": "   \n",
+    "not-cyclonedx": '{"bomFormat": "SPDX", "specVersion": "1.6"}\n',
+    "not-1-6": '{"bomFormat": "CycloneDX", "specVersion": "1.5"}\n',
+}
+
+
+@pytest.mark.parametrize("sample", sorted(_BAD_CBOM_SAMPLES), ids=lambda s: s)
+def test_prepare_sign_fails_closed_on_an_invalid_cbom(
+    sandbox: Path, tmp_path: Path, sample: str
+) -> None:
+    """The merged CBOM joins the validated inputs (design D6): a missing,
+    empty, non-CycloneDX, or non-1.6 document fails the preparation closed,
+    naming it — the driver attests exactly what the preparation validated."""
+    _write_docs(sandbox, {"matches": [], "ignoredMatches": []})
+    content = _BAD_CBOM_SAMPLES[sample]
+    path = sandbox / "reports" / "cbom.cdx.json"
+    if content is None:
+        path.unlink()
+    else:
+        path.write_text(content, encoding="utf-8")
+    contract = tmp_path / "sign.env"
+    with pytest.raises(contracts.ContractError) as raised:
+        supply_chain.prepare_sign(sandbox, _gate_env(sandbox), contract)
+    assert "cbom.cdx.json" in str(raised.value)
+    assert not contract.exists()
+
+
+def test_prepare_sign_publishes_the_validated_cbom(
+    sandbox: Path, tmp_path: Path
+) -> None:
+    """A valid merged CBOM is named in the contract flow and re-published
+    through the preparation's artifacts (the adapter section asserts the
+    artifact path): the driver attests exactly what was validated."""
+    supply_chain.prepare_sign(
+        sandbox, _gate_env(sandbox), tmp_path / "sign.env"
+    )
+    assert (sandbox / "reports" / "cbom.cdx.json").is_file()
+
+
 # --- driver ------------------------------------------------------------------
 
 
@@ -270,6 +337,7 @@ def test_driver_produces_the_complete_signed_evidence(sandbox: Path) -> None:
         "cosign-sbom-spdx.bundle.json",
         "cosign-sbom-cdx.bundle.json",
         "cosign-vex.bundle.json",
+        "cosign-cbom.bundle.json",
     ):
         assert (sandbox / "reports" / bundle).is_file()
 
@@ -283,13 +351,58 @@ def test_driver_addresses_every_invocation_to_the_digest(sandbox: Path) -> None:
     assert "latest" not in argv
 
 
-def test_driver_attests_the_three_documents(sandbox: Path) -> None:
+def test_driver_attests_the_four_documents(sandbox: Path) -> None:
+    """Four attestations, one per document (design D6): the CBOM carries
+    its own predicate type."""
     result = _run_wrapper(sandbox)
     assert result.returncode == 0, result.stderr
     argv = " ".join(_argv_log(sandbox))
     assert "--type spdxjson" in argv
     assert "--type cyclonedx" in argv
     assert "--type openvex" in argv
+    assert "--type https://cyclonedx.org/capabilities/cbom" in argv
+    # The CBOM's full URI is deliberate: cosign fetches attestations by
+    # predicate type, and the SBOM already owns the `cyclonedx` shorthand —
+    # a second attestation with that type would make the fetch ambiguous.
+    attest_lines = [line for line in _argv_log(sandbox) if line.startswith("attest ")]
+    assert len(attest_lines) == 4, attest_lines
+
+
+def test_driver_fetches_every_bundle_by_its_own_type(sandbox: Path) -> None:
+    """The bundle is the attached attestation, fetched by predicate type
+    right after attachment: four distinct fetches, each naming its own
+    type — the per-type fetch stays unambiguous."""
+    result = _run_wrapper(sandbox)
+    assert result.returncode == 0, result.stderr
+    fetch_lines = [
+        line for line in _argv_log(sandbox) if line.startswith("download attestation")
+    ]
+    types = [
+        line.split("--predicate-type ", 1)[1].split(" ")[0] for line in fetch_lines
+    ]
+    assert types == ["spdxjson", "cyclonedx", "openvex", "https://cyclonedx.org/capabilities/cbom"], types
+    # Every fetched bundle is the DSSE envelope identity, like the others.
+    for bundle in (
+        "cosign-sbom-spdx.bundle.json",
+        "cosign-sbom-cdx.bundle.json",
+        "cosign-vex.bundle.json",
+        "cosign-cbom.bundle.json",
+    ):
+        content = (sandbox / "reports" / bundle).read_text(encoding="utf-8")
+        assert '"payloadType":"application/vnd.in-toto+json"' in content
+
+
+def test_driver_fails_when_the_cbom_attestation_fails(sandbox: Path) -> None:
+    """The failed CBOM attachment blocks before the digest signature: a
+    later attestation is never reported as successful evidence."""
+    result = _run_wrapper(
+        sandbox, STUB_ATTEST_FAIL_TYPE="https://cyclonedx.org/capabilities/cbom"
+    )
+    assert result.returncode != 0
+    assert "attesting reports/cbom.cdx.json failed" in result.stderr
+    argv = _argv_log(sandbox)
+    assert not any(line.startswith("sign ") for line in argv), argv
+    assert not (sandbox / "reports" / "cosign-cbom.bundle.json").exists()
 
 
 def test_driver_logs_in_with_the_password_on_standard_input_only(
@@ -395,18 +508,26 @@ def test_private_key_appears_in_no_log_or_artifact(sandbox: Path) -> None:
 
 
 def _secure_job_block(job: str) -> str:
-    text = (REPO_ROOT / "ci" / "templates" / "secure.yml").read_text(encoding="utf-8")
-    lines = text.splitlines()
-    start = next(i for i, line in enumerate(lines) if line.startswith(f"{job}:"))
-    end = next(
-        (
-            i
-            for i, line in enumerate(lines[start + 1 :], start + 1)
-            if line and not line.startswith((" ", "#", "-"))
-        ),
-        len(lines),
-    )
-    return "\n".join(lines[start:end])
+    """The job block from any template (the promotion's dependencies span
+    check.yml/build.yml/secure.yml)."""
+    for template in sorted((REPO_ROOT / "ci" / "templates").glob("*.yml")):
+        lines = template.read_text(encoding="utf-8").splitlines()
+        start = next(
+            (i for i, line in enumerate(lines) if line.startswith(f"{job}:")),
+            None,
+        )
+        if start is None:
+            continue
+        end = next(
+            (
+                i
+                for i, line in enumerate(lines[start + 1 :], start + 1)
+                if line and not line.startswith((" ", "#", "-"))
+            ),
+            len(lines),
+        )
+        return "\n".join(lines[start:end])
+    raise AssertionError(f"no job block found for '{job}' in ci/templates/")
 
 
 def _inline_or_block_list(block: str, key: str) -> list[str]:
@@ -454,6 +575,7 @@ def _artifact_paths(block: str) -> list[str]:
         "reports/sbom.spdx.json",
         "reports/sbom.cdx.json",
         "reports/vex.openvex.json",
+        "reports/cbom.cdx.json",
     ],
 )
 def test_adapter_delivers_every_attestation_predicate_to_the_sign_job(
@@ -470,4 +592,43 @@ def test_adapter_delivers_every_attestation_predicate_to_the_sign_job(
     assert predicate in published, (
         f"the sign driver attests {predicate}, but no dependency of"
         " supply-chain-sign publishes it: cosign fails at attest time"
+    )
+
+
+def test_adapter_receives_the_cbom_through_the_merge_pass() -> None:
+    """The merged CBOM reaches the sign preparation through `cbom-merge`
+    (design D6): documents travel to the driver through the preparation
+    that validated them, so the sign preparation's needs/dependencies name
+    the merge job and it re-publishes the document. The promotion keeps its
+    existing edges — the CBOM travels transitively through sign, whose job
+    re-publishes the document it attested, so the in-job evidence audit can
+    see it without a new promotion dependency."""
+    prepare = _secure_job_block("supply-chain-sign-prepare")
+    assert "cbom-merge" in _inline_or_block_list(prepare, "needs")
+    assert "cbom-merge" in _inline_or_block_list(prepare, "dependencies")
+    assert "reports/cbom.cdx.json" in _artifact_paths(prepare)
+    sign = _secure_job_block("supply-chain-sign")
+    assert "reports/cbom.cdx.json" in _artifact_paths(sign)
+    promote = _secure_job_block("docker-promote")
+    assert "cbom-merge" not in _inline_or_block_list(promote, "needs"), (
+        "the CBOM reaches the promotion transitively through sign"
+        " (design D6): no new promotion dependency"
+    )
+    # ... and what the promotion audits is what its dependencies publish.
+    promote_dependencies = _inline_or_block_list(promote, "dependencies")
+    published = [
+        path
+        for dependency in promote_dependencies
+        for path in _artifact_paths(_secure_job_block(dependency))
+    ]
+    assert "reports/cbom.cdx.json" in published, (
+        "the promotion audits reports/cbom.cdx.json, but no dependency"
+        " publishes it: the in-job audit would always fail"
+    )
+    assert any(
+        fnmatch.fnmatch("reports/cosign-cbom.bundle.json", pattern)
+        for pattern in published
+    ), (
+        "the promotion audits reports/cosign-cbom.bundle.json, but no"
+        " dependency publishes a path covering it"
     )
