@@ -75,23 +75,26 @@ or exit-code mapping of its own.
 
 ### Requirement: Every job runs in its pinned image
 Every workflow job SHALL run its gates inside the same digest-pinned
-image its GitLab counterpart uses, reached through a workflow-level env
-variable whose value is the identical entry in `ci/tool-images.env`.
+image its GitLab counterpart uses, declared as the identical entry of
+`ci/tool-images.env`: a literal reference for the container-hosted jobs
+(the platform rejects the `env` context in `container.image`), and the
+workflow-level `env` variable for the image invoked through the container
+runtime. The wiring suite SHALL enforce the parity entry-for-entry.
 Where GitHub's runner cannot host that image as a job container (a musl
 base or a shell the runner cannot drive), the job SHALL execute the same
 image through the container runtime on the runner, with the committed
 scripts running inside it unchanged.
 
 #### Scenario: Single source of image identity
-- **WHEN** the workflow's env block is compared with `ci/tool-images.env`
-- **THEN** every image entry matches the pinned file exactly, and the workflow declares no image variable without a pinned entry
+- **WHEN** the workflow's image declarations are compared with `ci/tool-images.env`
+- **THEN** every container image is the identical pinned entry of the variable its job maps to, the workflow's env block matches the pinned file exactly, and the workflow declares no image variable without a pinned entry
 
 #### Scenario: Gates execute inside the pinned image
 - **WHEN** a job whose pinned image cannot host the runner's job shell runs
 - **THEN** the job runs on the GitHub-hosted runner, invokes the same pinned env reference through the container runtime, and the committed scripts execute inside that container — no gate ever runs outside a pinned image
 
-#### Scenario: Pinned or env-referenced images pass
-- **WHEN** every workflow job's image reference is a workflow env variable
+#### Scenario: Pinned images pass
+- **WHEN** every workflow job's image reference is the pinned entry (a literal or a workflow env variable)
 - **THEN** the image-pinning rule reports no finding for the workflow
 
 ### Requirement: Newer runs cancel outdated ones

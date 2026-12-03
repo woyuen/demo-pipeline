@@ -245,13 +245,18 @@ def _check_baseline(doc: dict) -> list[str]:
     ]
 
 
-def _check_env_parity(doc: dict) -> list[str]:
+def _pinned_images() -> dict[str, str]:
     pinned: dict[str, str] = {}
     for line in PINNED.read_text(encoding="utf-8").splitlines():
         if not line or line.startswith("#"):
             continue
         name, _, value = line.partition("=")
         pinned[name] = value
+    return pinned
+
+
+def _check_env_parity(doc: dict) -> list[str]:
+    pinned = _pinned_images()
     env = doc.get("env") or {}
     defects = []
     for name, value in env.items():
@@ -354,8 +359,6 @@ def _check_no_inline_policy(doc: dict) -> list[str]:
 
 # --- the hosting and handoff checks (design D3, D4) ------------------------------
 
-ENV_REF = re.compile(r"^\$\{\{ env\.([A-Z][A-Z0-9_]*) \}\}$")
-
 # One preparation -> consumer pair per contract: the artifact name, the
 # contract path, the consuming job, and the wrapper it runs (design D4: one
 # artifact name per contract, download-by-name only).
@@ -377,12 +380,29 @@ ENTRYPOINT_JOBS = ("secrets", "iac")
 SARIF = {"secrets": "reports/kingfisher.sarif", "iac": "reports/trivy-iac.sarif"}
 
 
+# The pinned image each container-hosted job runs (the GitLab template's
+# image per job). The platform rejects the env context in
+# jobs.<id>.container.image (measured at the first push, 2026-12-03), so the
+# jobs carry the literal pinned reference and THIS suite enforces the
+# single-source parity entry-for-entry (design D2, amended).
+_CONTAINER_IMAGES = {
+    "lint": "NODE_IMAGE",
+    "secrets-prepare": "PYTHON_IMAGE",
+    "secrets": "KINGFISHER_IMAGE",
+    "check-digests": "PYTHON_IMAGE",
+    "iac-prepare": "PYTHON_IMAGE",
+    "iac": "TRIVY_IMAGE",
+}
+
+
 def _check_hosting(doc: dict) -> list[str]:
     """Every job runs inside the pinned image its GitLab counterpart uses
-    (design D3): a `container:` job whose image is a workflow env reference,
-    or — where the runner cannot host the image as a job container — the same
-    pinned env reference invoked through the container runtime."""
+    (design D3): a `container:` job whose image is the identical entry of
+    ci/tool-images.env, or — where the runner cannot host the image as a job
+    container — the pinned env reference invoked through the container
+    runtime (the D3 fallback)."""
     env = doc.get("env") or {}
+    pinned = _pinned_images()
     defects = []
     for name, job in doc.get("jobs", {}).items():
         container = job.get("container")
@@ -390,16 +410,11 @@ def _check_hosting(doc: dict) -> list[str]:
             image = (
                 container if isinstance(container, str) else (container or {}).get("image")
             )
-            match = ENV_REF.match(str(image or ""))
-            if not match:
+            variable = _CONTAINER_IMAGES.get(name)
+            if image != pinned.get(variable or ""):
                 defects.append(
-                    f"hosting: job '{name}' container image must be a workflow"
-                    f" env reference, found {image!r}"
-                )
-            elif match.group(1) not in env:
-                defects.append(
-                    f"hosting: job '{name}' container references the undeclared"
-                    f" env variable '{match.group(1)}'"
+                    f"hosting: job '{name}' container image must be the pinned"
+                    f" entry of {variable} in ci/tool-images.env, found {image!r}"
                 )
             if (
                 isinstance(container, dict)
@@ -422,6 +437,11 @@ def _check_hosting(doc: dict) -> list[str]:
                 defects.append(
                     "hosting: grype-db must invoke the pinned ALPINE_IMAGE env"
                     " reference through the container runtime"
+                )
+            elif "ALPINE_IMAGE" not in env:
+                defects.append(
+                    "hosting: the runtime-invoked ALPINE_IMAGE must be declared"
+                    " in the workflow env block"
                 )
         else:
             defects.append(
@@ -750,9 +770,21 @@ def test_a_bare_tag_container_image_is_refused() -> None:
     assert any(defect.startswith("hosting:") for defect in defects)
 
 
-def test_an_undeclared_env_image_is_refused() -> None:
+def test_an_env_context_container_is_refused() -> None:
+    """The measured platform fact (first push, 2026-12-03): GitHub rejects
+    the env context in jobs.<id>.container.image — the adapter must not ship
+    it, whatever the expression references."""
     doc = _mutated()
-    doc["jobs"]["secrets-prepare"]["container"] = "${{ env.SKOPEO_IMAGE }}"
+    doc["jobs"]["secrets-prepare"]["container"] = "${{ env.PYTHON_IMAGE }}"
+    defects = _defects(doc)
+    assert any(defect.startswith("hosting:") for defect in defects)
+
+
+def test_a_drifted_container_literal_is_refused() -> None:
+    doc = _mutated()
+    doc["jobs"]["secrets-prepare"]["container"] = (
+        "python:3.13-slim@sha256:" + "0" * 64
+    )
     defects = _defects(doc)
     assert any(defect.startswith("hosting:") for defect in defects)
 

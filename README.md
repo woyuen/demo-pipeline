@@ -587,15 +587,19 @@ adapter's patterns are measured on real runs.
   (`ci/load-contract.sh`) appends their single-line `KEY=VALUE` lines to
   `$GITHUB_ENV` verbatim — never sourced, failing closed naming the missing
   artifact or the offending line, and carrying no gate policy of its own.
-- **Every job runs in its pinned image.** A workflow-level `env:` block
-  duplicates the pinned references of `ci/tool-images.env` (the wiring suite
-  asserts the parity entry-for-entry), and jobs reach them as
-  `${{ env.<NAME>_IMAGE }}`. Where the runner can host the image, the job is
-  a `container:` job (the Node, Python and scanner images), clearing the
+- **Every job runs in its pinned image.** The container-hosted jobs carry
+  the literal digest-pinned reference of `ci/tool-images.env` — GitHub
+  rejects the `env` context in `container.image` (measured at the first
+  push, 2026-12-03), so the wiring suite enforces the single-source parity
+  entry-for-entry instead of a workflow env reference. Where the runner can
+  host the image, the job is a `container:` job (the Node, Python and
+  scanner images), clearing the
   entrypoint of the tool-entrypoint images (Kingfisher, Trivy — the twin of
   GitLab's `entrypoint: [""]`). Where it cannot — the pinned Alpine base is
   musl and ships no bash, so `grype-db` runs on the GitHub-hosted runner and
-  invokes the same digest-pinned image through the container runtime in one
+  invokes the same digest-pinned image (the workflow `env` block's
+  `ALPINE_IMAGE`, where a shell variable works) through the container
+  runtime in one
   invocation that chains the committed scripts, with the workspace mounted
   read-only and only `reports/`, `.grypedb/` and `.tarball-cache/` mounted
   read-write over it: the scanner never writes into the project.
@@ -629,8 +633,10 @@ adapter's patterns are measured on real runs.
 - **Image digests now live in three places.** A digest refresh (see
   "Refreshing a pinned image digest") updates `ci/tool-images.env` (the
   single source), the GitLab root `variables:` block, and the GitHub
-  workflow's `env:` block in one reviewable change — the wiring suites of
-  both adapters fail until all three match the pinned file.
+  workflow — its `env:` block (the runtime-invoked image) and the
+  container-hosted jobs' literal references — in one reviewable change;
+  both adapters' wiring suites fail until everything matches the pinned
+  file.
 - The workflow is schema-checked in `pre-commit` (staged
   `.github/workflows/*.yml` against the vendored `vendor.github-workflows`
   builtin, the same pinned `check-jsonschema`), so a malformed workflow is
@@ -939,9 +945,10 @@ by the digest guard (`PYTHONPATH=ci python3 -m gates.check_digests`, the
    that reuses the Node build image — and commit the change for review.
    Every digest is now declared in three places and they must move
    together: the pinned file `ci/tool-images.env` (the single source),
-   the GitLab root `variables:` block, and the GitHub workflow's `env:`
-   block — both adapters' wiring suites fail until all three match the
-   pinned file.
+   the GitLab root `variables:` block, and the GitHub workflow — its
+   `env:` block (the runtime-invoked image) and the container-hosted
+   jobs' literal references — both adapters' wiring suites fail until
+   everything matches the pinned file.
    A supply-chain tool version bump is the same kind of reviewable change:
    bump the version in `ci/tool-versions.list` (`SYFT_VERSION`,
    `GRYPE_VERSION`, `COSIGN_VERSION` or `CDXGEN_CBOM_VERSION`; the

@@ -15,11 +15,14 @@
 # unprivileged. Every action is pinned by full commit SHA (resolved against
 # the official repository; the README carries the refresh procedure).
 #
-# Images (design D2): the workflow-level env block carries the same
-# digest-pinned references as ci/tool-images.env — the wiring tests
-# (test_github_adapter_wiring.py) assert the parity entry-for-entry, so a
-# digest refresh updates that pinned file, the GitLab root variables block and
-# this block in one reviewable change.
+# Images (design D2, amended on the first push, 2026-12-03): the platform
+# rejects the env context in jobs.<id>.container.image, so the container-
+# hosted jobs carry the literal digest-pinned reference from
+# ci/tool-images.env and the wiring suite (test_github_adapter_wiring.py)
+# enforces the parity entry-for-entry — the same enforcement that keeps the
+# GitLab root variables block honest. The workflow env block carries only the
+# image a run step invokes through the container runtime (the grype-db
+# fallback), where a shell variable works.
 name: check
 
 on:
@@ -37,10 +40,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  NODE_IMAGE: node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9
-  PYTHON_IMAGE: python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
-  KINGFISHER_IMAGE: ghcr.io/mongodb/kingfisher:2.6.0@sha256:6752e3542e7d9c5e72dfeac093c745e59ab2bd04bfdf59b1d8ae2915510a8111
-  TRIVY_IMAGE: aquasec/trivy:0.76.2@sha256:6fa071ef8daa2e58b90cbf1710bedca91adbb3bf98693533226f442035b836a6
   ALPINE_IMAGE: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
 
 jobs:
@@ -51,7 +50,7 @@ jobs:
   # (design D8).
   lint:
     runs-on: ubuntu-24.04
-    container: ${{ env.NODE_IMAGE }}
+    container: node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9
     env:
       PNPM_STORE_DIR: .pnpm-store
     steps:
@@ -81,7 +80,7 @@ jobs:
   # no equivalent, so the contract travels as a named artifact (design D4).
   secrets-prepare:
     runs-on: ubuntu-24.04
-    container: ${{ env.PYTHON_IMAGE }}
+    container: python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
     env:
       BASELINE_COMMIT: ${{ github.event.pull_request.base.sha }}
     steps:
@@ -109,7 +108,7 @@ jobs:
   secrets:
     runs-on: ubuntu-24.04
     container:
-      image: ${{ env.KINGFISHER_IMAGE }}
+      image: ghcr.io/mongodb/kingfisher:2.6.0@sha256:6752e3542e7d9c5e72dfeac093c745e59ab2bd04bfdf59b1d8ae2915510a8111
       options: --entrypoint ""
     needs: [secrets-prepare]
     steps:
@@ -138,7 +137,7 @@ jobs:
   # stdlib-only Python gate runs on the pinned Python image, no Node install.
   check-digests:
     runs-on: ubuntu-24.04
-    container: ${{ env.PYTHON_IMAGE }}
+    container: python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -192,7 +191,7 @@ jobs:
   # database. The contract travels as a named artifact (design D4).
   iac-prepare:
     runs-on: ubuntu-24.04
-    container: ${{ env.PYTHON_IMAGE }}
+    container: python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -218,7 +217,7 @@ jobs:
   iac:
     runs-on: ubuntu-24.04
     container:
-      image: ${{ env.TRIVY_IMAGE }}
+      image: aquasec/trivy:0.76.2@sha256:6fa071ef8daa2e58b90cbf1710bedca91adbb3bf98693533226f442035b836a6
       options: --entrypoint ""
     needs: [iac-prepare]
     steps:
