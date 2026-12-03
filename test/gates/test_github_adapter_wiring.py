@@ -372,10 +372,11 @@ CONTRACTS = {
     "iac-prepare": ("iac-contract", "reports/iac.env", "iac", "ci/run-iac.sh"),
 }
 
-# The tool-entrypoint images (Kingfisher, Trivy): their entrypoint would
-# swallow the job shell, so a container-hosted job clears it — the twin of the
-# GitLab adapter's `entrypoint: [""]` (design D3).
-ENTRYPOINT_JOBS = ("secrets", "iac")
+# The tool-entrypoint images whose entrypoint would swallow the job shell: a
+# container-hosted job on one of them clears it — the twin of the GitLab
+# adapter's `entrypoint: [""]`. Measured: only the Trivy job remains
+# container-hosted (the secrets job moved to the D3 fallback, 2026-12-03).
+ENTRYPOINT_JOBS = ("iac",)
 
 SARIF = {"secrets": "reports/kingfisher.sarif", "iac": "reports/trivy-iac.sarif"}
 
@@ -388,19 +389,50 @@ SARIF = {"secrets": "reports/kingfisher.sarif", "iac": "reports/trivy-iac.sarif"
 _CONTAINER_IMAGES = {
     "lint": "NODE_IMAGE",
     "secrets-prepare": "PYTHON_IMAGE",
-    "secrets": "KINGFISHER_IMAGE",
     "check-digests": "PYTHON_IMAGE",
     "iac-prepare": "PYTHON_IMAGE",
     "iac": "TRIVY_IMAGE",
+}
+
+# The jobs the runner cannot host as containers run the D3 runtime fallback:
+# the pinned env reference invoked through the container runtime, the
+# workspace mounted read-only, only the directories the job must write mounted
+# read-write over it, and the contract variables passed into the container by
+# name. The secrets form is measured (first real run, 2026-12-03: the
+# container user cannot write the runner's file-commands directory); the
+# grype-db form is the design's known musl exception.
+_FALLBACKS = {
+    "secrets": {
+        "image": "KINGFISHER_IMAGE",
+        "mounts": (
+            '--volume "$PWD":/work:ro',
+            '--volume "$PWD/reports":/work/reports',
+        ),
+        "envs": ("--env SECRETS_SCAN_ARGS", "--env SECRETS_BLOCKING"),
+        "script": "ci/run-secrets.sh",
+    },
+    "grype-db": {
+        "image": "ALPINE_IMAGE",
+        "mounts": (
+            '--volume "$PWD":/work:ro',
+            '--volume "$PWD/reports":/work/reports',
+            '--volume "$PWD/.grypedb":/work/.grypedb',
+            '--volume "$PWD/.tarball-cache":/work/.tarball-cache',
+        ),
+        "envs": (
+            "--env GRYPE_DB_CACHE_DIR=.grypedb",
+            "--env TARBALL_CACHE_DIR=.tarball-cache",
+        ),
+        "script": "ci/install-grype.sh && ci/grype-db.sh",
+    },
 }
 
 
 def _check_hosting(doc: dict) -> list[str]:
     """Every job runs inside the pinned image its GitLab counterpart uses
     (design D3): a `container:` job whose image is the identical entry of
-    ci/tool-images.env, or — where the runner cannot host the image as a job
-    container — the pinned env reference invoked through the container
-    runtime (the D3 fallback)."""
+    ci/tool-images.env, or the D3 runtime fallback for the jobs the runner
+    cannot host."""
     env = doc.get("env") or {}
     pinned = _pinned_images()
     defects = []
@@ -426,23 +458,26 @@ def _check_hosting(doc: dict) -> list[str]:
                     " is the tool and must clear it (options: --entrypoint"
                     ' "")'
                 )
-        elif name == "grype-db":
+        elif name in _FALLBACKS:
             runs = "\n".join(_runs(job))
             if not re.search(r"\bdocker\s+(?:run|create)\b", runs):
                 defects.append(
-                    "hosting: grype-db must execute the pinned image through"
-                    " the container runtime (the D3 fallback)"
+                    f"fallback ({name}): the job must execute the pinned image"
+                    " through the container runtime (the D3 fallback)"
                 )
-            elif '"$ALPINE_IMAGE"' not in runs:
-                defects.append(
-                    "hosting: grype-db must invoke the pinned ALPINE_IMAGE env"
-                    " reference through the container runtime"
-                )
-            elif "ALPINE_IMAGE" not in env:
-                defects.append(
-                    "hosting: the runtime-invoked ALPINE_IMAGE must be declared"
-                    " in the workflow env block"
-                )
+            else:
+                image_var = _FALLBACKS[name]["image"]
+                if f'"${image_var}"' not in runs:
+                    defects.append(
+                        f"fallback ({name}): the job must invoke the pinned"
+                        f" {image_var} env reference through the container"
+                        " runtime"
+                    )
+                if image_var not in env:
+                    defects.append(
+                        f"fallback ({name}): the runtime-invoked {image_var}"
+                        " must be declared in the workflow env block"
+                    )
         else:
             defects.append(
                 f"hosting: job '{name}' declares no pinned image (no container)"
@@ -450,31 +485,32 @@ def _check_hosting(doc: dict) -> list[str]:
     return defects
 
 
-def _check_grype_db_mounts(doc: dict) -> list[str]:
-    runs = "\n".join(_runs(doc.get("jobs", {}).get("grype-db") or {}))
+def _check_fallbacks(doc: dict) -> list[str]:
+    """The D3 fallback shape: the committed scripts run inside the pinned
+    container, chained in one invocation; the workspace is mounted read-only
+    and only the writable directories are mounted read-write over it; the
+    contract variables the wrapper consumes are passed in by name."""
     defects = []
-    for mount in (
-        '--volume "$PWD":/work:ro',
-        '--volume "$PWD/reports":/work/reports',
-        '--volume "$PWD/.grypedb":/work/.grypedb',
-        '--volume "$PWD/.tarball-cache":/work/.tarball-cache',
-    ):
-        if mount not in runs:
+    for name, fallback in _FALLBACKS.items():
+        runs = "\n".join(_runs(doc.get("jobs", {}).get(name) or {}))
+        for mount in fallback["mounts"]:
+            if mount not in runs:
+                defects.append(
+                    f"fallback ({name}): the runtime fallback must mount"
+                    f" {mount} (the workspace read-only, only the writable"
+                    " directories read-write)"
+                )
+        for env_arg in fallback["envs"]:
+            if env_arg not in runs:
+                defects.append(
+                    f"fallback ({name}): the runtime fallback must pass"
+                    f" {env_arg}"
+                )
+        if f"sh -c '{fallback['script']}'" not in runs:
             defects.append(
-                f"grype-db: the runtime fallback must mount {mount} (the"
-                " workspace read-only, only the writable directories read-write)"
+                f"fallback ({name}): the committed scripts must run inside the"
+                f" pinned container ('{fallback['script']}')"
             )
-    for env_arg in (
-        "--env GRYPE_DB_CACHE_DIR=.grypedb",
-        "--env TARBALL_CACHE_DIR=.tarball-cache",
-    ):
-        if env_arg not in runs:
-            defects.append(f"grype-db: the runtime fallback must pass {env_arg}")
-    if "ci/install-grype.sh && ci/grype-db.sh" not in runs:
-        defects.append(
-            "grype-db: the committed scripts must run inside the pinned"
-            " container, chained as the GitLab before_script/script pair"
-        )
     return defects
 
 
@@ -518,17 +554,34 @@ def _check_contract_handoff(doc: dict) -> list[str]:
                 f" name ('{artifact}')"
             )
         loader = f"ci/load-contract.sh {path}"
-        runs = _runs(consumer)
-        if loader not in runs:
+        consumer_steps = _steps(consumer)
+        loader_index = next(
+            (
+                index
+                for index, step in enumerate(consumer_steps)
+                if step.get("run") == loader
+            ),
+            None,
+        )
+        if loader_index is None:
             defects.append(
                 f"handoff: '{consumer_name}' must load the contract as data"
                 f" ('{loader}')"
             )
-        elif wrapper in runs and runs.index(loader) > runs.index(wrapper):
-            defects.append(
-                f"handoff: '{consumer_name}' must call the loader before its"
-                f" wrapper ('{wrapper}')"
+        else:
+            wrapper_index = next(
+                (
+                    index
+                    for index, step in enumerate(consumer_steps)
+                    if wrapper in str(step.get("run", ""))
+                ),
+                None,
             )
+            if wrapper_index is not None and loader_index > wrapper_index:
+                defects.append(
+                    f"handoff: '{consumer_name}' must call the loader before"
+                    f" its wrapper ('{wrapper}')"
+                )
     return defects
 
 
@@ -568,7 +621,7 @@ CHECKS = (
     _check_node_setup,
     _check_no_inline_policy,
     _check_hosting,
-    _check_grype_db_mounts,
+    _check_fallbacks,
     _check_contract_handoff,
     _check_sarif_uploads,
 )
@@ -723,8 +776,10 @@ def test_an_image_variable_without_a_pinned_entry_is_refused() -> None:
 def test_a_missing_gate_command_is_refused() -> None:
     doc = _mutated()
     for step in doc["jobs"]["secrets"]["steps"]:
-        if step.get("run") == "ci/run-secrets.sh":
-            step["run"] = "kingfisher scan"
+        if "ci/run-secrets.sh" in str(step.get("run", "")):
+            step["run"] = step["run"].replace(
+                "sh -c 'ci/run-secrets.sh'", "sh -c 'kingfisher scan'"
+            )
     defects = _defects(doc)
     assert any(defect.startswith("parity:") for defect in defects)
 
@@ -791,7 +846,7 @@ def test_a_drifted_container_literal_is_refused() -> None:
 
 def test_a_tool_entrypoint_container_that_keeps_the_entrypoint_is_refused() -> None:
     doc = _mutated()
-    del doc["jobs"]["secrets"]["container"]["options"]
+    del doc["jobs"]["iac"]["container"]["options"]
     defects = _defects(doc)
     assert any(defect.startswith("hosting:") for defect in defects)
 
@@ -809,7 +864,7 @@ def test_a_runtime_fallback_without_the_pinned_env_reference_is_refused() -> Non
         if "docker" in str(step.get("run", "")):
             step["run"] = step["run"].replace('"$ALPINE_IMAGE"', "alpine:3.24.2")
     defects = _defects(doc)
-    assert any(defect.startswith("hosting:") for defect in defects)
+    assert any(defect.startswith("fallback (grype-db):") for defect in defects)
 
 
 def test_a_workspace_mounted_read_write_in_the_fallback_is_refused() -> None:
@@ -818,7 +873,7 @@ def test_a_workspace_mounted_read_write_in_the_fallback_is_refused() -> None:
         if "docker" in str(step.get("run", "")):
             step["run"] = step["run"].replace('"$PWD":/work:ro', '"$PWD":/work')
     defects = _defects(doc)
-    assert any(defect.startswith("grype-db:") for defect in defects)
+    assert any(defect.startswith("fallback (grype-db):") for defect in defects)
 
 
 def test_a_chained_pair_broken_out_of_the_container_is_refused() -> None:
@@ -830,7 +885,25 @@ def test_a_chained_pair_broken_out_of_the_container_is_refused() -> None:
                 "sh -c 'ci/grype-db.sh'",
             )
     defects = _defects(doc)
-    assert any(defect.startswith("grype-db:") for defect in defects)
+    assert any(defect.startswith("fallback (grype-db):") for defect in defects)
+
+
+def test_a_fallback_without_the_contract_variables_is_refused() -> None:
+    doc = _mutated()
+    for step in doc["jobs"]["secrets"]["steps"]:
+        if "docker" in str(step.get("run", "")):
+            step["run"] = step["run"].replace(" --env SECRETS_BLOCKING", "")
+    defects = _defects(doc)
+    assert any(defect.startswith("fallback (secrets):") for defect in defects)
+
+
+def test_a_fallback_with_a_read_write_workspace_is_refused() -> None:
+    doc = _mutated()
+    for step in doc["jobs"]["secrets"]["steps"]:
+        if "docker" in str(step.get("run", "")):
+            step["run"] = step["run"].replace('"$PWD":/work:ro', '"$PWD":/work')
+    defects = _defects(doc)
+    assert any(defect.startswith("fallback (secrets):") for defect in defects)
 
 
 def test_a_contract_downloaded_under_the_wrong_name_is_refused() -> None:

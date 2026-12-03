@@ -579,7 +579,8 @@ adapter's patterns are measured on real runs.
   (`runs-on: ubuntu-24.04`), and every action is pinned by full commit SHA:
   `actions/checkout` v7 (`persist-credentials: false`),
   `actions/upload-artifact` v7, `actions/download-artifact` v8,
-  `actions/cache` v4.
+  `actions/cache` v6 (bumped from v4 after the first run: v4 targets
+  Node 20, which the runner deprecates; v6.1.0 targets Node 24 natively).
 - **Contracts travel as data.** GitLab injects a preparation's dotenv report
   natively; GitHub has no equivalent. The preparations upload their contracts
   (`reports/secrets.env`, `reports/iac.env`) as named artifacts, the gate
@@ -591,18 +592,19 @@ adapter's patterns are measured on real runs.
   the literal digest-pinned reference of `ci/tool-images.env` — GitHub
   rejects the `env` context in `container.image` (measured at the first
   push, 2026-12-03), so the wiring suite enforces the single-source parity
-  entry-for-entry instead of a workflow env reference. Where the runner can
-  host the image, the job is a `container:` job (the Node, Python and
-  scanner images), clearing the
-  entrypoint of the tool-entrypoint images (Kingfisher, Trivy — the twin of
-  GitLab's `entrypoint: [""]`). Where it cannot — the pinned Alpine base is
-  musl and ships no bash, so `grype-db` runs on the GitHub-hosted runner and
-  invokes the same digest-pinned image (the workflow `env` block's
-  `ALPINE_IMAGE`, where a shell variable works) through the container
-  runtime in one
-  invocation that chains the committed scripts, with the workspace mounted
-  read-only and only `reports/`, `.grypedb/` and `.tarball-cache/` mounted
-  read-write over it: the scanner never writes into the project.
+  entry-for-entry instead of a workflow env reference. Where the runner
+  can host the image, the job is a `container:` job (the Node, Python and
+  Trivy images), clearing the entrypoint of the tool-entrypoint image
+  (Trivy — the twin of GitLab's `entrypoint: [""]`). Where it cannot —
+  measured on the first run: the pinned Alpine base is musl and ships no
+  bash (`grype-db`), and the Kingfisher image's container user cannot
+  write the runner's file-commands directory (`secrets`) — the job runs on
+  the GitHub-hosted runner and invokes the same digest-pinned image (the
+  workflow `env` block's variable, where a shell variable works) through
+  the container runtime in one invocation that chains the committed
+  scripts, with the workspace mounted read-only and only the directories
+  the job must write mounted read-write over it: the scanner never writes
+  into the project.
 - **Concurrency.** A newer run on the same ref cancels the outdated
   in-progress one (`concurrency` with `cancel-in-progress: true`), and it
   needs no operator project setting. The documented deviation: GitLab's
@@ -623,7 +625,7 @@ adapter's patterns are measured on real runs.
   ```sh
   git ls-remote https://github.com/actions/checkout 'refs/tags/v7*'
   # the tag line's SHA is the commit to pin; repeat for
-  # upload-artifact (v7), download-artifact (v8) and cache (v4)
+  # upload-artifact (v7), download-artifact (v8) and cache (v6)
   ```
 
   An action bump is an explicit reviewable change, like an image digest: land

@@ -101,22 +101,26 @@ steps run).
 ### D3. Container hosting: `container:` where the runner can host the image, container-runtime fallback where it cannot
 
 Default mapping: a job whose pinned image hosts the runner's job shell
-runs as a `container:` job with the pinned env reference and, where the
-image's entrypoint is the tool (Kingfisher, Trivy), `options:
+runs as a `container:` job with the pinned reference and, where the
+image's entrypoint is the tool (Trivy), `options:
 --entrypoint ""` — the direct twin of GitLab's `entrypoint: [""]`.
-Known exception: the `grype-db` job's `ALPINE_IMAGE` (alpine:3.24.2) is
-musl-based and ships no bash, so it cannot be a job container at all;
-that job runs on the pinned GitHub-hosted runner and executes the same
-digest-pinned image through the container runtime in one invocation that
-chains the committed scripts (`ci/install-grype.sh` then
-`ci/grype-db.sh`, the before_script/script pair), with the workspace
+Known exceptions, both measured: the `grype-db` job's `ALPINE_IMAGE`
+(alpine:3.24.2) is musl-based and ships no bash, so it cannot be a job
+container at all; and the `secrets` job's Kingfisher image cannot be
+hosted either — measured on the first real run (2026-12-03): the image's
+container user cannot write the runner's file-commands directory, and
+the in-container checkout dies with `EACCES` on
+`_runner_file_commands/save_state`. Both jobs run on the pinned
+GitHub-hosted runner and execute the same digest-pinned image through
+the container runtime in one invocation that chains the committed
+scripts (`ci/install-grype.sh` then `ci/grype-db.sh`; `ci/run-secrets.sh`
+with the contract variables passed in by name), with the workspace
 mounted read-only and only the directories the job must write
-(`reports/`, `.grypedb/`, `.tarball-cache/`) mounted read-write over it —
-the scanner never writes into the project, which even improves on the
-GitLab container form. Whether `secrets` (Kingfisher image) and `iac`
-(Trivy image) can be `container:` jobs is a measured fact of the first
-real run (the CBOM-theia entrypoint was measured the same way); the
-wiring tests freeze whichever form lands.
+(`reports/` plus, for grype-db, `.grypedb/` and `.tarball-cache/`)
+mounted read-write over it — the scanner never writes into the project,
+which even improves on the GitLab container form. Whether `iac` (Trivy
+image) can stay a `container:` job is the remaining measured fact of
+the runs; the wiring tests freeze whichever form lands.
 *Rejected:* a derived image with bash baked in (breaks the pinned
 identity), `gcompat`-style patching of the pinned base (mutates the
 image the digest promises), and abandoning the pinned base (violates the
@@ -165,11 +169,14 @@ threat model for a check stage that executes PR code. Runner:
 Actions are the mutable-tag problem again, so each is pinned by full
 commit SHA — `actions/checkout` (v7 major; `persist-credentials:
 false`), `actions/upload-artifact` (v7 major), `actions/download-artifact`
-(v8 major), `actions/cache` (v4 major) — resolved against the official
-repositories at implementation, exactly as image digests are, with the
-refresh procedure in the README. *Rejected:* `pull_request_target` with
-fork guards (nothing privileged exists to justify it), write scopes
-(nothing publishes), and tag references for actions (mutable).
+(v8 major), `actions/cache` (v6 major; bumped from v4 after the first
+run, 2026-12-03: the v4 release targets Node 20 and the runner warns
+while forcing Node 24, and v6.1.0 targets Node 24 natively) — resolved
+against the official repositories at implementation, exactly as image
+digests are, with the refresh procedure in the README. *Rejected:*
+`pull_request_target` with fork guards (nothing privileged exists to
+justify it), write scopes (nothing publishes), and tag references for
+actions (mutable).
 
 ### D7. Concurrency: newer runs win; failure-cancellation is a documented deviation
 
@@ -277,11 +284,12 @@ no secret, no `id-token: write`, no registry reference.
 
 ## Open Questions
 
-- Which execution form `secrets` and `iac` finally take (`container:` vs
-  the D3 runtime fallback) is a measured fact of the first real run; the
-  spec allows both, so the measurement can safely land during
-  implementation.
+- Whether `iac` (Trivy image) stays a `container:` job is the remaining
+  measured fact of the real runs; `secrets` is measured and settled (the D3
+  fallback — the container user cannot write the runner's file-commands
+  directory, 2026-12-03). The spec allows both forms, so the measurement can
+  land during implementation.
 - The exact commit SHAs of the four actions are resolved when the
-  workflow file is written (majors fixed: checkout v7, upload-artifact
-  v7, download-artifact v8, cache v4); resolution does not change the
-  approach.
+  workflow file is written (majors: checkout v7, upload-artifact v7,
+  download-artifact v8, cache v6 after the first run's Node-20 deprecation
+  warning); resolution does not change the approach.
