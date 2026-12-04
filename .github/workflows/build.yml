@@ -210,10 +210,18 @@ jobs:
   # the runtime fallback, design D3): the job runs on the pinned GitHub-hosted
   # runner, loads the contract as data, and invokes the same digest-pinned
   # image through the container runtime with the workspace mounted read-only
-  # and only the report directory mounted read-write over it (pre-created and
-  # opened 0777 so the image's own user writes the SARIF through the mount).
-  # The contract variables and the PyYAML tracking pin (a package, not an
-  # image: no digest) are passed into the container by name.
+  # and only the writable directories mounted read-write over it: the report
+  # directory (pre-created and opened 0777 so the image's own user writes the
+  # SARIF through the mount) and the rule-set cache. The contract variables
+  # and the PyYAML tracking pin (a package, not an image: no digest) are
+  # passed into the container by name.
+  #
+  # Measured amendment (first real run, 2026-12-04): ci/semgrep-rules.sh
+  # builds the rule set into .semgrep-cache/ inside the workspace
+  # (ci/gates/semgrep_rules.py), which the read-only workspace mount must
+  # not swallow — the directory is gitignored and excluded from the SCA
+  # scan, so only it rides read-write over the read-only workspace, the
+  # twin of the sca job's .grypedb/.tarball-cache mounts.
   sast:
     runs-on: ubuntu-24.04
     needs: [sast-prepare]
@@ -232,7 +240,9 @@ jobs:
         run: ci/load-contract.sh reports/sast.env
       - name: Semgrep SAST in the pinned image
         run: |
-          mkdir -p reports
+          # The writable directories are pre-created runner-owned (measured:
+          # docker would create a missing mount point root-owned).
+          mkdir -p reports .semgrep-cache
           # The report directory is opened for the image's own user (the
           # measured accommodation of the check workflow's secrets job).
           chmod 0777 reports
@@ -243,6 +253,7 @@ jobs:
             --entrypoint "" \
             --volume "$PWD":/work:ro \
             --volume "$PWD/reports":/work/reports \
+            --volume "$PWD/.semgrep-cache":/work/.semgrep-cache \
             --workdir /work \
             --env SAST_SCAN_ARGS \
             --env SAST_BLOCKING \

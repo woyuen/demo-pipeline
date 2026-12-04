@@ -123,7 +123,12 @@ jobs:
   scripts chained inside unchanged: `ci/install-grype.sh && ci/run-sca.sh`.
 
 Every form is frozen by the wiring tests after the first real run measures
-it (D10's amendment path). *Rejected:* a derived image with bash baked in,
+it (D10's amendment path). *Measured amendment, first real run 2026-12-04:*
+the `sast` fallback mounts the rule-set cache `.semgrep-cache/` read-write
+over the read-only workspace (pre-created runner-owned) beside `reports/` —
+`ci/semgrep-rules.sh` builds the rule set inside the workspace
+(`ci/gates/semgrep_rules.py`), which the read-only mount must not swallow;
+the directory is gitignored and excluded from the SCA scan. *Rejected:* a derived image with bash baked in,
 `gcompat`-style patching, abandoning the pinned base (all rejected in the
 check change's D3 — they break the pinned identity).
 

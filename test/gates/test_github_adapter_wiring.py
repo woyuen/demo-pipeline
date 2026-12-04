@@ -812,16 +812,21 @@ BUILD_WORKFLOW = WorkflowDescriptor(
     # Alpine jobs are the measured D3 runtime fallbacks.
     entrypoint_jobs=(),
     fallbacks={
-        # Design D3: the Semgrep image is musl without bash and cannot host
-        # the job shell — the pinned image runs through the container
-        # runtime, entrypoint cleared, the workspace read-only and only the
-        # report directory writable over it, the contract variables and the
-        # PyYAML tracking pin passed in by name.
+        # Design D3, amended at the first real run (2026-12-04): the
+        # Semgrep image is musl without bash and cannot host the job shell —
+        # the pinned image runs through the container runtime, entrypoint
+        # cleared, the workspace read-only and only the writable directories
+        # mounted read-write over it. The measured accommodations: the
+        # report directory (opened 0777 for the image's own user) and the
+        # rule-set cache — ci/semgrep-rules.sh builds the rule set into
+        # .semgrep-cache/ inside the workspace (gitignored, excluded from
+        # the SCA scan), which the read-only mount must not swallow.
         "sast": Fallback(
             image="SEMGREP_IMAGE",
             mounts=(
                 '--volume "$PWD":/work:ro',
                 '--volume "$PWD/reports":/work/reports',
+                '--volume "$PWD/.semgrep-cache":/work/.semgrep-cache',
             ),
             envs=(
                 "--env SAST_SCAN_ARGS",
@@ -832,7 +837,10 @@ BUILD_WORKFLOW = WorkflowDescriptor(
                 'apk add --no-cache "py3-yaml=${PYYAML_VERSION}"'
                 " && ci/run-sast.sh"
             ),
-            requires=("mkdir -p reports", "chmod 0777 reports"),
+            requires=(
+                "mkdir -p reports .semgrep-cache",
+                "chmod 0777 reports",
+            ),
         ),
         # Design D3: the sca job is the grype-db fallback shape exactly — the
         # runner's uid, the writable bin mount, the pre-created writable
