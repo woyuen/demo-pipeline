@@ -641,6 +641,9 @@ def prefetch_sandbox(sandbox: Path) -> tuple[Path, Path]:
     grype = sandbox / "bin" / "grype"
     grype.write_text(
         '#!/bin/sh\nprintf \'%s\\n\' "$*" >>"$GRYPE_STUB_LOG"\n'
+        'if [ "${GRYPE_STUB_WRITES_DB:-1}" = 1 ] &&'
+        ' [ "${GRYPE_STUB_RC:-0}" -eq 0 ]; then'
+        ' : > "$GRYPE_DB_CACHE_DIR/vulnerability.db"; fi\n'
         'exit "${GRYPE_STUB_RC:-0}"\n',
         encoding="utf-8",
     )
@@ -699,6 +702,25 @@ def test_prefetch_downloads_when_a_fresh_stamp_holds_no_database(
     assert result.returncode == 0, result.stderr
     assert log.is_file()
     assert stamp.read_text(encoding="utf-8").strip() == str(_NOW)
+
+
+def test_prefetch_fails_when_the_update_leaves_no_database(
+    prefetch_sandbox: tuple[Path, Path],
+) -> None:
+    """Measured (runs of 2026-12-04): `grype db update` can exit 0 without
+    leaving a database in the cache dir — its 'no update available' path
+    writes nothing — and the wrapper that trusted the exit code wrote the
+    stamp and reported success on an empty cache. Exit 0 must mean the
+    database is in the cache dir: verified after the update, before the
+    stamp, fail-closed naming the empty cache."""
+    sandbox, cache = prefetch_sandbox
+    log = sandbox / "grype.log"
+    result = _run_prefetch(
+        sandbox, "grype-db", cache, log, GRYPE_STUB_WRITES_DB="0"
+    )
+    assert result.returncode != 0
+    assert "left no database" in result.stderr
+    assert not (cache / ".grype-db-fetched").exists()
 
 
 def test_prefetch_downloads_again_when_the_stamp_is_stale(

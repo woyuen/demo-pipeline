@@ -112,7 +112,16 @@ The fix is in the provider-agnostic wrapper, and it is self-healing for both
 providers: a cache directory with no file besides the stamp is treated as no
 stamp (the download runs), and the check workflow's twin — whose save is
 uncontended — rewrites the shared entry with a real database on its next
-run, curing the poison without operator action. *Rejected:* deleting the
+run, curing the poison without operator action.
+
+The next artifact run measured the *second* trust point: even with the
+stamp gate active, the twin exited 0 with an empty cache — **the update's
+own exit code is not a database either**. `grype db update` has exit-0 paths
+that leave nothing behind (its 'no update available' path writes no file),
+and the wrapper then stamped the empty cache and reported success. The
+wrapper therefore verifies the database *after* the update, before the
+stamp: exit 0 means the database is verifiably in the cache dir, else the
+prefetch fails naming the empty cache. *Rejected:* deleting the
 stamp in the workflow before the script (gate logic in the YAML); hardcoding
 grype's file names (the any-file-but-the-stamp check stays tool-agnostic);
 an `include-hidden-files: true` upload (the DB files are not hidden; the

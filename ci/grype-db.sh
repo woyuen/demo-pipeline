@@ -60,5 +60,21 @@ if ! grype db update; then
   echo "grype-db: downloading the vulnerability database failed" >&2
   exit 1
 fi
+# A zero exit is not a database. Measured (GitHub Actions, 2026-12-04): the
+# update can report success without leaving one — its 'no update available'
+# path writes nothing — and the wrapper that trusted the exit code wrote the
+# stamp and reported success on an empty cache. Exit 0 must mean the
+# database is in the cache dir: verified here, before the stamp, fail-closed
+# naming the empty cache.
+db_present=false
+for entry in "$cache_dir"/*; do
+  if [ -e "$entry" ]; then
+    db_present=true
+  fi
+done
+if [ "$db_present" != true ]; then
+  echo "grype-db: the update exited 0 but left no database in '$cache_dir'" >&2
+  exit 1
+fi
 date +%s >"$stamp"
 echo "grype-db: vulnerability database refreshed in $cache_dir"

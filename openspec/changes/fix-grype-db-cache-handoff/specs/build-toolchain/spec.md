@@ -40,6 +40,10 @@ run's prefetch produced.
 - **WHEN** the prefetch's cache location holds a fresh stamp and no database file (a partial restore, or a save a failed consumer job's post-step still wrote)
 - **THEN** the prefetch downloads the database instead of passing the empty cache on — the stamp is not the database
 
+#### Scenario: An update that leaves no database fails closed
+- **WHEN** the update exits 0 without leaving a database file in the cache location (its 'no update available' path writes nothing)
+- **THEN** the prefetch fails naming the empty cache, writes no stamp, and reports success only when the database is verifiably there
+
 #### Scenario: A fresh shared entry still skips the download
 - **WHEN** the prefetch's restore finds a shared cache entry younger than 18 hours
 - **THEN** the prefetch performs no download and publishes the shared cached database as its artifact, and its consuming gates read it

@@ -28,10 +28,12 @@ chain the build stage exists to prove.
   diff base must exist in the fetched history for the tools' own baseline
   handling (semgrep `--baseline-commit`, kingfisher `--since-commit`).
 - Amend the provider-agnostic prefetch wrapper (`ci/grype-db.sh`, measured
-  third): a cache directory holding the stamp alone is treated as holding no
-  database — the stamp is not the database — so the prefetch downloads
-  instead of passing an empty cache on; the poisoned entry self-heals when
-  the check workflow's uncontended twin rewrites the shared entry.
+  third and fourth): a cache directory holding the stamp alone is treated as
+  holding no database — the stamp is not the database — and the update's
+  zero exit is verified after the fact: exit 0 means the database is
+  verifiably in the cache dir, else the prefetch fails naming the empty
+  cache; the poisoned entry self-heals when the check workflow's
+  uncontended twin rewrites the shared entry.
 - Re-freeze both amendments in the parameterized wiring suite (the twin's
   restore and artifact publication, the consumers' artifact downloads, and
   the full-history checkouts of the diff-scoped tool jobs).
