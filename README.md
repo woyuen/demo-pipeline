@@ -657,7 +657,12 @@ patterns are measured on real runs.
   is reliable: the twin restores the shared `grype-db` entry for the
   committed script's 18-hour restore-plus-early-exit, and carries no cache
   save of its own — the check workflow's twin maintains the shared entry, so
-  a lost save costs only a redundant download on a later run.
+  a lost save costs only a redundant download on a later run. The prefetch
+  wrapper itself learned the third measured fact: **a stamp is not a
+  database** — a cache directory holding the stamp alone (a partial restore,
+  or a save a failed consumer job's post-step still wrote) is treated as
+  holding no database, and the download runs; the shared entry self-heals
+  when the check workflow's uncontended twin rewrites it.
 - **SARIF evidence.** `secrets` publishes `reports/kingfisher.sarif`, `iac`
   publishes `reports/trivy-iac.sarif`, `sast` publishes
   `reports/semgrep.sarif`, and `sca` publishes `reports/grype-sca.json` and

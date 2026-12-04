@@ -27,6 +27,11 @@ chain the build stage exists to prove.
   `secrets` (check workflow) check out with `fetch-depth: 0` — the platform's
   diff base must exist in the fetched history for the tools' own baseline
   handling (semgrep `--baseline-commit`, kingfisher `--since-commit`).
+- Amend the provider-agnostic prefetch wrapper (`ci/grype-db.sh`, measured
+  third): a cache directory holding the stamp alone is treated as holding no
+  database — the stamp is not the database — so the prefetch downloads
+  instead of passing an empty cache on; the poisoned entry self-heals when
+  the check workflow's uncontended twin rewrites the shared entry.
 - Re-freeze both amendments in the parameterized wiring suite (the twin's
   restore and artifact publication, the consumers' artifact downloads, and
   the full-history checkouts of the diff-scoped tool jobs).
@@ -61,11 +66,13 @@ runs did.
   `.github/workflows/check.yml` (`secrets` checkout full-depth),
   `test/gates/test_github_adapter_wiring.py` (the twin and diff-scope checks
   re-frozen over both descriptors), `README.md`.
-- Reused unchanged: `ci/gates/`, `ci/run-*.sh`, `ci/grype-db.sh`,
-  `ci/install-grype.sh`, `ci/load-contract.sh`, `ci/tool-images.env`, the pnpm
-  scripts. The same two `actions/cache` subactions (`actions/cache/restore`,
-  `actions/cache/save`) come from the already-pinned `actions/cache` commit
-  SHA — no new action source, no new pin.
+- Reused unchanged: `ci/gates/`, `ci/run-*.sh`, `ci/install-grype.sh`,
+  `ci/load-contract.sh`, `ci/tool-images.env`, the pnpm scripts. The one
+  wrapper amendment (`ci/grype-db.sh`) is measured above and is
+  provider-agnostic; the same two `actions/cache` subactions
+  (`actions/cache/restore`, `actions/cache/save`) come from the
+  already-pinned `actions/cache` commit SHA — no new action source, no new
+  pin.
 - No product behavior, no registry, no secrets, no BREAKING change. The SAST
   and SCA verdicts, their artifacts, and the 18-hour window are unchanged.
 - Out of scope: the `package` and `secure` stages on GitHub, GHCR/OIDC (the

@@ -32,7 +32,19 @@ max_age=64800  # 18 hours, in seconds: a daily pipeline downloads once.
 mkdir -p "$cache_dir"
 now=$(date +%s)
 fetched=0
-if [ -f "$stamp" ]; then
+# A stamp is not a database. The cache transports are best-effort: a
+# directory holding the stamp alone (a partial restore, or a save a failed
+# consumer job's post-step still wrote — measured on GitHub Actions,
+# 2026-12-04) must not pass as fresh, or the gate consumes an empty cache
+# while the prefetch reports success. A cache directory with no file besides
+# the stamp is therefore as good as no stamp.
+db_present=false
+for entry in "$cache_dir"/*; do
+  if [ -e "$entry" ]; then
+    db_present=true
+  fi
+done
+if [ -f "$stamp" ] && [ "$db_present" = true ]; then
   fetched=$(cat "$stamp" 2>/dev/null || true)
   case $fetched in
     '' | *[!0-9]*) fetched=0 ;;  # a corrupt stamp is as good as none

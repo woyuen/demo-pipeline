@@ -10,6 +10,7 @@ a check; every `ci/` gate file stays byte-identical throughout.
 
 - [x] 1.1 Extend the suite for the diff-scoped tool jobs' checkouts: the check descriptor freezes `secrets` and the build descriptor freezes `sast` declaring `with: fetch-depth: 0` on their `actions/checkout`; the check fails against the committed workflows and on an in-memory non-conforming sample (the full-depth checkout removed). Verify: `pnpm test:py` red, `pnpm lint:py`.
 - [x] 1.2 Extend the suite for the twin's transport shape (amended after the owned-key attempt was measured failing again — design D1): the build descriptor freezes the `grype-db` twin's `.grypedb` restore (primary key `grype-db`, prefix fallback), its artifact publication (`grype-db`, path `.grypedb`, `if-no-files-found: error`, `retention-days: 1`) and the absence of any cache save on the twin; `sca-prepare`/`sca` download the `grype-db` artifact by name; each check fails against the committed workflow and on an in-memory non-conforming sample (an upload that skips failures, a consumer downloading under the wrong name). Verify: `pnpm test:py` red, `pnpm lint:py`.
+- [x] 1.3 Extend the hermetic prefetch tests for the measured third fact (design D3): a fresh stamp with no database file downloads; the reuse test's cache gains the database file the stamp stands for; both fail (the new one) or pass against the committed wrapper as appropriate, and the wrapper fix turns them green. Verify: `pnpm test:py` red then green, `pnpm lint:py`.
 
 ## 2. The workflows, green through the suite
 

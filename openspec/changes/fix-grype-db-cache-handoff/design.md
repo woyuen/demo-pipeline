@@ -97,6 +97,27 @@ scan read it through the mount as before. The `sca` job keeps its
 keeping a cache restore beside the artifact (two sources for one input; the
 cache would be shadowed in every case it can serve).
 
+### D3. A stamp is not a database: the prefetch verifies the files it stands for
+
+The artifact run measured the *origin* of the poisoned state this change
+began from: the cache save actions' post-steps run **even on failed jobs**,
+so a consumer whose restore missed could still save its empty or
+stamp-bearing cache directory under the shared key, and the prefix fallback
+propagated that stamp-only entry to every later restore. The prefetch script
+(`ci/grype-db.sh`) trusted the stamp: a fresh stamp early-exits without
+checking that the database files exist, so the twin reported success while
+publishing an empty directory — its own artifact upload then failed closed
+(`if-no-files-found: error`, the designed guard, realized in production).
+The fix is in the provider-agnostic wrapper, and it is self-healing for both
+providers: a cache directory with no file besides the stamp is treated as no
+stamp (the download runs), and the check workflow's twin — whose save is
+uncontended — rewrites the shared entry with a real database on its next
+run, curing the poison without operator action. *Rejected:* deleting the
+stamp in the workflow before the script (gate logic in the YAML); hardcoding
+grype's file names (the any-file-but-the-stamp check stays tool-agnostic);
+an `include-hidden-files: true` upload (the DB files are not hidden; the
+stamp alone must never pass).
+
 ### D3. The diff-scoped tool jobs check out the full history
 
 `sast` (build workflow) and `secrets` (check workflow) set
