@@ -146,12 +146,15 @@ jobs:
           if-no-files-found: error
 
   # Grype vulnerability-database prefetch: the twin of the check workflow's
-  # grype-db job (design D4) — the same committed script pair, the same two
-  # caches, the same measured accommodations, and no verdict of its own.
-  # GitHub Actions has no cross-workflow `needs`, so the SCA chain declares
-  # its needs against this job within this workflow; a fresh shared cache
-  # makes the twin a restore-plus-early-exit (the committed script owns the
-  # 18-hour stamp). Its failure fails the run closed, before the SCA jobs.
+  # grype-db job (design D4) — the same committed script pair, the same
+  # restore of the shared cache entry, the same measured accommodations, and
+  # no verdict of its own. The database it produces travels to this run's
+  # consumers as the run-scoped artifact (the platform's cache is best-effort
+  # and cannot carry the same-run handoff, measured on 2026-12-04). GitHub
+  # Actions has no cross-workflow `needs`, so the SCA chain declares its
+  # needs against this job within this workflow; a fresh shared cache makes
+  # the twin a restore-plus-early-exit (the committed script owns the 18-hour
+  # stamp). Its failure fails the run closed, before the SCA jobs.
   # No artifacts, exactly like its GitLab counterpart.
   grype-db:
     runs-on: ubuntu-24.04
@@ -164,11 +167,11 @@ jobs:
           path: .tarball-cache
           key: grype-release-${{ hashFiles('ci/tool-versions.list') }}
       # The database restore keeps the shared primary key — the check
-      # workflow's entry, this twin's own previous saves, or a stale shared
-      # entry the committed script refreshes — with the shared prefix as the
-      # fallback.
-      - id: grypedb-restore
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      # workflow's entry, or a stale shared entry the committed script
+      # refreshes — with the shared prefix as the fallback. This restore is
+      # the 18-hour skip-download only; the same-run handoff rides the
+      # artifact published below.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .grypedb
           key: grype-db
@@ -204,20 +207,25 @@ jobs:
             --env TARBALL_CACHE_DIR=.tarball-cache \
             "alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6" \
             sh -c 'ci/install-grype.sh && ci/grype-db.sh'
-      # Measured amendment (runs of 2026-12-04, fix-grype-db-cache-handoff):
-      # the shared key cannot carry the same-run handoff — the two workflows'
-      # twins race its reservation (the loser's save is a warning that leaves
-      # no entry) and an entry existing outside the run's restore scope skips
-      # the save globally while the consumers cannot restore it. The save
-      # therefore rides a key this workflow's jobs alone declare, per ref,
-      # that nothing can contest or skip — skipped only on an exact shared
-      # hit, whose consumers fall back to the shared entry itself.
-      - name: Save the database under this workflow's own key
-        if: steps.grypedb-restore.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      # The same-run handoff (measured amendment, runs of 2026-12-04,
+      # fix-grype-db-cache-handoff): the platform's cache is best-effort —
+      # the two workflows' twins raced the shared key's reservation (the
+      # loser's save is a warning that leaves no entry), an entry existing
+      # outside the run's restore scope skipped the save globally, and even
+      # an owned save key could not make the handoff deterministic. The
+      # database therefore travels as the run-scoped artifact the consumers
+      # download by name — a transport that cannot be raced, skipped, scoped
+      # or evicted — and this twin carries no cache save of its own: a lost
+      # save now costs only a redundant download on a later run, never a
+      # fail-closed consumer. The check workflow's twin maintains the shared
+      # entry.
+      - name: Publish the prefetched database for this run's consumers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
+          name: grype-db
           path: .grypedb
-          key: grype-db-build-${{ github.ref }}
+          if-no-files-found: error
+          retention-days: 1
 
   # Semgrep over the changes since the baseline, through the execution
   # wrapper (design D2, D4): the wrapper consumes the argv the preparation
@@ -317,15 +325,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      # The same-run handoff (measured amendment, design D2): the twin saves
-      # the database under the key this workflow's jobs alone declare — the
-      # primary here — and the shared entry is the fallback for a twin that
-      # early-exited on a fresh shared hit.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      # The same-run handoff (measured amendment, design D2): the twin
+      # publishes the database it produced as the run-scoped artifact — the
+      # deterministic source, the same transport as the contract handoffs;
+      # the cache stays the twin's 18-hour skip-download only.
+      - name: Download the twin's prefetched database
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
+          name: grype-db
           path: .grypedb
-          key: grype-db-build-${{ github.ref }}
-          restore-keys: grype-db
       - name: Validate the gate's inputs and write its contract
         run: PYTHONPATH=ci python3 -m gates.sca
       - name: Publish the contract artifact
@@ -362,21 +370,19 @@ jobs:
           path: reports
       - name: Load the preparation's contract as data
         run: ci/load-contract.sh reports/sca.env
-      # Two cache entries (design D3 + the grype-db prefetch): the grype
-      # release tarball (version-keyed) and the prefetched database. The
-      # database's primary is the twin's owned key — the same-run handoff
-      # (measured amendment, design D2) — with the shared entry as fallback;
-      # the save is skipped when the twin already committed the exact key in
-      # this run.
+      # Two inputs (design D3 + the grype-db prefetch): the grype release
+      # tarball from the version-keyed cache, and the prefetched database
+      # from the twin's run-scoped artifact — the deterministic same-run
+      # handoff (measured amendment, design D2).
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .tarball-cache
           key: grype-release-${{ hashFiles('ci/tool-versions.list') }}
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - name: Download the twin's prefetched database
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
+          name: grype-db
           path: .grypedb
-          key: grype-db-build-${{ github.ref }}
-          restore-keys: grype-db
       - name: Grype SCA in the pinned image
         run: |
           # The container runs as the runner's own uid (measured: grype

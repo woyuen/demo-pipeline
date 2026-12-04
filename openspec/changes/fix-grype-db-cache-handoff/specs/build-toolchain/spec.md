@@ -7,12 +7,14 @@ On GitHub Actions a job's dependencies SHALL be declared within its own
 workflow. Every workflow whose jobs consume the vulnerability database SHALL
 declare the database prefetch as a need within that workflow, so the prefetch
 precedes the consuming preparations exactly as the single-pipeline graph does
-on GitLab. The prefetch SHALL restore the shared cache entry and SHALL save
-the database under a key that no other workflow's prefetch declares, so the
-same-run handoff to the consuming gates is deterministic: a reservation race
-between two workflows' prefetch jobs, or an existing shared entry outside the
-run's restore scope, SHALL NOT leave the consuming gates without the database
-the same run's prefetch produced.
+on GitLab. The prefetch SHALL restore the shared cache entry and SHALL
+publish the database it produced as a named, run-scoped artifact — failing
+closed when it produced none — and its consuming jobs SHALL download that
+artifact by name. The same-run handoff SHALL NOT depend on the platform's
+best-effort cache: a reservation race between two workflows' prefetch jobs, a
+save skipped for an existing entry outside the run's restore scope, or a
+failed save SHALL NOT leave the consuming gates without the database the same
+run's prefetch produced.
 
 #### Scenario: The prefetch is a declared need within the workflow
 - **WHEN** the build workflow's dependency graph is inspected
@@ -27,12 +29,16 @@ the same run's prefetch produced.
 - **THEN** it runs the identical prefetch script the check workflow's job runs, holds no severity threshold or other gate policy of its own, and applies no verdict
 
 #### Scenario: The same-run handoff is deterministic
-- **WHEN** the workflow's prefetch job has produced a database, whatever the shared cache entry's state (never written, being written by the other workflow's prefetch, or existing outside the run's restore scope)
-- **THEN** the consuming preparations and the scan read that database — the prefetch's save rides a key its own workflow alone declares, and the consumers restore that key first with the shared entry as fallback
+- **WHEN** the workflow's prefetch job has produced a database, whatever the shared cache entry's state (never written, being written by the other workflow's prefetch, existing outside the run's restore scope, or its save failed)
+- **THEN** the consuming preparations and the scan read that database — the prefetch publishes it as a run-scoped artifact the consumers download by name
+
+#### Scenario: A prefetch that produced no database fails closed
+- **WHEN** the prefetch's database directory holds no file at publication time
+- **THEN** the artifact upload fails the prefetch job, and the consuming gates never run on a missing database
 
 #### Scenario: A fresh shared entry still skips the download
 - **WHEN** the prefetch's restore finds a shared cache entry younger than 18 hours
-- **THEN** the prefetch performs no download and skips its own save, and its consuming gates read the shared cached database through their fallback restore
+- **THEN** the prefetch performs no download and publishes the shared cached database as its artifact, and its consuming gates read it
 
 ### Requirement: Diff-scoped baseline from the platform diff base
 The secret scan and the static analysis SHALL be limited to changes since

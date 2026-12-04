@@ -14,25 +14,25 @@ chain the build stage exists to prove.
 
 ## What Changes
 
-- Amend the build workflow's `grype-db` twin transport: it restores the shared
-  `grype-db` entry (prefix fallback) but saves the database under a key it owns
-  exclusively — `grype-db-build-${{ github.ref }}` — so its save can never lose
-  a reservation race against the check workflow's prefetch job nor be skipped
-  by a globally-existing but out-of-scope entry; `sca-prepare` and `sca`
-  restore that owned key first, with the shared prefix as fallback, so a fresh
-  shared entry still short-circuits the download (the 18-hour reuse is kept).
-- Amend the twin's save to be skipped only when the restore hit the shared
-  entry exactly (`cache-hit: true`); the consumers' fallback makes that case
-  deterministic too.
+- Amend the build workflow's `grype-db` twin transport: the same-run handoff
+  to `sca-prepare` and `sca` rides a named, run-scoped artifact — the twin
+  publishes the database it produced (`if-no-files-found: error`,
+  `retention-days: 1`) and the consumers download it by name — a transport
+  that cannot be raced, skipped, scoped or evicted, the same mechanism the
+  contract handoffs use. The platform's cache stays where it is reliable:
+  the twin restores the shared `grype-db` entry (prefix fallback) for the
+  18-hour skip-download, and carries no cache save of its own — the check
+  workflow's twin maintains the shared entry.
 - Amend the diff-scoped gates' tool-job checkouts: `sast` (build workflow) and
   `secrets` (check workflow) check out with `fetch-depth: 0` — the platform's
   diff base must exist in the fetched history for the tools' own baseline
   handling (semgrep `--baseline-commit`, kingfisher `--since-commit`).
 - Re-freeze both amendments in the parameterized wiring suite (the twin's
-  restore/save shape, the consumers' cache restores, and the full-history
-  checkouts of the diff-scoped tool jobs).
-- Update `README.md`: the prefetch-twin deviation's cache keys, and the
-  measured accommodations gain the full-history checkout.
+  restore and artifact publication, the consumers' artifact downloads, and
+  the full-history checkouts of the diff-scoped tool jobs).
+- Update `README.md`: the prefetch-twin deviation names the artifact
+  transport and the best-effort cache mechanics it avoids, and the measured
+  accommodations gain the full-history checkout.
 - No gate logic, no wrapper, no product code, no new tool, no new image: the
   amendments are adapter transport and checkout flags only.
 

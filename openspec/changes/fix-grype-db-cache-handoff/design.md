@@ -21,6 +21,9 @@ first real runs after the `add-github-actions-build-pipeline` change:
      global by key, while the restore is branch-scoped: a pull-request run's
      twin can see its save skipped because an entry exists on another branch,
      and the same-run consumers cannot restore that out-of-scope entry.
+  The first amendment (an owned save key) was measured and rejected: the
+  handoff failed again with the twin green — the cache is best-effort by
+  construction, and the same-run handoff must not ride it (design D1).
 - **The SAST scan fails on pull requests.** The SARIF names it:
   `git cat-file -e <base-sha>` exits 1 with no output — `cat-file -e`'s
   silent missing-object contract. `actions/checkout` fetches depth 1 by
@@ -58,37 +61,41 @@ already pinned in both workflows.
 
 ## Decisions
 
-### D1. The twin saves under a key its workflow alone declares; the shared key is the restore fallback
+### D1. The twin restores the shared entry and publishes the database as a run-scoped artifact; no cache save of its own
 
-`grype-db` (build workflow): the `.grypedb` restore keeps the shared primary
-key `grype-db` with the prefix fallback `grype-db` (so the twin can reuse the
-check workflow's fresh entry, its own previous owned entry, or a stale shared
-entry that the committed script then refreshes); the save — split out into
-`actions/cache/save` — writes `grype-db-build-${{ github.ref }}`, a key no
-check-workflow job declares and no other ref of this workflow writes
-concurrently (the per-ref concurrency group already serializes same-ref
-runs). Its save can therefore neither lose a reservation nor be skipped by a
-globally-existing, out-of-scope entry. The save is skipped only when the
-restore hit the shared entry exactly (`cache-hit: true`): the consumers then
-restore the shared entry themselves through their own fallback, deterministically.
+The first amendment (an owned save key `grype-db-build-${{ github.ref }}`,
+restore-only consumers with a shared fallback) was **measured and rejected**:
+the handoff failed again with the twin green, on a key nothing could contest
+— the platform's cache is best-effort by construction (reservation races,
+global skip against a scoped restore, the 10 GB quota's LRU eviction), and
+owning a key narrows the exposure without leaving the class. The same-run
+handoff therefore moves off the cache entirely: the twin publishes the
+database it produced as the named artifact `grype-db`
+(`actions/upload-artifact`, `if-no-files-found: error` so a twin that
+produced nothing fails closed, `retention-days: 1` to bound the storage), and
+its consumers download it by name — the platform's run-scoped, unconditioned
+transport, already proven by the contract handoffs. The twin keeps the
+restore of the shared `grype-db` entry (prefix fallback — the check
+workflow's entry, this run's earlier saves) for the 18-hour
+restore-plus-early-exit, and carries **no cache save**: a lost, skipped or
+evicted save now costs only a redundant download on a later run, never a
+fail-closed consumer; the check workflow's twin maintains the shared entry.
 The `.tarball-cache` step stays monolithic — a lost tarball save only costs a
-re-download at job start, never a fail-closed consumer. *Rejected:* keeping
-one shared save key (the measured race); a workflow-suffixed key without the
-ref (two build runs on different refs can still be concurrent); dropping the
-twin's save entirely (the same-run consumers would miss a freshly downloaded
-database deterministically, the exact defect being fixed).
+re-download at job start. *Rejected:* any cache-keyed save on the twin
+(measured twice); artifact-per-consumer uploads (one artifact, two
+downloaders); retention beyond one day (artifacts count against the
+repository's storage quota).
 
-### D2. The consumers restore the owned key first, the shared prefix as fallback
+### D2. The consumers download the artifact by name; their cache steps go
 
-`sca-prepare` and `sca` restore `.grypedb` with primary key
-`grype-db-build-${{ github.ref }}` and restore-keys `grype-db`: the twin's
-save is their deterministic hit; a twin that early-exited on a fresh shared
-entry (no save) falls back to the shared entry, which the run's own twin just
-restored successfully — same scope, committed earlier. The `sca` job's
-monolithic cache step keeps its primary on the owned key, so its post-job
-save either lands (uncontended) or is skipped because the twin already
-committed the exact key in the same run. *Rejected:* prefix-only restores on
-the consumers (no primary = no deterministic owned hit).
+`sca-prepare` and `sca` replace their `.grypedb` cache steps with
+`actions/download-artifact` (name `grype-db`, path `.grypedb`) — the
+deterministic source, the same shape as the contract handoffs. The runner
+extracts the artifact before the container starts; the preparation and the
+scan read it through the mount as before. The `sca` job keeps its
+`.tarball-cache` cache step (version-keyed, pull-push twin). *Rejected:*
+keeping a cache restore beside the artifact (two sources for one input; the
+cache would be shadowed in every case it can serve).
 
 ### D3. The diff-scoped tool jobs check out the full history
 

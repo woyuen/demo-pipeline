@@ -122,18 +122,17 @@ class Contract:
 @dataclass(frozen=True)
 class DbHandoff:
     """The measured twin -> consumer database transport (design D1, D2 of
-    fix-grype-db-cache-handoff): the twin restores the shared entry (prefix
-    fallback) and saves the database under a key its workflow's jobs alone
-    declare — a reservation race between two workflows' twins, or an existing
-    shared entry outside the run's restore scope, cannot leave the consuming
-    gates without the same run's database — and the consumers restore that
-    owned key first, the shared entry as fallback."""
+    fix-grype-db-cache-handoff): the twin restores the shared cache entry
+    (prefix fallback) for the 18-hour skip-download and publishes the
+    database it produced as the named, run-scoped artifact — a transport that
+    cannot be raced, skipped, scoped or evicted, the same mechanism the
+    contract handoffs use; the consumers download it by name. The twin
+    carries no cache save of its own: the check workflow's twin maintains the
+    shared entry, and a lost save now costs only a redundant download."""
 
     restore_key: str
     restore_fallback: str
-    save_key: str
-    consumer_key: str
-    consumer_fallback: str
+    artifact: str
 
 
 @dataclass(frozen=True)
@@ -569,12 +568,12 @@ def _check_fallbacks(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
 def _check_twin(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
     """The twin's transport (design D1 of fix-grype-db-cache-handoff): the
     database restore keeps the shared primary key with the prefix fallback —
-    the check workflow's entry, the twin's own previous saves, or a stale
-    shared entry the committed script refreshes; the save rides a key this
-    workflow's jobs alone declare, skipped only on an exact shared hit whose
-    consumers fall back to the shared entry itself. The tarball cache stays
-    the monolithic entry keyed on the tool-versions file (a lost tarball save
-    only costs a re-download, never a fail-closed consumer)."""
+    the check workflow's entry, a stale shared entry the committed script
+    refreshes; the database it produced is published as the named, run-scoped
+    artifact, failing closed when it produced none; and the twin carries no
+    cache save of its own — a lost, skipped or evicted save costs only a
+    redundant download, never a fail-closed consumer. The tarball cache stays
+    the monolithic entry keyed on the tool-versions file."""
     if not descriptor.prefetch_twin or descriptor.db_handoff is None:
         return []
     handoff = descriptor.db_handoff
@@ -598,16 +597,13 @@ def _check_twin(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
         for step in _steps(job)
         if str(step.get("uses", "")).startswith("actions/cache/restore@")
     ]
-    restore_id = None
     if len(restores) != 1:
         defects.append(
             f"twin: '{descriptor.prefetch_twin}' must restore the database in"
             " exactly one actions/cache/restore step"
         )
     else:
-        restore = restores[0]
-        restore_id = restore.get("id")
-        with_ = restore.get("with") or {}
+        with_ = restores[0].get("with") or {}
         if (with_.get("path"), with_.get("key")) != (".grypedb", handoff.restore_key):
             defects.append(
                 f"twin: '{descriptor.prefetch_twin}' must restore .grypedb"
@@ -618,72 +614,83 @@ def _check_twin(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
                 f"twin: '{descriptor.prefetch_twin}' must fall back to the"
                 f" shared entry (restore-keys: {handoff.restore_fallback})"
             )
-        if not restore_id:
-            defects.append(
-                f"twin: '{descriptor.prefetch_twin}' must give the database"
-                " restore an id the save's condition reads"
-            )
     saves = [
         step
         for step in _steps(job)
         if str(step.get("uses", "")).startswith("actions/cache/save@")
     ]
-    if len(saves) != 1:
+    if saves:
         defects.append(
-            f"twin: '{descriptor.prefetch_twin}' must save the database in"
-            " exactly one actions/cache/save step"
+            f"twin: '{descriptor.prefetch_twin}' carries a cache save of its"
+            " own: the same-run handoff is the artifact, and a save rides"
+            " only the best-effort cache"
+        )
+    uploads = [
+        step
+        for step in _steps(job)
+        if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+    ]
+    if len(uploads) != 1:
+        defects.append(
+            f"twin: '{descriptor.prefetch_twin}' must publish the database in"
+            " exactly one upload step"
         )
     else:
-        save = saves[0]
-        with_ = save.get("with") or {}
-        if (with_.get("path"), with_.get("key")) != (".grypedb", handoff.save_key):
+        with_ = uploads[0].get("with") or {}
+        if (with_.get("name"), with_.get("path")) != (handoff.artifact, ".grypedb"):
             defects.append(
-                f"twin: '{descriptor.prefetch_twin}' must save .grypedb under"
-                f" the owned key '{handoff.save_key}' that no other"
-                " workflow's prefetch declares"
+                f"twin: '{descriptor.prefetch_twin}' must publish .grypedb as"
+                f" the named artifact '{handoff.artifact}'"
             )
-        if save.get("if") != f"steps.{restore_id}.outputs.cache-hit != 'true'":
+        if with_.get("if-no-files-found") != "error":
             defects.append(
-                f"twin: '{descriptor.prefetch_twin}' must skip its save only"
-                " on an exact shared hit"
-                " (if: steps.<restore-id>.outputs.cache-hit != 'true')"
+                f"twin: '{descriptor.prefetch_twin}' must fail closed when it"
+                " produced no database (if-no-files-found: error)"
+            )
+        if with_.get("retention-days") != 1:
+            defects.append(
+                f"twin: '{descriptor.prefetch_twin}' must bound the artifact"
+                " storage (retention-days: 1)"
             )
     return defects
 
 
 def _check_db_handoff(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
-    """The consumers restore the twin's owned key first, the shared entry as
-    fallback (design D2 of fix-grype-db-cache-handoff): the twin's save is
-    their deterministic hit; a twin that early-exited on a fresh shared entry
-    falls back to that entry itself."""
+    """The consumers download the twin's artifact by name (design D2 of
+    fix-grype-db-cache-handoff): the deterministic same-run source, the same
+    shape as the contract handoffs."""
     if descriptor.db_handoff is None:
         return []
     handoff = descriptor.db_handoff
     defects = []
     for name in descriptor.db_handoff_consumers:
         job = doc.get("jobs", {}).get(name) or {}
-        restores = [
+        downloads = [
+            step
+            for step in _steps(job)
+            if str(step.get("uses", "")).startswith("actions/download-artifact@")
+            and (step.get("with") or {}).get("name") == handoff.artifact
+        ]
+        if len(downloads) != 1:
+            defects.append(
+                f"handoff: '{name}' must download the twin's database by name"
+                f" ('{handoff.artifact}')"
+            )
+            continue
+        if (downloads[0].get("with") or {}).get("path") != ".grypedb":
+            defects.append(
+                f"handoff: '{name}' must extract the database into .grypedb"
+            )
+        leftovers = [
             step
             for step in _steps(job)
             if str(step.get("uses", "")).startswith("actions/cache@")
             and (step.get("with") or {}).get("path") == ".grypedb"
         ]
-        if len(restores) != 1:
+        if leftovers:
             defects.append(
-                f"handoff: '{name}' must restore the database in exactly one"
-                " cache step"
-            )
-            continue
-        with_ = restores[0].get("with") or {}
-        if with_.get("key") != handoff.consumer_key:
-            defects.append(
-                f"handoff: '{name}' must restore .grypedb under the twin's"
-                f" owned key '{handoff.consumer_key}' first"
-            )
-        if with_.get("restore-keys") != handoff.consumer_fallback:
-            defects.append(
-                f"handoff: '{name}' must fall back to the shared entry"
-                f" (restore-keys: {handoff.consumer_fallback})"
+                f"handoff: '{name}' must not restore the database from the"
+                " best-effort cache beside the artifact"
             )
     return defects
 
@@ -856,9 +863,7 @@ GRYPE_DB_FALLBACK = Fallback(
 DB_HANDOFF = DbHandoff(
     restore_key="grype-db",
     restore_fallback="grype-db",
-    save_key="grype-db-build-${{ github.ref }}",
-    consumer_key="grype-db-build-${{ github.ref }}",
-    consumer_fallback="grype-db",
+    artifact="grype-db",
 )
 
 CHECK_WORKFLOW = WorkflowDescriptor(
@@ -1500,7 +1505,7 @@ def test_a_contract_loaded_after_the_wrapper_is_refused(
 
 
 @pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
-def test_a_twin_save_back_on_the_shared_key_is_refused(
+def test_a_twin_upload_that_skips_failures_is_refused(
     descriptor: WorkflowDescriptor,
 ) -> None:
     if descriptor.db_handoff is None:
@@ -1508,14 +1513,14 @@ def test_a_twin_save_back_on_the_shared_key_is_refused(
     _enforces(_check_twin, descriptor)
     doc = _mutated(descriptor)
     for step in doc["jobs"][descriptor.prefetch_twin]["steps"]:
-        if str(step.get("uses", "")).startswith("actions/cache/save@"):
-            step["with"]["key"] = "grype-db"
+        if str(step.get("uses", "")).startswith("actions/upload-artifact@"):
+            step["with"]["if-no-files-found"] = "ignore"
     defects = _defects(descriptor, doc)
     assert any(defect.startswith("twin:") for defect in defects), descriptor.name
 
 
 @pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
-def test_a_consumer_without_the_shared_fallback_is_refused(
+def test_a_consumer_artifact_downloaded_under_the_wrong_name_is_refused(
     descriptor: WorkflowDescriptor,
 ) -> None:
     if descriptor.db_handoff is None:
@@ -1523,10 +1528,29 @@ def test_a_consumer_without_the_shared_fallback_is_refused(
     _enforces(_check_db_handoff, descriptor)
     doc = _mutated(descriptor)
     for step in doc["jobs"][descriptor.db_handoff_consumers[0]]["steps"]:
-        if str(step.get("uses", "")).startswith("actions/cache@"):
-            step["with"].pop("restore-keys", None)
+        if str(step.get("uses", "")).startswith("actions/download-artifact@"):
+            step["with"]["name"] = descriptor.db_handoff.artifact + "-wrong"
     defects = _defects(descriptor, doc)
     assert any(defect.startswith("handoff:") for defect in defects), descriptor.name
+
+
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_cache_save_back_on_the_twin_is_refused(
+    descriptor: WorkflowDescriptor,
+) -> None:
+    if descriptor.db_handoff is None:
+        pytest.skip(f"{descriptor.name}: the workflow has no prefetch twin")
+    _enforces(_check_twin, descriptor)
+    doc = _mutated(descriptor)
+    doc["jobs"][descriptor.prefetch_twin]["steps"].append(
+        {
+            "name": "save",
+            "uses": "actions/cache/save@" + "0" * 40,
+            "with": {"path": ".grypedb", "key": "grype-db"},
+        }
+    )
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("twin:") for defect in defects), descriptor.name
 
 
 @pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])

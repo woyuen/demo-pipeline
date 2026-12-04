@@ -645,19 +645,19 @@ patterns are measured on real runs.
   identical twin of the check workflow's (the same committed script pair, no
   verdict of its own) — and `sca-prepare` needs it within the workflow,
   `sca` needs both it and `sca-prepare`: the only way the GitLab edge
-  survives as a real, fail-closed dependency. The twin restores the shared
-  `grype-db` entry (prefix fallback) and saves the database under a key its
-  workflow's jobs alone declare, per ref
-  (`grype-db-build-<ref>`, skipped on an exact shared hit); `sca-prepare`
-  and `sca` restore that owned key first, the shared entry as fallback. The
-  measured reason (runs of 2026-12-04): the shared key cannot carry the
-  same-run handoff — the two workflows' twins race its reservation (the
-  loser's save is a warning that leaves no entry) and an entry existing
-  outside the run's restore scope skips the save globally while the
-  consumers cannot restore it. The committed script's 18-hour window keeps
-  the cross-run reuse: while a fresh database is cached the twin is a
-  restore-plus-early-exit, and its consumers read the shared entry through
-  their fallback.
+  survives as a real, fail-closed dependency. The same-run handoff rides a
+  run-scoped artifact: the twin publishes the database it produced
+  (`if-no-files-found: error`, `retention-days: 1`) and its consumers
+  download it by name. The measured reason (runs of 2026-12-04): the
+  platform's cache is best-effort and cannot carry the handoff — the two
+  workflows' twins race the shared key's reservation (the loser's save is a
+  warning that leaves no entry), an entry existing outside the run's restore
+  scope skips the save globally, and even a save key the build workflow alone
+  declares left the consumers without the database. The cache stays where it
+  is reliable: the twin restores the shared `grype-db` entry for the
+  committed script's 18-hour restore-plus-early-exit, and carries no cache
+  save of its own — the check workflow's twin maintains the shared entry, so
+  a lost save costs only a redundant download on a later run.
 - **SARIF evidence.** `secrets` publishes `reports/kingfisher.sarif`, `iac`
   publishes `reports/trivy-iac.sarif`, `sast` publishes
   `reports/semgrep.sarif`, and `sca` publishes `reports/grype-sca.json` and
