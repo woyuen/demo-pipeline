@@ -554,23 +554,29 @@ within the run-to-run variance of the same pipeline.
 
 ## CI pipeline (GitHub Actions)
 
-`.github/workflows/check.yml` is the second provider adapter: the same
-provider-agnostic machinery (the `ci/gates/` preparations, the `ci/run-*.sh`
-execution wrappers, the pinned images in `ci/tool-images.env`, the pnpm
-scripts) scheduled by GitHub Actions. It currently carries the `check` stage;
-the `build`, `package` and `secure` stages remain GitLab-only until the
-adapter's patterns are measured on real runs.
+`.github/workflows/check.yml` and `.github/workflows/build.yml` are the second
+provider adapter: the same provider-agnostic machinery (the `ci/gates/`
+preparations, the `ci/run-*.sh` execution wrappers, the pinned images in
+`ci/tool-images.env`, the pnpm scripts) scheduled by GitHub Actions. The check
+workflow carries the `check` stage and the build workflow the `build` stage;
+the `package` and `secure` stages remain GitLab-only until the adapter's
+patterns are measured on real runs.
 
-- **Job-for-job parity.** The workflow declares the same seven jobs as the
-  GitLab check template (`lint`, `secrets-prepare` → `secrets`,
-  `check-digests`, `grype-db`, `iac-prepare` → `iac`), each running the
-  identical command its GitLab counterpart runs — `pnpm lint`, the two
-  `PYTHONPATH=ci python3 -m gates.…` preparations, `ci/run-secrets.sh`,
-  `ci/run-iac.sh`, the `ci/gates` digest guard, and the grype-db pair — with
-  the same dependency edges. No gate flag, severity threshold, or exit-code
-  mapping is written inline; the wiring suite
-  (`test/gates/test_github_adapter_wiring.py`, hermetic, run by
-  `pnpm test:py`) enforces the parity, the image pins, and the
+- **Job-for-job parity.** Each workflow declares the same jobs as the GitLab
+  stage template it mirrors: the check workflow the seven check-stage jobs
+  (`lint`, `secrets-prepare` → `secrets`, `check-digests`, `grype-db`,
+  `iac-prepare` → `iac`), the build workflow the seven build-stage jobs
+  (`build`, `test`, `gate-logic`, `sast-prepare` → `sast`, `sca-prepare` →
+  `sca`) — each running the identical command its GitLab counterpart runs
+  (`pnpm lint`, `pnpm build`, `pnpm test`, the two
+  `PYTHONPATH=ci python3 -m gates.…` preparations per gate,
+  `ci/run-secrets.sh`, `ci/run-iac.sh`, `ci/run-sast.sh`, `ci/run-sca.sh`,
+  the `ci/gates` digest guard, the `ci/lint-py.sh` + `ci/test-py.sh` chain,
+  and the grype-db pair) with the same dependency edges. No gate flag,
+  severity threshold, or exit-code mapping is written inline; the wiring
+  suite (`test/gates/test_github_adapter_wiring.py`, hermetic, run by
+  `pnpm test:py`) is parameterized over both (workflow, template, job-set)
+  descriptors and enforces the parity, the image pins, and the
   least-privilege frame.
 - **Token and triggers.** `permissions: contents: read` at workflow level and
   nothing at job level; `push` and `pull_request` only, `pull_request_target`
@@ -583,11 +589,12 @@ adapter's patterns are measured on real runs.
   Node 20, which the runner deprecates; v6.1.0 targets Node 24 natively).
 - **Contracts travel as data.** GitLab injects a preparation's dotenv report
   natively; GitHub has no equivalent. The preparations upload their contracts
-  (`reports/secrets.env`, `reports/iac.env`) as named artifacts, the gate
-  jobs download them by name, and the committed loader
-  (`ci/load-contract.sh`) appends their single-line `KEY=VALUE` lines to
-  `$GITHUB_ENV` verbatim — never sourced, failing closed naming the missing
-  artifact or the offending line, and carrying no gate policy of its own.
+  (`reports/secrets.env`, `reports/iac.env`, `reports/sast.env`,
+  `reports/sca.env`) as named artifacts, the gate jobs download them by name,
+  and the committed loader (`ci/load-contract.sh`) appends their single-line
+  `KEY=VALUE` lines to `$GITHUB_ENV` verbatim — never sourced, failing closed
+  naming the missing artifact or the offending line, and carrying no gate
+  policy of its own.
 - **Every job runs in its pinned image.** Every image reference in the
   workflow is the literal digest-pinned reference of `ci/tool-images.env`
   — GitHub rejects the `env` context in `container.image` (measured at the
@@ -598,31 +605,50 @@ adapter's patterns are measured on real runs.
   Trivy images), clearing the entrypoint of the tool-entrypoint image
   (Trivy — the twin of GitLab's `entrypoint: [""]`). Where it cannot —
   measured on the first run: the pinned Alpine base is musl and ships no
-  bash (`grype-db`), and the Kingfisher image's container user cannot
-  write the runner's file-commands directory (`secrets`) — the job runs on
-  the GitHub-hosted runner and invokes the same digest-pinned image through
-  the container runtime, with the image's entrypoint cleared (the
-  Kingfisher entrypoint IS the tool), in one invocation that chains the
-  committed scripts, with the workspace mounted read-only and only the
-  directories the job must write mounted read-write over it: the scanner
-  never writes into the project. Three measured accommodations make the
-  writes work: the writable directories are pre-created runner-owned
-  (a cache-restore miss leaves no directory, and docker would create the
-  mount point root-owned, unwritable by the runner uid), the report
-  directory is opened for the image's own uid
+  bash (`grype-db`, and in the build workflow `sca`, which runs the same
+  fallback shape with grype installed through the writable bin mount), the
+  Kingfisher image's container user cannot write the runner's file-commands
+  directory (`secrets`), and the Semgrep image is musl without bash
+  (`sast`) — the job runs on the GitHub-hosted runner and invokes the same
+  digest-pinned image through the container runtime, with the image's
+  entrypoint cleared (the Kingfisher entrypoint IS the tool), in one
+  invocation that chains the committed scripts, with the workspace mounted
+  read-only and only the directories the job must write mounted read-write
+  over it: the scanner never writes into the project. Three measured
+  accommodations make the writes work: the writable directories are
+  pre-created runner-owned (a cache-restore miss leaves no directory, and
+  docker would create the mount point root-owned, unwritable by the runner
+  uid), the report directory is opened for the image's own uid
   (`chmod 0777 reports` — Kingfisher's `app` user writes the SARIF), and
-  the grype-db container runs as the runner's own uid with grype installed
-  through a writable bin mount (grype creates its database directory
-  700-root, which the cache save's tar cannot read otherwise).
+  the grype-db and sca containers run as the runner's own uid with grype
+  installed through a writable bin mount (grype creates its database
+  directory 700-root, which the cache save's tar cannot read otherwise).
+  The `sast` job additionally passes the PyYAML tracking pin into the
+  container by name (`PYYAML_VERSION`, the same tracking pin the GitLab
+  template carries: a package is not an image and carries no digest).
 - **Concurrency.** A newer run on the same ref cancels the outdated
   in-progress one (`concurrency` with `cancel-in-progress: true`), and it
   needs no operator project setting. The documented deviation: GitLab's
   cancel-everything-on-first-failure (`on_job_failure: all`) has no GitHub
   equivalent — a failing job marks the run failed but in-flight siblings run
   to completion.
-- **SARIF evidence.** `secrets` publishes `reports/kingfisher.sarif` and `iac`
-  publishes `reports/trivy-iac.sarif` as artifacts with `if: always()`, so a
-  blocking verdict still carries its evidence.
+- **The prefetch twin (the build workflow's second documented deviation).**
+  GitLab declares the cross-stage `grype-db` need in the single pipeline
+  graph; GitHub Actions expresses `needs` only within one workflow run, so
+  the build workflow declares its own `grype-db` prefetch job — the
+  identical twin of the check workflow's (the same committed script pair,
+  the same two caches, no verdict of its own) — and `sca-prepare` needs it
+  within the workflow, `sca` needs both it and `sca-prepare`: the only way
+  the GitLab edge survives as a real, fail-closed dependency. The twin
+  reuses the shared cache keys and the committed script's 18-hour window,
+  so while a fresh database is cached the twin is a restore-plus-early-exit;
+  only the very first run may see the two workflows prefetch in parallel
+  once.
+- **SARIF evidence.** `secrets` publishes `reports/kingfisher.sarif`, `iac`
+  publishes `reports/trivy-iac.sarif`, `sast` publishes
+  `reports/semgrep.sarif`, and `sca` publishes `reports/grype-sca.json` and
+  `reports/grype-sca.sarif` as artifacts with `if: always()`, so a blocking
+  verdict still carries its evidence.
 
 ### Refreshing the GitHub adapter's pins
 
@@ -640,13 +666,14 @@ adapter's patterns are measured on real runs.
   An action bump is an explicit reviewable change, like an image digest: land
   it, and let the hooks and one real run re-prove the workflow
   (`mise exec -- check-jsonschema --builtin-schema vendor.github-workflows
-  .github/workflows/check.yml`, then `pnpm test:py`).
-- **Image digests now live in three places.** A digest refresh (see
+  .github/workflows/check.yml`, the same command for
+  `.github/workflows/build.yml`, then `pnpm test:py`).
+- **Image digests now live in four places.** A digest refresh (see
   "Refreshing a pinned image digest") updates `ci/tool-images.env` (the
-  single source), the GitLab root `variables:` block, and the GitHub
-  workflow's job image references (its containers and runtime invocations)
-  in one reviewable change; both adapters' wiring suites fail until
-  everything matches the pinned file.
+  single source), the GitLab root `variables:` block, and the job image
+  references of both GitHub workflows — `check.yml` and `build.yml` (their
+  containers and runtime invocations) — in one reviewable change; both
+  adapters' wiring suites fail until everything matches the pinned file.
 - The workflow is schema-checked in `pre-commit` (staged
   `.github/workflows/*.yml` against the vendored `vendor.github-workflows`
   builtin, the same pinned `check-jsonschema`), so a malformed workflow is
@@ -953,12 +980,12 @@ by the digest guard (`PYTHONPATH=ci python3 -m gates.check_digests`, the
    `CBOMKIT_THEIA_IMAGE`, the host of the `cbom-image` job), or every job
    `image:` line in `.gitlab-ci.yml`
    that reuses the Node build image — and commit the change for review.
-   Every digest is now declared in three places and they must move
+   Every digest is now declared in four places and they must move
    together: the pinned file `ci/tool-images.env` (the single source),
-   the GitLab root `variables:` block, and the GitHub workflow's job
-   image references (its containers and runtime invocations) — both
-   adapters' wiring suites fail until everything matches the pinned
-   file.
+   the GitLab root `variables:` block, and the job image references of
+   both GitHub workflows, `check.yml` and `build.yml` (their containers
+   and runtime invocations) — both adapters' wiring suites fail until
+   everything matches the pinned file.
    A supply-chain tool version bump is the same kind of reviewable change:
    bump the version in `ci/tool-versions.list` (`SYFT_VERSION`,
    `GRYPE_VERSION`, `COSIGN_VERSION` or `CDXGEN_CBOM_VERSION`; the

@@ -766,6 +766,16 @@ jobs:
     assert findings == []
 
 
+# The committed workflows carry only digest-pinned references.
+
+
+def test_the_committed_build_workflow_carries_no_bare_image() -> None:
+    findings = _findings(
+        (REPO_ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+    )
+    assert findings == []
+
+
 # GitLab samples (the rule's original reach, kept as the patterns are
 # restructured to cover the second adapter).
 
