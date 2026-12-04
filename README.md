@@ -625,7 +625,13 @@ patterns are measured on real runs.
   directory 700-root, which the cache save's tar cannot read otherwise).
   The `sast` job additionally passes the PyYAML tracking pin into the
   container by name (`PYYAML_VERSION`, the same tracking pin the GitLab
-  template carries: a package is not an image and carries no digest).
+  template carries: a package is not an image and carries no digest), and
+  the two diff-scoped tool jobs (`secrets` in the check workflow, `sast` in
+  the build workflow) check out the full history (`fetch-depth: 0`):
+  measured on the runs of 2026-12-04, the default shallow checkout lacks the
+  pull request's base commit object, which the tools' own baseline handling
+  (semgrep's `--baseline-commit`, kingfisher's `--since-commit`) resolves
+  through git inside the container.
 - **Concurrency.** A newer run on the same ref cancels the outdated
   in-progress one (`concurrency` with `cancel-in-progress: true`), and it
   needs no operator project setting. The documented deviation: GitLab's
@@ -636,14 +642,22 @@ patterns are measured on real runs.
   GitLab declares the cross-stage `grype-db` need in the single pipeline
   graph; GitHub Actions expresses `needs` only within one workflow run, so
   the build workflow declares its own `grype-db` prefetch job — the
-  identical twin of the check workflow's (the same committed script pair,
-  the same two caches, no verdict of its own) — and `sca-prepare` needs it
-  within the workflow, `sca` needs both it and `sca-prepare`: the only way
-  the GitLab edge survives as a real, fail-closed dependency. The twin
-  reuses the shared cache keys and the committed script's 18-hour window,
-  so while a fresh database is cached the twin is a restore-plus-early-exit;
-  only the very first run may see the two workflows prefetch in parallel
-  once.
+  identical twin of the check workflow's (the same committed script pair, no
+  verdict of its own) — and `sca-prepare` needs it within the workflow,
+  `sca` needs both it and `sca-prepare`: the only way the GitLab edge
+  survives as a real, fail-closed dependency. The twin restores the shared
+  `grype-db` entry (prefix fallback) and saves the database under a key its
+  workflow's jobs alone declare, per ref
+  (`grype-db-build-<ref>`, skipped on an exact shared hit); `sca-prepare`
+  and `sca` restore that owned key first, the shared entry as fallback. The
+  measured reason (runs of 2026-12-04): the shared key cannot carry the
+  same-run handoff — the two workflows' twins race its reservation (the
+  loser's save is a warning that leaves no entry) and an entry existing
+  outside the run's restore scope skips the save globally while the
+  consumers cannot restore it. The committed script's 18-hour window keeps
+  the cross-run reuse: while a fresh database is cached the twin is a
+  restore-plus-early-exit, and its consumers read the shared entry through
+  their fallback.
 - **SARIF evidence.** `secrets` publishes `reports/kingfisher.sarif`, `iac`
   publishes `reports/trivy-iac.sarif`, `sast` publishes
   `reports/semgrep.sarif`, and `sca` publishes `reports/grype-sca.json` and

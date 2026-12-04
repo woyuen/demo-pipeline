@@ -113,8 +113,14 @@ jobs:
     runs-on: ubuntu-24.04
     needs: [secrets-prepare]
     steps:
+      # Measured amendment (runs of 2026-12-04, fix-grype-db-cache-handoff):
+      # the platform's diff base must exist in the fetched history for
+      # kingfisher's own baseline handling (--since-commit) — the default
+      # shallow checkout lacks the pull request's base commit object (the
+      # same mechanism the build workflow's sast job measured).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Download the preparation's contract
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333

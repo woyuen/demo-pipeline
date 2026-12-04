@@ -1,0 +1,63 @@
+# Spec Delta
+
+## MODIFIED Requirements
+
+### Requirement: The vulnerability-database prefetch is declared per workflow
+On GitHub Actions a job's dependencies SHALL be declared within its own
+workflow. Every workflow whose jobs consume the vulnerability database SHALL
+declare the database prefetch as a need within that workflow, so the prefetch
+precedes the consuming preparations exactly as the single-pipeline graph does
+on GitLab. The prefetch SHALL restore the shared cache entry and SHALL save
+the database under a key that no other workflow's prefetch declares, so the
+same-run handoff to the consuming gates is deterministic: a reservation race
+between two workflows' prefetch jobs, or an existing shared entry outside the
+run's restore scope, SHALL NOT leave the consuming gates without the database
+the same run's prefetch produced.
+
+#### Scenario: The prefetch is a declared need within the workflow
+- **WHEN** the build workflow's dependency graph is inspected
+- **THEN** the dependency-scan preparation needs the workflow's own prefetch job, and the scan job needs both that prefetch and its preparation
+
+#### Scenario: A failed prefetch fails the workflow closed
+- **WHEN** the workflow's prefetch job fails
+- **THEN** the dependency-scan preparation and the scan job never run and the workflow run fails
+
+#### Scenario: The twin prefetch is transport only
+- **WHEN** the workflow's prefetch job is inspected
+- **THEN** it runs the identical prefetch script the check workflow's job runs, holds no severity threshold or other gate policy of its own, and applies no verdict
+
+#### Scenario: The same-run handoff is deterministic
+- **WHEN** the workflow's prefetch job has produced a database, whatever the shared cache entry's state (never written, being written by the other workflow's prefetch, or existing outside the run's restore scope)
+- **THEN** the consuming preparations and the scan read that database — the prefetch's save rides a key its own workflow alone declares, and the consumers restore that key first with the shared entry as fallback
+
+#### Scenario: A fresh shared entry still skips the download
+- **WHEN** the prefetch's restore finds a shared cache entry younger than 18 hours
+- **THEN** the prefetch performs no download and skips its own save, and its consuming gates read the shared cached database through their fallback restore
+
+### Requirement: Diff-scoped baseline from the platform diff base
+The secret scan and the static analysis SHALL be limited to changes since
+the merge request diff base when the platform provides one; the provider
+adapter SHALL inject it as `BASELINE_COMMIT` through a declared job
+variable on the gates' preparation jobs, and the tool jobs' scripts SHALL
+be bare wrapper calls. The tool jobs of the diff-scoped gates SHALL check
+out the full history, so the platform's diff base exists in the fetched
+history and the tools' own baseline handling can resolve it. When no diff
+base resolves, the scans SHALL cover the full history (secrets) or the
+whole tree (analysis). An empty or all-zero value SHALL be treated as no
+baseline.
+
+#### Scenario: Merge request uses the diff base
+- **WHEN** the pipeline runs for a merge request
+- **THEN** `BASELINE_COMMIT` equals the merge request diff base on the preparation jobs and only changes since it are reported
+
+#### Scenario: Pipeline without a diff base scans everything
+- **WHEN** the pipeline runs without a merge request diff base
+- **THEN** no baseline reaches the preparations and the gates scan the full history or the whole tree, still failing on any finding
+
+#### Scenario: All-zero commit id is never a baseline
+- **WHEN** the platform would supply an all-zero commit id
+- **THEN** the preparation treats it as no baseline and the gate scans everything rather than using an invalid reference
+
+#### Scenario: The diff base is present in the tool jobs' checkout
+- **WHEN** the tool jobs of the diff-scoped gates check out
+- **THEN** each fetches the full history, and a pull request's baseline commit object is resolvable by the tool's own baseline handling

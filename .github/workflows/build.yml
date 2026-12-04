@@ -163,10 +163,16 @@ jobs:
         with:
           path: .tarball-cache
           key: grype-release-${{ hashFiles('ci/tool-versions.list') }}
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      # The database restore keeps the shared primary key — the check
+      # workflow's entry, this twin's own previous saves, or a stale shared
+      # entry the committed script refreshes — with the shared prefix as the
+      # fallback.
+      - id: grypedb-restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .grypedb
           key: grype-db
+          restore-keys: grype-db
       - name: Prefetch the Grype vulnerability database in the pinned image
         run: |
           # The container runs as the runner's own uid (measured: grype
@@ -198,6 +204,20 @@ jobs:
             --env TARBALL_CACHE_DIR=.tarball-cache \
             "alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6" \
             sh -c 'ci/install-grype.sh && ci/grype-db.sh'
+      # Measured amendment (runs of 2026-12-04, fix-grype-db-cache-handoff):
+      # the shared key cannot carry the same-run handoff — the two workflows'
+      # twins race its reservation (the loser's save is a warning that leaves
+      # no entry) and an entry existing outside the run's restore scope skips
+      # the save globally while the consumers cannot restore it. The save
+      # therefore rides a key this workflow's jobs alone declare, per ref,
+      # that nothing can contest or skip — skipped only on an exact shared
+      # hit, whose consumers fall back to the shared entry itself.
+      - name: Save the database under this workflow's own key
+        if: steps.grypedb-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .grypedb
+          key: grype-db-build-${{ github.ref }}
 
   # Semgrep over the changes since the baseline, through the execution
   # wrapper (design D2, D4): the wrapper consumes the argv the preparation
@@ -228,8 +248,14 @@ jobs:
     env:
       PYYAML_VERSION: "6.0.3-r0"
     steps:
+      # Measured amendment (runs of 2026-12-04): the platform's diff base
+      # must exist in the fetched history for semgrep's own baseline
+      # handling (--baseline-commit) — the default shallow checkout lacks
+      # the pull request's base commit object (the SARIF's silent
+      # `git cat-file -e <base-sha>` exit 1).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Download the preparation's contract
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -291,10 +317,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      # The same-run handoff (measured amendment, design D2): the twin saves
+      # the database under the key this workflow's jobs alone declare — the
+      # primary here — and the shared entry is the fallback for a twin that
+      # early-exited on a fresh shared hit.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .grypedb
-          key: grype-db
+          key: grype-db-build-${{ github.ref }}
+          restore-keys: grype-db
       - name: Validate the gate's inputs and write its contract
         run: PYTHONPATH=ci python3 -m gates.sca
       - name: Publish the contract artifact
@@ -332,10 +363,11 @@ jobs:
       - name: Load the preparation's contract as data
         run: ci/load-contract.sh reports/sca.env
       # Two cache entries (design D3 + the grype-db prefetch): the grype
-      # release tarball (version-keyed) and the prefetched database — the
-      # same keys the prefetch twin and the check workflow's job share. The
-      # database's save is skipped (the exact key already exists), the
-      # twin of the GitLab pull-only policy.
+      # release tarball (version-keyed) and the prefetched database. The
+      # database's primary is the twin's owned key — the same-run handoff
+      # (measured amendment, design D2) — with the shared entry as fallback;
+      # the save is skipped when the twin already committed the exact key in
+      # this run.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .tarball-cache
@@ -343,7 +375,8 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .grypedb
-          key: grype-db
+          key: grype-db-build-${{ github.ref }}
+          restore-keys: grype-db
       - name: Grype SCA in the pinned image
         run: |
           # The container runs as the runner's own uid (measured: grype
