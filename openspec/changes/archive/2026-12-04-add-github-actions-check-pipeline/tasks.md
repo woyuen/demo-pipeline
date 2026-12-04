@@ -32,7 +32,7 @@ throughout.
 ## 6. Full verification
 
 - [x] 6.1 Whole-suite check: `pnpm lint`, `pnpm lint:py`, `pnpm typecheck`, `pnpm test`, `pnpm build`, `pnpm test:py` all green — report the real output of each.
-- [ ] 6.2 Integration observation (CI-only wiring): the operator pushes the branch and one real GitHub run is observed — the seven jobs run, `secrets-prepare`'s contract reaches `secrets` and `iac-prepare`'s reaches `iac`, `grype-db` prefetches through the runtime fallback, the SARIF artifacts are downloadable, and a second push cancels the in-flight run. If the runner rejects a `container:` job for the Kingfisher or Trivy image, record the measured fact as an integration amendment, move that job to the D3 fallback, and re-freeze it in the wiring tests. The fail-closed paths of every new guard are already proven by the hermetic bad-sample cases of 1.1–3.1.
+- [x] 6.2 Integration observation (CI-only wiring): the operator pushes the branch and one real GitHub run is observed — the seven jobs run, `secrets-prepare`'s contract reaches `secrets` and `iac-prepare`'s reaches `iac`, `grype-db` prefetches through the runtime fallback, the SARIF artifacts are downloadable, and a second push cancels the in-flight run. If the runner rejects a `container:` job for the Kingfisher or Trivy image, record the measured fact as an integration amendment, move that job to the D3 fallback, and re-freeze it in the wiring tests. The fail-closed paths of every new guard are already proven by the hermetic bad-sample cases of 1.1–3.1.
 
 ## Workflow follow-up
 
