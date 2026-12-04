@@ -28,7 +28,7 @@ stay byte-identical throughout.
 ## 5. Full verification
 
 - [x] 5.1 Whole-suite check: `pnpm lint`, `pnpm lint:py`, `pnpm typecheck`, `pnpm test`, `pnpm build`, `pnpm test:py` all green — report the real output of each.
-- [ ] 5.2 Integration observation (CI-only wiring): the operator pushes the branch and one real GitHub run is observed — the eight jobs run, `sast-prepare`'s contract reaches `sast` and `sca-prepare`'s reaches `sca`, the `grype-db` twin restores the shared cache (no second database download), `sast` and `sca` execute through the runtime fallback in their pinned images, the evidence artifacts are downloadable, and a second push cancels the in-flight run. If the runner measures a hosting form differently than the design predicts, record the measured fact as an integration amendment, move the job to the measured form, and re-freeze it in the wiring tests.
+- [x] 5.2 Integration observation (CI-only wiring): the operator pushes the branch and one real GitHub run is observed — the eight jobs run, `sast-prepare`'s contract reaches `sast` and `sca-prepare`'s reaches `sca`, the `grype-db` twin restores the shared cache (no second database download), `sast` and `sca` execute through the runtime fallback in their pinned images, the evidence artifacts are downloadable, and a second push cancels the in-flight run. If the runner measures a hosting form differently than the design predicts, record the measured fact as an integration amendment, move the job to the measured form, and re-freeze it in the wiring tests.
 
 ## Workflow follow-up
 
