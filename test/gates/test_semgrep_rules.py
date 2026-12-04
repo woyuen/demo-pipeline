@@ -15,6 +15,7 @@ import tarfile
 from pathlib import Path
 
 import pytest
+import yaml
 from gates import semgrep_rules
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -594,3 +595,232 @@ def test_wrapper_fails_closed_on_a_cold_pinned_cache_without_a_name_error(
     assert "Traceback" not in result.stderr
     assert "NameError" not in result.stderr
     assert "unreachable rules source" in result.stderr
+
+
+# --- the repository-owned image-pinning rule (pipeline-images.yml) --------------
+
+# The rule targets both adapters: the GitLab `image:` lines and, since the
+# GitHub adapter, the workflow's `container:` images and its runtime-invoked
+# images. Hermetic enforcement runs the rule's OWN patterns and regexes over
+# sample documents: a minimal evaluator for exactly the pattern vocabulary the
+# rule uses (KEY: $VAR shapes parsed as YAML, metavariable-regex filters, and
+# the pattern-either / patterns composites). The real enforcement is the SAST
+# gate's semgrep run; this suite pins the rule's semantics offline, so a
+# weakened pattern or regex cannot pass it.
+
+_IMAGE_RULES_FILE = REPO_ROOT / "ci" / "semgrep" / "pipeline-images.yml"
+
+
+def _image_rules() -> list[dict]:
+    doc = yaml.safe_load(_IMAGE_RULES_FILE.read_text(encoding="utf-8"))
+    return doc["rules"]
+
+
+def _pattern_shape(pattern: str) -> object:
+    """A pattern string parses as YAML; a $VAR leaf is a wildcard."""
+    return yaml.safe_load(pattern)
+
+
+def _shape_matches(shape: object, node: object, bindings: dict[str, str]) -> bool:
+    if isinstance(shape, str) and re.fullmatch(r"\$[A-Z][A-Z0-9_]*", shape):
+        if isinstance(node, str):
+            bindings[shape[1:]] = node
+            return True
+        return False
+    if isinstance(shape, dict):
+        if not isinstance(node, dict):
+            return False
+        return all(
+            key in node and _shape_matches(value, node[key], bindings)
+            for key, value in shape.items()
+        )
+    return shape == node
+
+
+def _find_matches(shape: object, node: object):
+    """Every binding set for which the pattern shape holds at some node."""
+    if isinstance(node, dict):
+        bindings: dict[str, str] = {}
+        if _shape_matches(shape, node, bindings):
+            yield bindings
+        for value in node.values():
+            yield from _find_matches(shape, value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _find_matches(shape, item)
+
+
+def _regex_holds(clause: dict, bindings: dict[str, str]) -> bool:
+    metavariable = clause["metavariable-regex"]["metavariable"].lstrip("$")
+    if metavariable not in bindings:
+        return False
+    return (
+        re.search(clause["metavariable-regex"]["regex"], bindings[metavariable])
+        is not None
+    )
+
+
+def _eval_clause(clause: dict, node: object):
+    kind = next(key for key in ("pattern-either", "patterns", "pattern") if key in clause)
+    if kind == "pattern-either":
+        for branch in clause["pattern-either"]:
+            yield from _eval_clause(branch, node)
+    elif kind == "pattern":
+        yield from _find_matches(_pattern_shape(clause["pattern"]), node)
+    else:  # patterns: the pattern clauses produce, the regex clauses filter
+        producers = [
+            sub for sub in clause["patterns"] if "metavariable-regex" not in sub
+        ]
+        filters = [
+            sub for sub in clause["patterns"] if "metavariable-regex" in sub
+        ]
+        for producer in producers:
+            for bindings in _eval_clause(producer, node):
+                if all(_regex_holds(f, bindings) for f in filters):
+                    yield bindings
+
+
+def _findings(sample: str) -> list[str]:
+    """The rule ids the image-pinning rule fires on the sample document."""
+    doc = yaml.safe_load(sample)
+    findings: list[str] = []
+    for rule in _image_rules():
+        for _ in _eval_clause({"patterns": rule["patterns"]}, doc):
+            findings.append(rule["id"])
+    return findings
+
+
+# GitHub-workflow samples.
+
+
+def test_a_bare_tag_github_container_image_is_refused() -> None:
+    findings = _findings(
+        """\
+jobs:
+  check-digests:
+    runs-on: ubuntu-24.04
+    container: python:3.13-slim
+    steps: []
+"""
+    )
+    assert findings == ["gitlab-ci-image-tag-digest"]
+
+
+def test_a_bare_tag_image_invoked_through_the_runtime_is_refused() -> None:
+    findings = _findings(
+        """\
+jobs:
+  grype-db:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Prefetch the Grype vulnerability database in the pinned image
+        run: |
+          docker run --rm \\
+            --volume "$PWD":/work:ro \\
+            --volume "$PWD/.grypedb":/work/.grypedb \\
+            --workdir /work \\
+            alpine:3.24.2 \\
+            sh -c 'ci/install-grype.sh && ci/grype-db.sh'
+"""
+    )
+    assert findings == ["gitlab-ci-image-tag-digest"]
+
+
+def test_env_referenced_and_digest_pinned_github_images_pass() -> None:
+    findings = _findings(
+        """\
+env:
+  PYTHON_IMAGE: python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+  ALPINE_IMAGE: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+jobs:
+  check-digests:
+    runs-on: ubuntu-24.04
+    container: ${{ env.PYTHON_IMAGE }}
+    steps: []
+  grype-db:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Prefetch the Grype vulnerability database in the pinned image
+        run: |
+          docker run --rm \\
+            --volume "$PWD":/work:ro \\
+            --volume "$PWD/.grypedb":/work/.grypedb \\
+            --workdir /work \\
+            "$ALPINE_IMAGE" \\
+            sh -c 'ci/install-grype.sh && ci/grype-db.sh'
+"""
+    )
+    assert findings == []
+
+
+def test_a_job_key_merely_containing_container_is_not_flagged() -> None:
+    findings = _findings(
+        """\
+jobs:
+  container-scan:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: ci/run-container-scan.sh
+"""
+    )
+    assert findings == []
+
+
+# GitLab samples (the rule's original reach, kept as the patterns are
+# restructured to cover the second adapter).
+
+
+def test_a_bare_tag_gitlab_image_is_refused() -> None:
+    findings = _findings(
+        """\
+lint:
+  image: python:3.13-slim
+  script: []
+"""
+    )
+    assert findings == ["gitlab-ci-image-tag-digest"]
+
+
+def test_a_bare_tag_gitlab_name_image_is_refused() -> None:
+    findings = _findings(
+        """\
+secrets:
+  image:
+    name: ghcr.io/mongodb/kingfisher:2.6.0
+    entrypoint: [""]
+  script: []
+"""
+    )
+    assert findings == ["gitlab-ci-image-tag-digest"]
+
+
+def test_gitlab_variable_and_digest_pinned_images_pass() -> None:
+    findings = _findings(
+        """\
+lint:
+  image: $NODE_IMAGE
+  script: []
+secrets:
+  image:
+    name: $KINGFISHER_IMAGE
+    entrypoint: [""]
+  script: []
+grype-db:
+  image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+  script: []
+"""
+    )
+    assert findings == []
+
+
+def test_a_job_key_merely_containing_image_is_not_flagged() -> None:
+    findings = _findings(
+        """\
+jobs:
+  image-build:
+    stage: build
+    script:
+      - ci/run-docker-build.sh
+"""
+    )
+    assert findings == []

@@ -1,0 +1,268 @@
+# GitHub Actions adapter (thin provider layer): the check stage — lint, the
+# secret scan, and the digest and database guards. This file mirrors
+# ci/templates/check.yml job-for-job (the same seven names, the same commands,
+# the same dependency edges) and carries no scan, gate, or threshold logic of
+# its own: every gate step is a call to a pnpm script, a gate module through
+# the pinned interpreter, or a committed wrapper under ci/ (design D1 of the
+# add-github-actions-check-pipeline change). Scheduling is the explicit
+# `needs` of the gate jobs; a job without `needs` starts at run start (the
+# platform's workflow schema refuses an empty needs array, so the start jobs
+# declare none — the twin of the GitLab template's needs: []).
+#
+# Least privilege and fork safety (design D6): contents: read at workflow
+# level and no other scope anywhere, no repository secret referenced, and the
+# push and pull_request triggers only — so a fork's pull request runs
+# unprivileged. Every action is pinned by full commit SHA (resolved against
+# the official repository; the README carries the refresh procedure).
+#
+# Images (design D2, amended on the first push, 2026-12-03): the platform
+# rejects the env context in jobs.<id>.container.image, so this file carries
+# no workflow env block — every image reference, in the container-hosted jobs
+# and in the runtime invocations alike, is the literal digest-pinned
+# reference from ci/tool-images.env, and the wiring suite
+# (test_github_adapter_wiring.py) enforces the parity entry-for-entry — the
+# same enforcement that keeps the GitLab root variables block honest.
+name: check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer run on the same ref cancels the outdated in-progress one — the twin
+# of GitLab's on_new_commit: interruptible, and it needs no operator project
+# setting (design D7).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Biome format verification plus lint, through the pinned command surface.
+  # The Node setup is the twin of the GitLab .node template: the pinned pnpm,
+  # the store inside the project so it can be cached, a frozen install against
+  # the committed lockfile, and the store cache keyed on that lockfile
+  # (design D8).
+  lint:
+    runs-on: ubuntu-24.04
+    container: node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9
+    env:
+      PNPM_STORE_DIR: .pnpm-store
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .pnpm-store
+          key: pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Install the pinned pnpm and the locked dependencies
+        run: |
+          npm install --global pnpm@12.21.0
+          pnpm config set store-dir "$PNPM_STORE_DIR"
+          pnpm ci
+      - name: Biome format verification plus lint
+        run: pnpm lint
+
+  # Secrets preparation (the check template's design D1): validates the gate's
+  # inputs (the committed scan scope, the blocking flag, the baseline format)
+  # and computes the complete tool argv (SECRETS_SCAN_ARGS) into the contract
+  # dotenv consumed by the secrets job. Runs on the pinned Python image;
+  # failure prevents the secrets job from running. The baseline is the
+  # platform's diff base, declared here (design D5): empty on push events, so
+  # the scan covers the full history; an all-zero value is treated as no
+  # baseline as well. GitLab injects the dotenv contract natively; GitHub has
+  # no equivalent, so the contract travels as a named artifact (design D4).
+  secrets-prepare:
+    runs-on: ubuntu-24.04
+    container: python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+    env:
+      BASELINE_COMMIT: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Validate the gate's inputs and write its contract
+        run: PYTHONPATH=ci python3 -m gates.secrets
+      - name: Publish the contract artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: secrets-contract
+          path: reports/secrets.env
+          if-no-files-found: error
+
+  # Kingfisher over the changes since the baseline, offline (live validation
+  # disabled), through the execution wrapper: the wrapper consumes the argv
+  # the preparation computed and holds no validation of its own. The contract
+  # arrives as the named artifact and ci/load-contract.sh turns it into job
+  # variables — data, never sourced (design D4). Runs after the preparation
+  # job (needs guarantees ordering). Produces reports/kingfisher.sarif, kept
+  # even on failure.
+  #
+  # Measured fact (first real run, 2026-12-03): the runner cannot host the
+  # Kingfisher image as a job container — its container user cannot write the
+  # runner's file-commands directory (checkout dies with EACCES on
+  # save_state). So the job is the D3 runtime fallback, the grype-db shape:
+  # it runs on the pinned GitHub-hosted runner, loads the contract as data,
+  # and invokes the same digest-pinned image through the container runtime
+  # with the workspace mounted read-only, only the report directory mounted
+  # read-write over it, and the contract variables passed into the container
+  # by name.
+  secrets:
+    runs-on: ubuntu-24.04
+    needs: [secrets-prepare]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Download the preparation's contract
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: secrets-contract
+          path: reports
+      - name: Load the preparation's contract as data
+        run: ci/load-contract.sh reports/secrets.env
+      - name: Kingfisher secret scan
+        run: |
+          mkdir -p reports
+          chmod 0777 reports
+          # The image's ENTRYPOINT is the tool: cleared, so the wrapper runs
+          # in the image's shell (the twin of the GitLab entrypoint: [""]).
+          docker run --rm \
+            --entrypoint "" \
+            --volume "$PWD":/work:ro \
+            --volume "$PWD/reports":/work/reports \
+            --workdir /work \
+            --env SECRETS_SCAN_ARGS \
+            --env SECRETS_BLOCKING \
+            "ghcr.io/mongodb/kingfisher:2.6.0@sha256:6752e3542e7d9c5e72dfeac093c745e59ab2bd04bfdf59b1d8ae2915510a8111" \
+            sh -c 'ci/run-secrets.sh'
+      - name: Publish the SARIF evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: kingfisher-sarif
+          path: reports/kingfisher.sarif
+          if-no-files-found: ignore
+
+  # Prove every image is an immutable tag@sha256 (tool images, Dockerfile base
+  # images, and every image: line in both adapters and their includes). The
+  # stdlib-only Python gate runs on the pinned Python image, no Node install.
+  check-digests:
+    runs-on: ubuntu-24.04
+    container: python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Validate the pinned image identities
+        run: PYTHONPATH=ci python3 -m gates.check_digests
+
+  # Grype vulnerability-database prefetch for the supply-chain gate: downloads
+  # the database once per 18-hour window into .grypedb/ and shares it through
+  # the two caches (the release tarball keyed on the tool version file, the
+  # database under a fixed key — design D8). The pinned Alpine base is musl
+  # and ships no bash, so the runner cannot host it as a job container
+  # (design D3): the job runs on the pinned GitHub-hosted runner and executes
+  # the same digest-pinned image through the container runtime in one
+  # invocation that chains the committed scripts — the before_script/script
+  # pair — with the workspace mounted read-only and only the directories the
+  # job must write mounted read-write over it, so the scanner never writes
+  # into the project. It applies no severity threshold of its own: it only
+  # makes the database available, and its failure fails the run. No artifacts.
+  grype-db:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .tarball-cache
+          key: grype-release-${{ hashFiles('ci/tool-versions.list') }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .grypedb
+          key: grype-db
+      - name: Prefetch the Grype vulnerability database in the pinned image
+        run: |
+          # The container runs as the runner's own uid (measured: grype
+          # creates its database directory 700-root, which the runner-side
+          # cache tar cannot read) and installs grype through the writable
+          # bin mount — /usr/local/bin is empty in the pinned base and
+          # already on its PATH, so the wrapper finds the binary unchanged.
+          # The writable directories are pre-created runner-owned (measured:
+          # a cache-restore miss leaves no directory, and docker would
+          # create the mount point root-owned, unwritable by the runner uid).
+          mkdir -p reports .grypedb .tarball-cache .grype-bin
+          docker run --rm \
+            --entrypoint "" \
+            --user "$(id -u):$(id -g)" \
+            --volume "$PWD/.grype-bin":/usr/local/bin \
+            --volume "$PWD":/work:ro \
+            --volume "$PWD/reports":/work/reports \
+            --volume "$PWD/.grypedb":/work/.grypedb \
+            --volume "$PWD/.tarball-cache":/work/.tarball-cache \
+            --workdir /work \
+            --env GRYPE_DB_CACHE_DIR=.grypedb \
+            --env TARBALL_CACHE_DIR=.tarball-cache \
+            "alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6" \
+            sh -c 'ci/install-grype.sh && ci/grype-db.sh'
+
+  # IaC preparation (the check template's design D1): validates the committed
+  # ignore file and the blocking severities, and writes the contract dotenv
+  # consumed by the iac job. Runs on the pinned Python image; failure prevents
+  # the iac job from running. The configuration scan needs no vulnerability
+  # database. The contract travels as a named artifact (design D4).
+  iac-prepare:
+    runs-on: ubuntu-24.04
+    container: python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Validate the gate's inputs and write its contract
+        run: PYTHONPATH=ci python3 -m gates.iac
+      - name: Publish the contract artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: iac-contract
+          path: reports/iac.env
+          if-no-files-found: error
+
+  # Trivy IaC/config scan over the build and deployment configuration shipped
+  # with the build (Dockerfile, pipeline definitions, migration SQL), through
+  # the execution wrapper: every value comes from the preparation's contract,
+  # always quoted, loaded as data by ci/load-contract.sh (design D4). Runs
+  # after the preparation job (needs guarantees ordering), uses bundled checks
+  # (no database, no cache), and blocks on CRITICAL/HIGH findings that no
+  # ignore-file entry covers. The image's ENTRYPOINT is `trivy` — cleared so
+  # the script runs in sh. Produces reports/trivy-iac.sarif, kept even on
+  # failure.
+  iac:
+    runs-on: ubuntu-24.04
+    container:
+      image: aquasec/trivy:0.76.2@sha256:6fa071ef8daa2e58b90cbf1710bedca91adbb3bf98693533226f442035b836a6
+      options: --entrypoint ""
+    needs: [iac-prepare]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Download the preparation's contract
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: iac-contract
+          path: reports
+      - name: Load the preparation's contract as data
+        run: ci/load-contract.sh reports/iac.env
+      - name: Trivy configuration scan
+        run: ci/run-iac.sh
+      - name: Publish the SARIF evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: trivy-iac-sarif
+          path: reports/trivy-iac.sarif
+          if-no-files-found: ignore
