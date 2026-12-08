@@ -953,7 +953,16 @@ above the threshold), a finding a committed `not_affected` statement justifies
 stays outside the blocking set (it moves to `ignoredMatches`), and the source
 scan catalogues `pnpm-lock.yaml`, `package.json` and `requirements.txt` (the
 preparation adds `package.json` through `SYFT_SELECT_CATALOGERS` — the default
-directory cataloger is lockfile-only on syft 1.57.2). The trial:
+directory cataloger is lockfile-only on syft 1.57.2). Measured on the first
+run after the `grype-db` artifact handoff landed (2026-12-08): within the
+`dir:.` target the go-module binary cataloger also reads the modules linked
+into the scanner's own binary, so the scan scope excludes the job scratch
+directories the `sca` container itself creates — `.grype-bin/` (the writable
+bin mount), `.grypedb/` (the prefetched database) and `.tarball-cache/` (the
+release tarballs); without it the gate blocked on its own grype binary (a
+HIGH advisory with no fix version published). These are scan-scope
+exclusions only: vulnerability exclusions remain the committed VEX
+statements. The trial:
 
 ```sh
 # the pinned Grype (checksum-verified install) and the prefetched database

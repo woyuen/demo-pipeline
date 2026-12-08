@@ -34,14 +34,23 @@ chain the build stage exists to prove.
   verifiably in the cache dir, else the prefetch fails naming the empty
   cache; the poisoned entry self-heals when the check workflow's
   uncontended twin rewrites the shared entry.
+- Amend the SCA preparation's scan scope (measured fifth, on the first run
+  after the artifact handoff landed): the job's own tool directories
+  (`.grype-bin`, `.grypedb`, `.tarball-cache`) are excluded from the source
+  scan — within `dir:.` the go-module binary cataloger read the grype
+  binary's linked modules and the gate blocked on its own scanner (a HIGH
+  in the scanner binary with no fix version published). Scan-scope
+  exclusions only; the committed VEX statements remain the only
+  vulnerability exclusions.
 - Re-freeze both amendments in the parameterized wiring suite (the twin's
   restore and artifact publication, the consumers' artifact downloads, and
   the full-history checkouts of the diff-scoped tool jobs).
 - Update `README.md`: the prefetch-twin deviation names the artifact
   transport and the best-effort cache mechanics it avoids, and the measured
   accommodations gain the full-history checkout.
-- No gate logic, no wrapper, no product code, no new tool, no new image: the
-  amendments are adapter transport and checkout flags only.
+- No wrapper, no product code, no new tool, no new image: the amendments are
+  adapter transport, checkout flags, and — measured fifth — the SCA
+  preparation's scan scope (three never-source directories).
 
 ## Capabilities
 
@@ -67,8 +76,12 @@ runs did.
   split into restore + save with an owned key; `sast` checkout full-depth),
   `.github/workflows/check.yml` (`secrets` checkout full-depth),
   `test/gates/test_github_adapter_wiring.py` (the twin and diff-scope checks
-  re-frozen over both descriptors), `README.md`.
-- Reused unchanged: `ci/gates/`, `ci/run-*.sh`, `ci/install-grype.sh`,
+  re-frozen over both descriptors), `README.md`; measured amendment (run of
+  2026-12-08): `ci/gates/sca.py` (the `_EXCLUDED_DIRS` scan scope gains the
+  job's tool directories) and `test/gates/test_sca.py` (the contract
+  re-frozen over it).
+- Reused unchanged: `ci/gates/` except `sca.py` (measured above),
+  `ci/run-*.sh`, `ci/install-grype.sh`,
   `ci/load-contract.sh`, `ci/tool-images.env`, the pnpm scripts. The one
   wrapper amendment (`ci/grype-db.sh`) is measured above and is
   provider-agnostic; the same two `actions/cache` subactions
@@ -79,4 +92,5 @@ runs did.
   and SCA verdicts, their artifacts, and the 18-hour window are unchanged.
 - Out of scope: the `package` and `secure` stages on GitHub, GHCR/OIDC (the
   fixed boundary), the GitLab adapter (its single pipeline graph has no
-  cross-workflow race), and any change to gate logic or blocking policy.
+  cross-workflow race), the blocking policy, and any vulnerability
+  exclusion beyond the committed VEX statements.

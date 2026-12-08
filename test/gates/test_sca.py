@@ -122,11 +122,35 @@ def test_prepare_writes_the_contract_from_the_real_repository(tmp_path: Path) ->
             " --exclude ./dist/**"
             " --exclude ./coverage/**"
             " --exclude ./reports/**"
+            " --exclude ./.grype-bin/**"
+            " --exclude ./.grypedb/**"
+            " --exclude ./.tarball-cache/**"
             " -o json=reports/grype-sca.json"
             " -o sarif=reports/grype-sca.sarif"
         ),
         "SCA_SELECT_CATALOGERS": "+javascript-package-cataloger",
     }
+
+
+def test_prepare_excludes_the_jobs_own_tool_directories(sandbox: Path) -> None:
+    """The measured amendment (run of 2026-12-08): the scan target `dir:.`
+    includes the scratch directories the job itself creates, and the
+    go-module binary cataloger reads the grype binary's linked modules —
+    the gate blocked on its own scanner (GHSA-8r27-38ww high in
+    .grype-bin/grype, no fix version published). The job scratch directories
+    are never repository source and are excluded from the scan scope."""
+    values = sca.prepare(
+        sandbox,
+        {
+            "GRYPE_DB_CACHE_DIR": str(sandbox / "cache"),
+            "VEX_FILE": str(sandbox / "vex.json"),
+        },
+        sandbox / "reports" / "sca.env",
+    )
+    argv = values["SCA_ARGS"]
+    assert "--exclude ./.grype-bin/**" in argv
+    assert "--exclude ./.grypedb/**" in argv
+    assert "--exclude ./.tarball-cache/**" in argv
 
 
 def test_prepare_passes_a_relative_vex_file_through(

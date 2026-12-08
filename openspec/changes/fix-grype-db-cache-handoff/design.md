@@ -49,7 +49,8 @@ already pinned in both workflows.
 - The 18-hour cross-run reuse survives: a fresh shared entry still makes the
   twin a restore-plus-early-exit and the consumers read it.
 - The pull-request diff bases resolve in the tool jobs' containers.
-- No gate logic, wrapper, or product change; the suite re-freezes both forms.
+- No wrapper or product change; the suite re-freezes both forms. The one
+  gate-logic amendment is the measured D5 scan scope (below).
 
 **Non-Goals**
 
@@ -150,6 +151,33 @@ non-conforming mutation. The delta spec amends the per-workflow-prefetch and
 diff-scoped-baseline requirements with the deterministic-handoff and
 full-history scenarios; the README's twin deviation names the owned save key
 and the fallback.
+
+### D5. The scan never catalogues the jobs' own tool directories
+
+The first real run after the artifact handoff landed measured a fifth fact:
+the scan passed the preparation and then blocked on findings located in the
+scanner's own binary — the SARIF named `/.grype-bin/grype` with
+`stdlib@go1.27.3` (medium), `github.com/blakesmith/ar` (high, no fix version
+published) and the same package (low). The scan target `dir:.` covers the
+whole workspace, and the job itself creates the scratch directories inside
+it: `.grype-bin` (the writable bin mount the pinned Alpine image installs
+grype through), `.grypedb` (the prefetched database) and `.tarball-cache`
+(the release tarballs). Within it, syft's go-module binary cataloger reads
+the modules linked into the grype binary, so the gate blocked on its own
+scanner — a tool, not the product's committed dependency graph.
+
+The fix rides the preparation's existing scan-scope policy
+(`ci/gates/sca.py` `_EXCLUDED_DIRS`, the same class as `.semgrep-cache*`):
+the three directories are excluded from the scan. *Rejected:* a VEX
+statement justifying the finding (the high advisory publishes no fix
+version, so no `not_affected` statement can honestly name a fix, and the
+finding is real — in the tool, not the product); pinning an older grype
+without the linked advisory (weakening the gate to go green); relying on
+`.gitignore` (the scan scope is the preparation's explicit policy, and the
+scratch directories are created at job time, not tracked state). The
+exclusions are scan scope only: the committed VEX statements remain the
+only vulnerability exclusions, and the gate's blocking policy is
+unchanged.
 
 ## Risks / Trade-offs
 

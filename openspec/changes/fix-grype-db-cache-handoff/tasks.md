@@ -23,4 +23,21 @@ a check; every `ci/` gate file stays byte-identical throughout.
 
 ## 4. Integration observation (CI-only wiring)
 
-- [ ] 4.1 The operator pushes the branch and one real GitHub run is observed: on a pull request, `sast` resolves its diff base and scans the changes since it; `sca-prepare` reads the database its own run's twin produced — including on a run where the check workflow's twin races the same shared key; the evidence artifacts remain downloadable. If the platform measures a different behavior, record the fact as an amendment and re-freeze it in the wiring tests.
+- [ ] 4.1 The operator pushes the branch and one real GitHub run is observed: on a pull request, `sast` resolves its diff base and scans the changes since it; `sca-prepare` reads the database its own run's twin produced — including on a run where the check workflow's twin races the same shared key; the evidence artifacts remain downloadable. If the platform measures a different behavior, record the fact as an amendment and re-freeze it in the wiring tests. *Measured (run of 2026-12-08): the artifact handoff held — `sca-prepare` validated the twin's database and `sca` ran — but the scan blocked on findings located in the scanner's own binary (`/.grype-bin/grype`), amended as section 5.*
+
+## 5. Measured amendment: the scan never catalogues the jobs' own tool directories
+
+The real run measured a fifth fact (design D5): the scan's `dir:.` target
+includes the scratch directories the job itself creates (`.grype-bin`, the
+writable bin mount; `.grypedb`; `.tarball-cache`), and the go-module binary
+cataloger reads the grype binary's linked modules — `stdlib@go1.27.3`
+(medium), `github.com/blakesmith/ar` (high, no fix version published; low) —
+so the gate blocked on its own scanner. The exclusions are the preparation's
+scan-scope policy (`ci/gates/sca.py` `_EXCLUDED_DIRS`, the same class as
+`.semgrep-cache*`), not vulnerability exclusions: the committed VEX
+statements remain the only vulnerability exclusions. A VEX statement cannot
+justify the high finding (no fix version exists), and pinning an older
+grype would weaken the gate; the directories are never repository source.
+
+- [x] 5.1 Red-green the SCA gate suite: the contract's `SCA_ARGS` excludes the job scratch directories (`.grype-bin`, `.grypedb`, `.tarball-cache`) — the check fails against the committed preparation, then the `_EXCLUDED_DIRS` amendment turns it green. Verify: `pnpm test:py` red then green, `pnpm lint:py`.
+- [x] 5.2 Record the amendment in the proposal (What Changes, Impact), the design (D5), and the README's SCA verification section; whole-suite check: `pnpm lint`, `pnpm lint:py`, `pnpm typecheck`, `pnpm test`, `pnpm build`, `pnpm test:py` all green — report the real output of each.
