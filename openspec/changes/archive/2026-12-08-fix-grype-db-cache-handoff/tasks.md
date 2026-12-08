@@ -23,7 +23,7 @@ a check; every `ci/` gate file stays byte-identical throughout.
 
 ## 4. Integration observation (CI-only wiring)
 
-- [ ] 4.1 The operator pushes the branch and one real GitHub run is observed: on a pull request, `sast` resolves its diff base and scans the changes since it; `sca-prepare` reads the database its own run's twin produced — including on a run where the check workflow's twin races the same shared key; the evidence artifacts remain downloadable. If the platform measures a different behavior, record the fact as an amendment and re-freeze it in the wiring tests. *Measured (run of 2026-12-08): the artifact handoff held — `sca-prepare` validated the twin's database and `sca` ran — but the scan blocked on findings located in the scanner's own binary (`/.grype-bin/grype`), amended as section 5.*
+- [x] 4.1 The operator pushes the branch and one real GitHub run is observed: on a pull request, `sast` resolves its diff base and scans the changes since it; `sca-prepare` reads the database its own run's twin produced — including on a run where the check workflow's twin races the same shared key; the evidence artifacts remain downloadable. If the platform measures a different behavior, record the fact as an amendment and re-freeze it in the wiring tests. *Measured (run of 2026-12-08): the artifact handoff held — `sca-prepare` validated the twin's database and `sca` ran — but the scan blocked on findings located in the scanner's own binary (`/.grype-bin/grype`), amended as section 5. Measured (run after the section-5 amendment): the gates run green end to end — operator confirmation, 2026-12-08.*
 
 ## 5. Measured amendment: the scan never catalogues the jobs' own tool directories
 
