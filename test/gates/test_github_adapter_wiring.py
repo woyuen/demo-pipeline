@@ -1122,15 +1122,45 @@ PACKAGE_WORKFLOW = WorkflowDescriptor(
     template_path=REPO_ROOT / "ci" / "templates" / "package.yml",
     checks=FRAME_CHECKS + PARITY_CHECKS + EVIDENCE_CHECKS,
     node_jobs=(),
-    # The pinned image the container-hosted job runs (the GitLab template's
-    # image per job): the literal reference, since the platform rejects the
-    # env context in jobs.<id>.container.image.
-    container_images={"docker-build": "BUILDAH_IMAGE"},
-    # The buildah image's entrypoint is buildah: the container-hosted job
-    # clears it — the twin of the GitLab adapter's `entrypoint: [""]`.
-    entrypoint_jobs=("docker-build",),
+    # The buildah image's entrypoint is buildah: the runtime fallback clears
+    # it — the twin of the GitLab adapter's `entrypoint: [""]`.
+    entrypoint_jobs=(),
     baseline_job="",
-    fallbacks={},
+    container_images={},
+    fallbacks={
+        # Measured (first real run, 2026-12-08, and reproduced locally): the
+        # runner's Docker confinement refuses buildah's user-namespace setup
+        # inside the job container (unshare(CLONE_NEWUSER): Operation not
+        # permitted) — the D4 container: form is dead. The measured fallback
+        # (design D4): the pinned image invoked through the container runtime
+        # on the runner, entrypoint cleared, the workspace mounted read-only
+        # and only the report directory read-write over it, the registry
+        # variables passed in by name. The measured accommodation: the two
+        # security options — seccomp=unconfined alone is still refused; the
+        # pair lets buildah's user-namespace setup through (the local
+        # reproduction measured the minimal pair; the real run froze it).
+        "docker-build": Fallback(
+            image="BUILDAH_IMAGE",
+            mounts=(
+                '--volume "$PWD":/work:ro',
+                '--volume "$PWD/reports":/work/reports',
+            ),
+            envs=(
+                "--env CI_REGISTRY",
+                "--env CI_REGISTRY_IMAGE",
+                "--env CI_REGISTRY_USER",
+                "--env CI_REGISTRY_PASSWORD",
+                "--env STORAGE_DRIVER",
+                "--env BUILDAH_ISOLATION",
+            ),
+            script="ci/run-docker-build.sh",
+            requires=(
+                "mkdir -p reports",
+                "--security-opt seccomp=unconfined",
+                "--security-opt apparmor=unconfined",
+            ),
+        ),
+    },
     contracts={},
     sarif={},
     # The one job-scoped write (design D6): packages: write is valid on the
@@ -1143,6 +1173,9 @@ PACKAGE_WORKFLOW = WorkflowDescriptor(
     },
     frame_sample="docker-build",
     container_sample="docker-build",
+    fallback_sample="docker-build",
+    chain_sample="docker-build",
+    envs_sample="docker-build",
     policy_sample="docker-build",
     install_sample="docker-build",
     digest_sample="docker-build",
@@ -1512,6 +1545,9 @@ def test_an_inlined_tool_flag_is_refused(descriptor: WorkflowDescriptor) -> None
 @pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
 def test_a_bare_tag_container_image_is_refused(descriptor: WorkflowDescriptor) -> None:
     _enforces(_check_hosting, descriptor)
+    variable = descriptor.container_images.get(descriptor.container_sample)
+    if variable is None:
+        pytest.skip(f"{descriptor.name}: the sample job is a runtime fallback")
     doc = _mutated(descriptor)
     pinned = _pinned_images()[descriptor.container_images[descriptor.container_sample]]
     doc["jobs"][descriptor.container_sample]["container"] = pinned.split("@")[0]
@@ -1525,7 +1561,9 @@ def test_an_env_context_container_is_refused(descriptor: WorkflowDescriptor) -> 
     the env context in jobs.<id>.container.image — the adapter must not ship
     it, whatever the expression references."""
     _enforces(_check_hosting, descriptor)
-    variable = descriptor.container_images[descriptor.container_sample]
+    variable = descriptor.container_images.get(descriptor.container_sample)
+    if variable is None:
+        pytest.skip(f"{descriptor.name}: the sample job is a runtime fallback")
     doc = _mutated(descriptor)
     doc["jobs"][descriptor.container_sample]["container"] = f"${{ env.{variable} }}"
     defects = _defects(descriptor, doc)
@@ -1535,6 +1573,9 @@ def test_an_env_context_container_is_refused(descriptor: WorkflowDescriptor) -> 
 @pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
 def test_a_drifted_container_literal_is_refused(descriptor: WorkflowDescriptor) -> None:
     _enforces(_check_hosting, descriptor)
+    variable = descriptor.container_images.get(descriptor.container_sample)
+    if variable is None:
+        pytest.skip(f"{descriptor.name}: the sample job is a runtime fallback")
     doc = _mutated(descriptor)
     pinned = _pinned_images()[descriptor.container_images[descriptor.container_sample]]
     doc["jobs"][descriptor.container_sample]["container"] = (
@@ -1560,6 +1601,8 @@ def test_a_tool_entrypoint_container_that_keeps_the_entrypoint_is_refused(
 @pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
 def test_a_job_without_a_pinned_image_is_refused(descriptor: WorkflowDescriptor) -> None:
     _enforces(_check_hosting, descriptor)
+    if descriptor.container_sample not in descriptor.container_images:
+        pytest.skip(f"{descriptor.name}: the sample job is a runtime fallback")
     doc = _mutated(descriptor)
     doc["jobs"][descriptor.container_sample]["container"] = None
     defects = _defects(descriptor, doc)
@@ -1593,6 +1636,8 @@ def test_a_chained_pair_broken_out_of_the_container_is_refused(
     if name not in descriptor.fallbacks:
         pytest.skip(f"{descriptor.name}: no runtime fallback job")
     script = descriptor.fallbacks[name].script
+    if " && " not in script:
+        pytest.skip(f"{descriptor.name}: the fallback chains a single script")
     doc = _mutated(descriptor)
     for step in doc["jobs"][name]["steps"]:
         if "docker" in str(step.get("run", "")):
