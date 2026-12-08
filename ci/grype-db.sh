@@ -32,7 +32,19 @@ max_age=64800  # 18 hours, in seconds: a daily pipeline downloads once.
 mkdir -p "$cache_dir"
 now=$(date +%s)
 fetched=0
-if [ -f "$stamp" ]; then
+# A stamp is not a database. The cache transports are best-effort: a
+# directory holding the stamp alone (a partial restore, or a save a failed
+# consumer job's post-step still wrote — measured on GitHub Actions,
+# 2026-12-04) must not pass as fresh, or the gate consumes an empty cache
+# while the prefetch reports success. A cache directory with no file besides
+# the stamp is therefore as good as no stamp.
+db_present=false
+for entry in "$cache_dir"/*; do
+  if [ -e "$entry" ]; then
+    db_present=true
+  fi
+done
+if [ -f "$stamp" ] && [ "$db_present" = true ]; then
   fetched=$(cat "$stamp" 2>/dev/null || true)
   case $fetched in
     '' | *[!0-9]*) fetched=0 ;;  # a corrupt stamp is as good as none
@@ -46,6 +58,22 @@ fi
 
 if ! grype db update; then
   echo "grype-db: downloading the vulnerability database failed" >&2
+  exit 1
+fi
+# A zero exit is not a database. Measured (GitHub Actions, 2026-12-04): the
+# update can report success without leaving one — its 'no update available'
+# path writes nothing — and the wrapper that trusted the exit code wrote the
+# stamp and reported success on an empty cache. Exit 0 must mean the
+# database is in the cache dir: verified here, before the stamp, fail-closed
+# naming the empty cache.
+db_present=false
+for entry in "$cache_dir"/*; do
+  if [ -e "$entry" ]; then
+    db_present=true
+  fi
+done
+if [ "$db_present" != true ]; then
+  echo "grype-db: the update exited 0 but left no database in '$cache_dir'" >&2
   exit 1
 fi
 date +%s >"$stamp"

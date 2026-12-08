@@ -509,6 +509,9 @@ Scheduling SHALL be driven by declared dependencies: every job SHALL declare
 its needs, a job SHALL start when every job it needs has succeeded, and no job
 SHALL wait for a job it does not need. The image build chain SHALL start at
 pipeline start, so the image is staged while the analysis gates still run.
+On GitHub Actions each workflow file is its own scheduling universe — one
+workflow per GitLab stage — and a workflow whose jobs consume the
+vulnerability database declares the prefetch within itself.
 
 #### Scenario: Unrelated jobs run in parallel
 - **WHEN** the pipeline starts with the cheap gates, the analysis gates, and the image build chain all pending
@@ -525,11 +528,11 @@ pipeline start, so the image is staged while the analysis gates still run.
 
 #### Scenario: Every job has a stage
 - **WHEN** the pipeline files are parsed
-- **THEN** every declared job names one of the declared stages and no job is left in a default stage
+- **THEN** every job declared by the GitLab adapter names one of the declared stages and no job is left in a default stage, and every job declared by a GitHub workflow belongs to the one stage that workflow mirrors
 
 #### Scenario: The Grype prefetch precedes the supply-chain job
 - **WHEN** the pipeline graph is inspected
-- **THEN** the `grype-db` prefetch job is a declared need of the dependency-scan preparation and of the supply-chain matcher preparation
+- **THEN** the `grype-db` prefetch job is a declared need of the dependency-scan preparation and of the supply-chain matcher preparation — on GitLab through the single pipeline graph, on GitHub through the prefetch each consuming workflow declares as a need within itself
 
 ### Requirement: Implemented gate jobs
 
@@ -606,9 +609,12 @@ The secret scan and the static analysis SHALL be limited to changes since
 the merge request diff base when the platform provides one; the provider
 adapter SHALL inject it as `BASELINE_COMMIT` through a declared job
 variable on the gates' preparation jobs, and the tool jobs' scripts SHALL
-be bare wrapper calls. When no diff base resolves, the scans SHALL cover
-the full history (secrets) or the whole tree (analysis). An empty or
-all-zero value SHALL be treated as no baseline.
+be bare wrapper calls. The tool jobs of the diff-scoped gates SHALL check
+out the full history, so the platform's diff base exists in the fetched
+history and the tools' own baseline handling can resolve it. When no diff
+base resolves, the scans SHALL cover the full history (secrets) or the
+whole tree (analysis). An empty or all-zero value SHALL be treated as no
+baseline.
 
 #### Scenario: Merge request uses the diff base
 - **WHEN** the pipeline runs for a merge request
@@ -621,6 +627,10 @@ all-zero value SHALL be treated as no baseline.
 #### Scenario: All-zero commit id is never a baseline
 - **WHEN** the platform would supply an all-zero commit id
 - **THEN** the preparation treats it as no baseline and the gate scans everything rather than using an invalid reference
+
+#### Scenario: The diff base is present in the tool jobs' checkout
+- **WHEN** the tool jobs of the diff-scoped gates check out
+- **THEN** each fetches the full history, and a pull request's baseline commit object is resolvable by the tool's own baseline handling
 
 ### Requirement: Report artifacts are published
 The secret and analysis jobs SHALL publish their SARIF reports
@@ -730,10 +740,11 @@ vulnerability exclusions are the committed VEX statements the scanner applies.
 
 ### Requirement: Vulnerability database is prefetched once and cached for 18 hours
 
-The pipeline SHALL run one database prefetch job ahead of the vulnerability
-gates that downloads the Grype vulnerability database and caches the result for
-at most 18 hours, so the database is downloaded only when the cache entry is
-older than that window or missing. Both Grype gates — the dependency scan and
+The pipeline SHALL run a database prefetch job ahead of the vulnerability
+gates — one per pipeline run on GitLab, one per workflow run on GitHub, both
+consuming the same cache entry — that downloads the Grype vulnerability
+database and caches the result for at most 18 hours, so the database is
+downloaded only when the cache entry is older than that window or missing. Both Grype gates — the dependency scan and
 the supply-chain matcher — SHALL consume the prefetched cache and SHALL NOT
 download a database themselves. The configuration scan is unaffected and does
 not consume the vulnerability database.
@@ -753,6 +764,10 @@ not consume the vulnerability database.
 #### Scenario: The matcher consumes the prefetched cache
 - **WHEN** the supply-chain matcher runs after the prefetch job
 - **THEN** it reads the database from the prefetched cache location and downloads nothing
+
+#### Scenario: The per-workflow prefetch reuses the shared cache
+- **WHEN** a workflow's prefetch job runs while a cache entry younger than 18 hours already exists
+- **THEN** that prefetch performs no download and its consuming gates read the shared cached database
 
 #### Scenario: Failed prefetch fails closed
 - **WHEN** the prefetch job cannot produce a usable database, or a consuming gate is handed a cache location that holds none
@@ -993,8 +1008,89 @@ even on failure.
 - **WHEN** the secrets gate exits its findings code in its record mode with a written report
 - **THEN** the `secrets` job passes and `reports/kingfisher.sarif` is published as an artifact, while a Kingfisher scan error, or a findings exit with no report, fails the job
 
+### Requirement: The GitHub build workflow mirrors the GitLab build stage
+The repository SHALL ship a GitHub Actions workflow mirroring the GitLab
+adapter's build stage: one job per build-stage job (`build`, `test`,
+`gate-logic`, `sast-prepare`, `sast`, `sca-prepare`, `sca`), each running the
+identical command its GitLab counterpart runs, scheduled by the same
+dependency edges, with its evidence published even on failure.
+
+#### Scenario: Job-for-job command parity
+- **WHEN** the workflow is compared job by job with the GitLab build-stage template
+- **THEN** every job's command is the identical pnpm script, gate-module call through the pinned interpreter, or committed `ci/` wrapper, and no tool flag, severity threshold, or exit-code mapping is written inline in the workflow
+
+#### Scenario: Scheduling mirrors the needs graph
+- **WHEN** the workflow files are parsed
+- **THEN** each gate job needs exactly its preparation job and no other, the dependency-scan preparation additionally needs the workflow's own prefetch job, and every job without an upstream dependency starts at run start, exactly as the GitLab `needs:` graph declares
+
+#### Scenario: A failed preparation prevents its tool job
+- **WHEN** a preparation job (`sast-prepare`, `sca-prepare`) exits non-zero
+- **THEN** the gate job that needs it never runs and the workflow run fails
+
+#### Scenario: A blocking SAST verdict fails the run
+- **WHEN** the SAST pass exits 1 (a finding the committed blocking configuration flags)
+- **THEN** the `sast` job fails, the workflow run fails, and `reports/semgrep.sarif` is still published as an artifact
+
+#### Scenario: A clean SAST pass reports without failing
+- **WHEN** the SAST pass exits 0 (no finding within the diff-scoped baseline)
+- **THEN** the `sast` job passes and `reports/semgrep.sarif` is published as an artifact, while a Semgrep error (exit 2 or above) fails the job
+
+#### Scenario: A blocking SCA verdict fails the run
+- **WHEN** the SCA pass exits 2 (a CRITICAL/HIGH dependency finding no committed VEX statement justifies)
+- **THEN** the `sca` job fails, the workflow run fails, and `reports/grype-sca.json` and `reports/grype-sca.sarif` are still published as artifacts
+
+#### Scenario: A non-blocking SCA verdict reports without failing
+- **WHEN** the SCA pass exits 0 with findings below the blocking severity (MEDIUM/LOW)
+- **THEN** the `sca` job passes and both reports are published as artifacts, while a scan error, or a blocking exit with no report written, fails the job
+
+### Requirement: The vulnerability-database prefetch is declared per workflow
+On GitHub Actions a job's dependencies SHALL be declared within its own
+workflow. Every workflow whose jobs consume the vulnerability database SHALL
+declare the database prefetch as a need within that workflow, so the prefetch
+precedes the consuming preparations exactly as the single-pipeline graph does
+on GitLab. The prefetch SHALL restore the shared cache entry and SHALL
+publish the database it produced as a named, run-scoped artifact — failing
+closed when it produced none — and its consuming jobs SHALL download that
+artifact by name. The same-run handoff SHALL NOT depend on the platform's
+best-effort cache: a reservation race between two workflows' prefetch jobs, a
+save skipped for an existing entry outside the run's restore scope, or a
+failed save SHALL NOT leave the consuming gates without the database the same
+run's prefetch produced.
+
+#### Scenario: The prefetch is a declared need within the workflow
+- **WHEN** the build workflow's dependency graph is inspected
+- **THEN** the dependency-scan preparation needs the workflow's own prefetch job, and the scan job needs both that prefetch and its preparation
+
+#### Scenario: A failed prefetch fails the workflow closed
+- **WHEN** the workflow's prefetch job fails
+- **THEN** the dependency-scan preparation and the scan job never run and the workflow run fails
+
+#### Scenario: The twin prefetch is transport only
+- **WHEN** the workflow's prefetch job is inspected
+- **THEN** it runs the identical prefetch script the check workflow's job runs, holds no severity threshold or other gate policy of its own, and applies no verdict
+
+#### Scenario: The same-run handoff is deterministic
+- **WHEN** the workflow's prefetch job has produced a database, whatever the shared cache entry's state (never written, being written by the other workflow's prefetch, existing outside the run's restore scope, or its save failed)
+- **THEN** the consuming preparations and the scan read that database — the prefetch publishes it as a run-scoped artifact the consumers download by name
+
+#### Scenario: A prefetch that produced no database fails closed
+- **WHEN** the prefetch's database directory holds no file at publication time
+- **THEN** the artifact upload fails the prefetch job, and the consuming gates never run on a missing database
+
+#### Scenario: A stamp without a database is treated as missing
+- **WHEN** the prefetch's cache location holds a fresh stamp and no database file (a partial restore, or a save a failed consumer job's post-step still wrote)
+- **THEN** the prefetch downloads the database instead of passing the empty cache on — the stamp is not the database
+
+#### Scenario: An update that leaves no database fails closed
+- **WHEN** the update exits 0 without leaving a database file in the cache location (its 'no update available' path writes nothing)
+- **THEN** the prefetch fails naming the empty cache, writes no stamp, and reports success only when the database is verifiably there
+
+#### Scenario: A fresh shared entry still skips the download
+- **WHEN** the prefetch's restore finds a shared cache entry younger than 18 hours
+- **THEN** the prefetch performs no download and publishes the shared cached database as its artifact, and its consuming gates read it
+
 ### Requirement: The workflow token is least-privilege and fork-safe
-The workflow SHALL grant its run token least privilege: workflow-level
+Every GitHub workflow SHALL grant its run token least privilege: workflow-level
 `contents: read` and no other scope at workflow or job level. It SHALL
 trigger only on push and pull_request events, SHALL NOT use
 `pull_request_target`, and SHALL reference no repository secret, so a
@@ -1072,15 +1168,17 @@ decision.
 
 ### Requirement: GitHub adapter wiring is enforced by hermetic tests
 A hermetic test suite SHALL parse the workflow files and enforce the
-adapter contract: job-for-job parity with the GitLab check template,
-single-command gate steps, env-image parity with the pinned file,
-least-privilege permissions, the declared baseline variable on the
-diff-scoped preparation, and the concurrency declaration.
+adapter contract: job-for-job parity with the GitLab template each workflow
+mirrors (the check template for the check workflow, the build template for
+the build workflow), single-command gate steps, env-image parity with the
+pinned file, least-privilege permissions, the declared baseline variable on
+the diff-scoped preparation, the prefetch needs of the database consumers,
+and the concurrency declaration.
 
 #### Scenario: The suite passes offline against the committed files
 - **WHEN** the suite runs with outbound network unavailable
 - **THEN** it passes while the workflow files conform to the adapter contract
 
 #### Scenario: A non-conforming workflow fails the suite
-- **WHEN** the suite's checks run against a deliberately non-conforming sample (a job that inlines a tool flag, a bare-tag container reference, a write permission, a preparation missing its declared baseline variable)
+- **WHEN** the suite's checks run against a deliberately non-conforming sample (a job that inlines a tool flag, a bare-tag container reference, a write permission, a preparation missing its declared baseline variable, a database consumer missing its prefetch need)
 - **THEN** the suite fails naming the defect

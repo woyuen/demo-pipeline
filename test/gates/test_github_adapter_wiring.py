@@ -1,38 +1,35 @@
-"""The GitHub adapter wiring (design D10, add-github-actions-check-pipeline):
-the twin of test_adapter_wiring.py for the second provider.
+"""The GitHub adapter wiring (design D9, add-github-actions-build-pipeline):
+the hermetic suite over the provider's workflow files — the twin of
+test_adapter_wiring.py for the second provider.
 
-The workflow is parsed with PyYAML (pinned in requirements.txt) and every
-check runs against the parsed document and the GitLab check template it
-mirrors. Each check is also exercised on an in-memory non-conforming mutation
-of the committed workflow, so a weakening of one check cannot hide behind the
-others.
+Each workflow is described by a descriptor: the workflow file, the GitLab
+template it mirrors, and the job-set, image, handoff, and evidence data the
+adapter contract fixes. The checks are shared functions over (descriptor,
+parsed document); each descriptor lists the checks it enforces, so the suite
+grows with the workflow it freezes. Every check is also exercised on an
+in-memory non-conforming mutation of the committed workflow, so a weakening
+of one check cannot hide behind the other document.
 """
 
 import copy
 import re
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-WORKFLOW = REPO_ROOT / ".github" / "workflows" / "check.yml"
-TEMPLATE = REPO_ROOT / "ci" / "templates" / "check.yml"
 PINNED = REPO_ROOT / "ci" / "tool-images.env"
-
-JOBS = (
-    "lint",
-    "secrets-prepare",
-    "secrets",
-    "check-digests",
-    "grype-db",
-    "iac-prepare",
-    "iac",
-)
 POLICY_TOKENS = ("--fail-on", "--severity", "--exit-code", "--hard-fail-on")
 PINNED_RUNNER = "ubuntu-24.04"
 
+Check = Callable[[Any, dict], list[str]]
+
 # The dependency-install commands a non-Node job must never run (the frozen
-# install is the Node job's alone). The tokens are spelled in pieces: the SAST
+# install is the Node jobs' alone). The tokens are spelled in pieces: the SAST
 # rule `use-frozen-lockfile-npm` flags any bare 'npm'-then-'install' phrase in
 # the scanned sources — this checker's own included — and here the phrase is
 # data, not an invocation.
@@ -48,13 +45,13 @@ def _node_install(run: str) -> bool:
 # --- the parsed documents -----------------------------------------------------
 
 
-def _workflow() -> dict:
+def _workflow(descriptor: "WorkflowDescriptor") -> dict:
     """The committed workflow (the suite fails while the file is absent)."""
-    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    return yaml.safe_load(descriptor.workflow_path.read_text(encoding="utf-8"))
 
 
-def _template_jobs() -> dict[str, dict]:
-    doc = yaml.safe_load(TEMPLATE.read_text(encoding="utf-8")) or {}
+def _template_jobs(descriptor: "WorkflowDescriptor") -> dict[str, dict]:
+    doc = yaml.safe_load(descriptor.template_path.read_text(encoding="utf-8")) or {}
     return {
         name: job for name, job in doc.items() if isinstance(job, dict) and "script" in job
     }
@@ -93,10 +90,93 @@ def _checkouts(job: dict) -> list[dict]:
     ]
 
 
+# --- the descriptor data -------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Fallback:
+    """The D3 runtime fallback shape of one job: the pinned env entry the job
+    invokes through the container runtime, the mounts (the workspace
+    read-only, only the writable directories read-write over it), the
+    variables passed into the container by name, the committed scripts
+    chained in one invocation, and the measured accommodations."""
+
+    image: str
+    mounts: tuple[str, ...]
+    envs: tuple[str, ...]
+    script: str
+    requires: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Contract:
+    """One preparation -> consumer handoff (design D4): the artifact name,
+    the contract path, the consuming job, and the wrapper it runs."""
+
+    artifact: str
+    path: str
+    consumer: str
+    wrapper: str
+
+
+@dataclass(frozen=True)
+class DbHandoff:
+    """The measured twin -> consumer database transport (design D1, D2 of
+    fix-grype-db-cache-handoff): the twin restores the shared cache entry
+    (prefix fallback) for the 18-hour skip-download and publishes the
+    database it produced as the named, run-scoped artifact — a transport that
+    cannot be raced, skipped, scoped or evicted, the same mechanism the
+    contract handoffs use; the consumers download it by name. The twin
+    carries no cache save of its own: the check workflow's twin maintains the
+    shared entry, and a lost save now costs only a redundant download."""
+
+    restore_key: str
+    restore_fallback: str
+    artifact: str
+
+
+@dataclass(frozen=True)
+class WorkflowDescriptor:
+    """One GitHub workflow and the adapter contract it must satisfy: the
+    GitLab template it mirrors, the image, handoff, and evidence data, the
+    checks it enforces, and the anchor jobs of its non-conforming samples."""
+
+    name: str
+    workflow_path: Path
+    template_path: Path
+    checks: tuple[Check, ...]
+    node_jobs: tuple[str, ...]
+    container_images: Mapping[str, str]
+    fallbacks: Mapping[str, Fallback]
+    contracts: Mapping[str, Contract]
+    sarif: Mapping[str, tuple[str, ...]]
+    extra_jobs: tuple[str, ...] = ()
+    baseline_job: str = ""
+    entrypoint_jobs: tuple[str, ...] = ()
+    prefetch_twin: str = ""
+    prefetch_needs: Mapping[str, tuple[str, ...]] | None = None
+    db_handoff: DbHandoff | None = None
+    db_handoff_consumers: tuple[str, ...] = ()
+    full_history_jobs: tuple[str, ...] = ()
+    # The anchors of the non-conforming samples: the jobs the in-memory
+    # mutations are exercised on.
+    frame_sample: str = ""
+    container_sample: str = ""
+    fallback_sample: str = ""
+    chain_sample: str = ""
+    envs_sample: str = ""
+    user_sample: str = ""
+    contract_sample: str = ""
+    policy_sample: str = ""
+    install_sample: str = ""
+    entrypoint_sample: str = ""
+    sarif_sample: str = ""
+
+
 # --- the frame checks (design D6, and the scheduling contract) -----------------
 
 
-def _check_permissions(doc: dict) -> list[str]:
+def _check_permissions(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
     defects = []
     if doc.get("permissions") != {"contents": "read"}:
         defects.append(
@@ -109,7 +189,7 @@ def _check_permissions(doc: dict) -> list[str]:
     return defects
 
 
-def _check_triggers(doc: dict) -> list[str]:
+def _check_triggers(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
     triggers = _triggers(doc)
     if isinstance(triggers, dict | list):
         keys = set(triggers)
@@ -126,14 +206,14 @@ def _check_triggers(doc: dict) -> list[str]:
     return defects
 
 
-def _check_no_secrets_context(doc: dict) -> list[str]:
+def _check_no_secrets_context(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
     for text in _walk_strings(doc):
         if "${{ secrets." in text:
             return ["secrets: the workflow must reference no repository secret"]
     return []
 
 
-def _check_concurrency(doc: dict) -> list[str]:
+def _check_concurrency(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
     concurrency = doc.get("concurrency") or {}
     defects = []
     if concurrency.get("group") != "${{ github.workflow }}-${{ github.ref }}":
@@ -146,7 +226,7 @@ def _check_concurrency(doc: dict) -> list[str]:
     return defects
 
 
-def _check_runner(doc: dict) -> list[str]:
+def _check_runner(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
     defects = []
     for name, job in doc.get("jobs", {}).items():
         if job.get("runs-on") != PINNED_RUNNER:
@@ -157,7 +237,7 @@ def _check_runner(doc: dict) -> list[str]:
     return defects
 
 
-def _check_actions_pinned(doc: dict) -> list[str]:
+def _check_actions_pinned(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
     defects = []
     for name, job in doc.get("jobs", {}).items():
         for step in _steps(job):
@@ -170,7 +250,7 @@ def _check_actions_pinned(doc: dict) -> list[str]:
     return defects
 
 
-def _check_checkouts(doc: dict) -> list[str]:
+def _check_checkouts(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
     defects = []
     for name, job in doc.get("jobs", {}).items():
         checkouts = _checkouts(job)
@@ -180,6 +260,25 @@ def _check_checkouts(doc: dict) -> list[str]:
             if checkout.get("with", {}).get("persist-credentials") is not False:
                 defects.append(
                     f"checkout: job '{name}' must set 'persist-credentials: false'"
+                )
+    return defects
+
+
+def _check_full_history(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
+    """The diff-scoped tool jobs' checkouts carry the full history (design D3
+    of fix-grype-db-cache-handoff): the platform's diff base must exist in the
+    fetched history for the tools' own baseline handling — semgrep's
+    --baseline-commit and kingfisher's --since-commit resolve it through git
+    inside the container, and the default shallow checkout lacks the object
+    (measured: the SARIF's silent `git cat-file -e <base-sha>` exit 1)."""
+    defects = []
+    for name in descriptor.full_history_jobs:
+        job = doc.get("jobs", {}).get(name) or {}
+        for checkout in _checkouts(job):
+            if (checkout.get("with") or {}).get("fetch-depth") != 0:
+                defects.append(
+                    f"history: job '{name}' must check out the full history"
+                    " the diff base points into (fetch-depth: 0)"
                 )
     return defects
 
@@ -203,21 +302,23 @@ def _template_commands(job: dict) -> list[str]:
     return commands
 
 
-def _check_job_set(doc: dict) -> list[str]:
+def _check_job_set(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
     declared = set(doc.get("jobs", {}))
-    template = set(_template_jobs())
+    expected = set(_template_jobs(descriptor)) | set(descriptor.extra_jobs)
+    suffix = " plus its own prefetch twin" if descriptor.extra_jobs else ""
     defects = []
-    if declared != template:
+    if declared != expected:
         defects.append(
-            "jobs: the workflow must declare exactly the GitLab check-stage"
-            f" jobs; extra: {sorted(declared - template)}, missing:"
-            f" {sorted(template - declared)}"
+            "jobs: the workflow must declare exactly the GitLab"
+            f" {descriptor.name}-stage jobs{suffix}; extra:"
+            f" {sorted(declared - expected)}, missing:"
+            f" {sorted(expected - declared)}"
         )
     return defects
 
 
-def _check_needs(doc: dict) -> list[str]:
-    template = _template_jobs()
+def _check_needs(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
+    template = _template_jobs(descriptor)
     defects = []
     for name, job in doc.get("jobs", {}).items():
         if name not in template:
@@ -230,14 +331,33 @@ def _check_needs(doc: dict) -> list[str]:
     return defects
 
 
-def _check_baseline(doc: dict) -> list[str]:
-    job = doc.get("jobs", {}).get("secrets-prepare", {})
+def _check_prefetch_needs(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
+    """The cross-stage database dependency survives as a real, fail-closed
+    needs edge inside the workflow that consumes the database (design D4):
+    every consumer needs the workflow's own prefetch twin."""
+    if not descriptor.prefetch_twin:
+        return []
+    jobs = doc.get("jobs", {})
+    defects = []
+    for name, needs in (descriptor.prefetch_needs or {}).items():
+        declared = _needs(jobs.get(name) or {})
+        if sorted(declared) != sorted(needs):
+            defects.append(
+                f"prefetch: '{name}' must need exactly {sorted(needs)} within"
+                f" this workflow (the prefetch twin and its preparation),"
+                f" found {sorted(declared)}"
+            )
+    return defects
+
+
+def _check_baseline(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
+    job = doc.get("jobs", {}).get(descriptor.baseline_job, {})
     declared = (job.get("env") or {}).get("BASELINE_COMMIT")
     if declared == "${{ github.event.pull_request.base.sha }}":
         return []
     return [
         (
-            "baseline: secrets-prepare must declare"
+            f"baseline: '{descriptor.baseline_job}' must declare"
             " 'BASELINE_COMMIT: ${{ github.event.pull_request.base.sha }}'"
             " (the platform's diff base, design D5), found"
             f" {declared!r}"
@@ -255,14 +375,16 @@ def _pinned_images() -> dict[str, str]:
     return pinned
 
 
-def _check_command_parity(doc: dict) -> list[str]:
-    """Every GitLab check-stage command appears verbatim among its GitHub
-    job's run steps — the same pnpm script, gate-module call, or committed
-    wrapper; and each simple gate step runs exactly one command (design D10:
-    single-command gate steps)."""
-    template = _template_jobs()
+def _check_command_parity(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
+    """Every GitLab command appears verbatim among its GitHub job's run steps
+    — the same pnpm script, gate-module call, or committed wrapper; and each
+    simple gate step runs exactly one command (design D10: single-command
+    gate steps)."""
+    template = _template_jobs(descriptor)
     defects = []
     for name, job in doc.get("jobs", {}).items():
+        if name not in template:
+            continue  # an extra job: the job-set check names it
         runs = _runs(job)
         if not runs:
             defects.append(f"parity: job '{name}' runs no command")
@@ -276,45 +398,51 @@ def _check_command_parity(doc: dict) -> list[str]:
     return defects
 
 
-def _check_node_setup(doc: dict) -> list[str]:
-    """The frozen-install template (design D8): the lint job is the only Node
-    job and its setup is the twin of the GitLab .node template — the pinned
-    pnpm, the store inside the project, a frozen install, and the store cache
-    keyed on the committed lockfile."""
-    lint = doc.get("jobs", {}).get("lint", {})
-    runs = "\n".join(_runs(lint))
+def _check_node_setup(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
+    """The frozen-install template (design D8): every Node job's setup is the
+    twin of the GitLab .node template — the pinned pnpm, the store inside the
+    project, a frozen install against the committed lockfile, and the store
+    cache keyed on that lockfile; no other job installs dependencies."""
     defects = []
-    for command in (
-        "npm install --global pnpm@12.21.0",
-        'pnpm config set store-dir "$PNPM_STORE_DIR"',
-        "pnpm ci",
-    ):
-        if command not in runs:
-            defects.append(f"node-setup: the lint job does not run '{command}'")
-    if (lint.get("env") or {}).get("PNPM_STORE_DIR") != ".pnpm-store":
-        defects.append(
-            "node-setup: the lint job must keep the pnpm store inside the"
-            " project (PNPM_STORE_DIR: .pnpm-store)"
-        )
-    caches = [
-        step
-        for step in _steps(lint)
-        if str(step.get("uses", "")).startswith("actions/cache@")
-    ]
-    if len(caches) != 1:
-        defects.append("node-setup: the lint job must declare exactly one cache")
-    else:
-        cache = caches[0]
-        if ".pnpm-store" not in (cache.get("with") or {}).get("path", ""):
-            defects.append("node-setup: the lint cache must hold .pnpm-store")
-        if "hashFiles('pnpm-lock.yaml')" not in (cache.get("with") or {}).get(
-            "key", ""
+    for name in descriptor.node_jobs:
+        job = doc.get("jobs", {}).get(name) or {}
+        runs = "\n".join(_runs(job))
+        for command in (
+            "npm install --global pnpm@12.21.0",
+            'pnpm config set store-dir "$PNPM_STORE_DIR"',
+            "pnpm ci",
         ):
+            if command not in runs:
+                defects.append(f"node-setup: the '{name}' job does not run '{command}'")
+        if (job.get("env") or {}).get("PNPM_STORE_DIR") != ".pnpm-store":
             defects.append(
-                "node-setup: the lint cache must be keyed on pnpm-lock.yaml"
+                f"node-setup: the '{name}' job must keep the pnpm store inside"
+                " the project (PNPM_STORE_DIR: .pnpm-store)"
             )
+        caches = [
+            step
+            for step in _steps(job)
+            if str(step.get("uses", "")).startswith("actions/cache@")
+        ]
+        if len(caches) != 1:
+            defects.append(
+                f"node-setup: the '{name}' job must declare exactly one cache"
+            )
+        else:
+            cache = caches[0]
+            if ".pnpm-store" not in (cache.get("with") or {}).get("path", ""):
+                defects.append(
+                    f"node-setup: the '{name}' cache must hold .pnpm-store"
+                )
+            if "hashFiles('pnpm-lock.yaml')" not in (cache.get("with") or {}).get(
+                "key", ""
+            ):
+                defects.append(
+                    f"node-setup: the '{name}' cache must be keyed on"
+                    " pnpm-lock.yaml"
+                )
     for name, job in doc.get("jobs", {}).items():
-        if name != "lint" and any(
+        if name not in descriptor.node_jobs and any(
             _node_install(run) for run in _runs(job)
         ):
             defects.append(
@@ -324,7 +452,7 @@ def _check_node_setup(doc: dict) -> list[str]:
     return defects
 
 
-def _check_no_inline_policy(doc: dict) -> list[str]:
+def _check_no_inline_policy(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
     for name, job in doc.get("jobs", {}).items():
         for run in _runs(job):
             for token in POLICY_TOKENS:
@@ -339,100 +467,15 @@ def _check_no_inline_policy(doc: dict) -> list[str]:
     return []
 
 
-# --- the hosting and handoff checks (design D3, D4) ------------------------------
-
-# One preparation -> consumer pair per contract: the artifact name, the
-# contract path, the consuming job, and the wrapper it runs (design D4: one
-# artifact name per contract, download-by-name only).
-CONTRACTS = {
-    "secrets-prepare": (
-        "secrets-contract",
-        "reports/secrets.env",
-        "secrets",
-        "ci/run-secrets.sh",
-    ),
-    "iac-prepare": ("iac-contract", "reports/iac.env", "iac", "ci/run-iac.sh"),
-}
-
-# The tool-entrypoint images whose entrypoint would swallow the job shell: a
-# container-hosted job on one of them clears it — the twin of the GitLab
-# adapter's `entrypoint: [""]`. Measured: only the Trivy job remains
-# container-hosted (the secrets job moved to the D3 fallback, 2026-12-03).
-ENTRYPOINT_JOBS = ("iac",)
-
-SARIF = {"secrets": "reports/kingfisher.sarif", "iac": "reports/trivy-iac.sarif"}
+# --- the hosting, handoff, and evidence checks (design D2, D3, D4, D7) ----------
 
 
-# The pinned image each container-hosted job runs (the GitLab template's
-# image per job). The platform rejects the env context in
-# jobs.<id>.container.image (measured at the first push, 2026-12-03), so the
-# jobs carry the literal pinned reference and THIS suite enforces the
-# single-source parity entry-for-entry (design D2, amended).
-_CONTAINER_IMAGES = {
-    "lint": "NODE_IMAGE",
-    "secrets-prepare": "PYTHON_IMAGE",
-    "check-digests": "PYTHON_IMAGE",
-    "iac-prepare": "PYTHON_IMAGE",
-    "iac": "TRIVY_IMAGE",
-}
-
-# The jobs the runner cannot host as containers run the D3 runtime fallback:
-# the pinned env reference invoked through the container runtime, the
-# workspace mounted read-only, only the directories the job must write mounted
-# read-write over it, and the contract variables passed into the container by
-# name. The secrets form is measured (first real run, 2026-12-03: the
-# container user cannot write the runner's file-commands directory); the
-# grype-db form is the design's known musl exception.
-_FALLBACKS = {
-    "secrets": {
-        "image": "KINGFISHER_IMAGE",
-        "mounts": (
-            '--volume "$PWD":/work:ro',
-            '--volume "$PWD/reports":/work/reports',
-        ),
-        "envs": ("--env SECRETS_SCAN_ARGS", "--env SECRETS_BLOCKING"),
-        "script": "ci/run-secrets.sh",
-        # Measured (first real run, 2026-12-03): the image's container user
-        # (a non-root uid of its own) must be able to write the report
-        # directory through the mount, and the invocation must clear the
-        # tool entrypoint before the wrapper's shell.
-        "requires": (
-            "mkdir -p reports",
-            "chmod 0777 reports",
-        ),
-    },
-    "grype-db": {
-        "image": "ALPINE_IMAGE",
-        "mounts": (
-            '--volume "$PWD":/work:ro',
-            '--volume "$PWD/reports":/work/reports',
-            '--volume "$PWD/.grypedb":/work/.grypedb',
-            '--volume "$PWD/.tarball-cache":/work/.tarball-cache',
-        ),
-        "envs": (
-            "--env GRYPE_DB_CACHE_DIR=.grypedb",
-            "--env TARBALL_CACHE_DIR=.tarball-cache",
-        ),
-        "script": "ci/install-grype.sh && ci/grype-db.sh",
-        # Measured (first real run, 2026-12-03): grype creates its database
-        # directory 700-root, which the runner-side cache tar cannot read —
-        # the container runs as the runner's own uid and installs grype
-        # through the writable bin mount (empty in the pinned base, already
-        # on its PATH).
-        "requires": (
-            "mkdir -p reports .grypedb .tarball-cache .grype-bin",
-            '--volume "$PWD/.grype-bin":/usr/local/bin',
-            '--user "$(id -u):$(id -g)"',
-        ),
-    },
-}
-
-
-def _check_hosting(doc: dict) -> list[str]:
+def _check_hosting(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
     """Every job runs inside the pinned image its GitLab counterpart uses
-    (design D3): a `container:` job or a runtime fallback whose image is the
-    identical entry of ci/tool-images.env — the literal reference, since the
-    platform rejects the env context in container.image."""
+    (design D2, D3): a `container:` job or a runtime fallback whose image is
+    the identical entry of ci/tool-images.env — the literal reference, since
+    the platform rejects the env context in container.image (measured at the
+    first push, 2026-12-03)."""
     pinned = _pinned_images()
     defects = []
     for name, job in doc.get("jobs", {}).items():
@@ -441,7 +484,7 @@ def _check_hosting(doc: dict) -> list[str]:
             image = (
                 container if isinstance(container, str) else (container or {}).get("image")
             )
-            variable = _CONTAINER_IMAGES.get(name)
+            variable = descriptor.container_images.get(name)
             if image != pinned.get(variable or ""):
                 defects.append(
                     f"hosting: job '{name}' container image must be the pinned"
@@ -449,7 +492,7 @@ def _check_hosting(doc: dict) -> list[str]:
                 )
             if (
                 isinstance(container, dict)
-                and name in ENTRYPOINT_JOBS
+                and name in descriptor.entrypoint_jobs
                 and '--entrypoint ""' not in (container.get("options") or "")
             ):
                 defects.append(
@@ -457,7 +500,7 @@ def _check_hosting(doc: dict) -> list[str]:
                     " is the tool and must clear it (options: --entrypoint"
                     ' "")'
                 )
-        elif name in _FALLBACKS:
+        elif name in descriptor.fallbacks:
             runs = "\n".join(_runs(job))
             if not re.search(r"\bdocker\s+(?:run|create)\b", runs):
                 defects.append(
@@ -465,7 +508,7 @@ def _check_hosting(doc: dict) -> list[str]:
                     " through the container runtime (the D3 fallback)"
                 )
             else:
-                variable = _FALLBACKS[name]["image"]
+                variable = descriptor.fallbacks[name].image
                 if pinned.get(variable, "") not in runs:
                     defects.append(
                         f"fallback ({name}): the job must invoke the pinned"
@@ -479,7 +522,7 @@ def _check_hosting(doc: dict) -> list[str]:
     return defects
 
 
-def _check_fallbacks(doc: dict) -> list[str]:
+def _check_fallbacks(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
     """The D3 fallback shape: the image's entrypoint is cleared (the twin of
     the GitLab entrypoint: [""] — the tool-entrypoint images would otherwise
     swallow the shell), the committed scripts run inside the pinned container
@@ -487,7 +530,7 @@ def _check_fallbacks(doc: dict) -> list[str]:
     the writable directories are mounted read-write over it; the contract
     variables the wrapper consumes are passed in by name."""
     defects = []
-    for name, fallback in _FALLBACKS.items():
+    for name, fallback in descriptor.fallbacks.items():
         runs = "\n".join(_runs(doc.get("jobs", {}).get(name) or {}))
         if '--entrypoint ""' not in runs:
             defects.append(
@@ -495,37 +538,167 @@ def _check_fallbacks(doc: dict) -> list[str]:
                 ' entrypoint (--entrypoint ""), whose tool would otherwise'
                 " swallow the wrapper's shell"
             )
-        for mount in fallback["mounts"]:
+        for mount in fallback.mounts:
             if mount not in runs:
                 defects.append(
                     f"fallback ({name}): the runtime fallback must mount"
                     f" {mount} (the workspace read-only, only the writable"
                     " directories read-write)"
                 )
-        for env_arg in fallback["envs"]:
+        for env_arg in fallback.envs:
             if env_arg not in runs:
                 defects.append(
                     f"fallback ({name}): the runtime fallback must pass"
                     f" {env_arg}"
                 )
-        for required in fallback["requires"]:
+        for required in fallback.requires:
             if required not in runs:
                 defects.append(
                     f"fallback ({name}): the measured accommodation is"
                     f" missing: {required}"
                 )
-        if f"sh -c '{fallback['script']}'" not in runs:
+        if f"sh -c '{fallback.script}'" not in runs:
             defects.append(
                 f"fallback ({name}): the committed scripts must run inside the"
-                f" pinned container ('{fallback['script']}')"
+                f" pinned container ('{fallback.script}')"
             )
     return defects
 
 
-def _check_contract_handoff(doc: dict) -> list[str]:
+def _check_twin(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
+    """The twin's transport (design D1 of fix-grype-db-cache-handoff): the
+    database restore keeps the shared primary key with the prefix fallback —
+    the check workflow's entry, a stale shared entry the committed script
+    refreshes; the database it produced is published as the named, run-scoped
+    artifact, failing closed when it produced none; and the twin carries no
+    cache save of its own — a lost, skipped or evicted save costs only a
+    redundant download, never a fail-closed consumer. The tarball cache stays
+    the monolithic entry keyed on the tool-versions file."""
+    if not descriptor.prefetch_twin or descriptor.db_handoff is None:
+        return []
+    handoff = descriptor.db_handoff
+    job = doc.get("jobs", {}).get(descriptor.prefetch_twin) or {}
+    defects = []
+    tarball = [
+        step
+        for step in _steps(job)
+        if str(step.get("uses", "")).startswith("actions/cache@")
+        and (step.get("with") or {}).get("path") == ".tarball-cache"
+    ]
+    if len(tarball) != 1 or tarball[0].get("with", {}).get("key") != (
+        "grype-release-${{ hashFiles('ci/tool-versions.list') }}"
+    ):
+        defects.append(
+            f"twin: '{descriptor.prefetch_twin}' must keep the tarball cache"
+            " keyed on ci/tool-versions.list"
+        )
+    restores = [
+        step
+        for step in _steps(job)
+        if str(step.get("uses", "")).startswith("actions/cache/restore@")
+    ]
+    if len(restores) != 1:
+        defects.append(
+            f"twin: '{descriptor.prefetch_twin}' must restore the database in"
+            " exactly one actions/cache/restore step"
+        )
+    else:
+        with_ = restores[0].get("with") or {}
+        if (with_.get("path"), with_.get("key")) != (".grypedb", handoff.restore_key):
+            defects.append(
+                f"twin: '{descriptor.prefetch_twin}' must restore .grypedb"
+                f" under the shared key '{handoff.restore_key}'"
+            )
+        if with_.get("restore-keys") != handoff.restore_fallback:
+            defects.append(
+                f"twin: '{descriptor.prefetch_twin}' must fall back to the"
+                f" shared entry (restore-keys: {handoff.restore_fallback})"
+            )
+    saves = [
+        step
+        for step in _steps(job)
+        if str(step.get("uses", "")).startswith("actions/cache/save@")
+    ]
+    if saves:
+        defects.append(
+            f"twin: '{descriptor.prefetch_twin}' carries a cache save of its"
+            " own: the same-run handoff is the artifact, and a save rides"
+            " only the best-effort cache"
+        )
+    uploads = [
+        step
+        for step in _steps(job)
+        if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+    ]
+    if len(uploads) != 1:
+        defects.append(
+            f"twin: '{descriptor.prefetch_twin}' must publish the database in"
+            " exactly one upload step"
+        )
+    else:
+        with_ = uploads[0].get("with") or {}
+        if (with_.get("name"), with_.get("path")) != (handoff.artifact, ".grypedb"):
+            defects.append(
+                f"twin: '{descriptor.prefetch_twin}' must publish .grypedb as"
+                f" the named artifact '{handoff.artifact}'"
+            )
+        if with_.get("if-no-files-found") != "error":
+            defects.append(
+                f"twin: '{descriptor.prefetch_twin}' must fail closed when it"
+                " produced no database (if-no-files-found: error)"
+            )
+        if with_.get("retention-days") != 1:
+            defects.append(
+                f"twin: '{descriptor.prefetch_twin}' must bound the artifact"
+                " storage (retention-days: 1)"
+            )
+    return defects
+
+
+def _check_db_handoff(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
+    """The consumers download the twin's artifact by name (design D2 of
+    fix-grype-db-cache-handoff): the deterministic same-run source, the same
+    shape as the contract handoffs."""
+    if descriptor.db_handoff is None:
+        return []
+    handoff = descriptor.db_handoff
+    defects = []
+    for name in descriptor.db_handoff_consumers:
+        job = doc.get("jobs", {}).get(name) or {}
+        downloads = [
+            step
+            for step in _steps(job)
+            if str(step.get("uses", "")).startswith("actions/download-artifact@")
+            and (step.get("with") or {}).get("name") == handoff.artifact
+        ]
+        if len(downloads) != 1:
+            defects.append(
+                f"handoff: '{name}' must download the twin's database by name"
+                f" ('{handoff.artifact}')"
+            )
+            continue
+        if (downloads[0].get("with") or {}).get("path") != ".grypedb":
+            defects.append(
+                f"handoff: '{name}' must extract the database into .grypedb"
+            )
+        leftovers = [
+            step
+            for step in _steps(job)
+            if str(step.get("uses", "")).startswith("actions/cache@")
+            and (step.get("with") or {}).get("path") == ".grypedb"
+        ]
+        if leftovers:
+            defects.append(
+                f"handoff: '{name}' must not restore the database from the"
+                " best-effort cache beside the artifact"
+            )
+    return defects
+
+
+def _check_contract_handoff(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
     jobs = doc.get("jobs", {})
     defects = []
-    for prepare_name, (artifact, path, consumer_name, wrapper) in CONTRACTS.items():
+    for prepare_name, contract in descriptor.contracts.items():
         prepare = jobs.get(prepare_name) or {}
         uploads = [
             step
@@ -536,15 +709,15 @@ def _check_contract_handoff(doc: dict) -> list[str]:
             [
                 step
                 for step in uploads
-                if (step.get("with") or {}).get("name") == artifact
-                and (step.get("with") or {}).get("path") == path
+                if (step.get("with") or {}).get("name") == contract.artifact
+                and (step.get("with") or {}).get("path") == contract.path
             ]
         ) != 1:
             defects.append(
                 f"handoff: '{prepare_name}' must upload its contract as the"
-                f" named artifact '{artifact}' ({path})"
+                f" named artifact '{contract.artifact}' ({contract.path})"
             )
-        consumer = jobs.get(consumer_name) or {}
+        consumer = jobs.get(contract.consumer) or {}
         downloads = [
             step
             for step in _steps(consumer)
@@ -554,14 +727,14 @@ def _check_contract_handoff(doc: dict) -> list[str]:
             [
                 step
                 for step in downloads
-                if (step.get("with") or {}).get("name") == artifact
+                if (step.get("with") or {}).get("name") == contract.artifact
             ]
         ) != 1:
             defects.append(
-                f"handoff: '{consumer_name}' must download the contract by"
-                f" name ('{artifact}')"
+                f"handoff: '{contract.consumer}' must download the contract by"
+                f" name ('{contract.artifact}')"
             )
-        loader = f"ci/load-contract.sh {path}"
+        loader = f"ci/load-contract.sh {contract.path}"
         consumer_steps = _steps(consumer)
         loader_index = next(
             (
@@ -573,47 +746,50 @@ def _check_contract_handoff(doc: dict) -> list[str]:
         )
         if loader_index is None:
             defects.append(
-                f"handoff: '{consumer_name}' must load the contract as data"
-                f" ('{loader}')"
+                f"handoff: '{contract.consumer}' must load the contract as"
+                f" data ('{loader}')"
             )
         else:
             wrapper_index = next(
                 (
                     index
                     for index, step in enumerate(consumer_steps)
-                    if wrapper in str(step.get("run", ""))
+                    if contract.wrapper in str(step.get("run", ""))
                 ),
                 None,
             )
             if wrapper_index is not None and loader_index > wrapper_index:
                 defects.append(
-                    f"handoff: '{consumer_name}' must call the loader before"
-                    f" its wrapper ('{wrapper}')"
+                    f"handoff: '{contract.consumer}' must call the loader"
+                    f" before its wrapper ('{contract.wrapper}')"
                 )
     return defects
 
 
-def _check_sarif_uploads(doc: dict) -> list[str]:
+def _check_sarif_uploads(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
     defects = []
-    for name, path in SARIF.items():
+    for name, paths in descriptor.sarif.items():
         job = doc.get("jobs", {}).get(name) or {}
-        uploads = [
-            step
-            for step in _steps(job)
-            if str(step.get("uses", "")).startswith("actions/upload-artifact@")
-            and (step.get("with") or {}).get("path") == path
-        ]
-        if len(uploads) != 1:
-            defects.append(f"sarif: job '{name}' must publish {path} as an artifact")
-        elif uploads[0].get("if") != "always()":
-            defects.append(
-                f"sarif: job '{name}' must publish {path} even on failure"
-                " (if: always())"
-            )
+        for path in paths:
+            uploads = [
+                step
+                for step in _steps(job)
+                if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+                and (step.get("with") or {}).get("path") == path
+            ]
+            if len(uploads) != 1:
+                defects.append(f"sarif: job '{name}' must publish {path} as an artifact")
+            elif uploads[0].get("if") != "always()":
+                defects.append(
+                    f"sarif: job '{name}' must publish {path} even on failure"
+                    " (if: always())"
+                )
     return defects
 
 
-CHECKS = (
+# --- the check groups (the suite grows with the workflow it freezes) ------------
+
+FRAME_CHECKS: tuple[Check, ...] = (
     _check_permissions,
     _check_triggers,
     _check_no_secrets_context,
@@ -621,334 +797,783 @@ CHECKS = (
     _check_runner,
     _check_actions_pinned,
     _check_checkouts,
+    _check_full_history,
+)
+
+PARITY_CHECKS: tuple[Check, ...] = (
     _check_job_set,
     _check_needs,
+    _check_prefetch_needs,
     _check_baseline,
     _check_command_parity,
     _check_node_setup,
     _check_no_inline_policy,
     _check_hosting,
+)
+
+EVIDENCE_CHECKS: tuple[Check, ...] = (
     _check_fallbacks,
+    _check_twin,
+    _check_db_handoff,
     _check_contract_handoff,
     _check_sarif_uploads,
 )
 
+# --- the descriptors ------------------------------------------------------------
 
-def _defects(doc: dict) -> list[str]:
+# The grype-db prefetch shape, identical in both workflows (design D4: the
+# build workflow declares the twin of the check workflow's job — the same
+# caches, the same chained scripts, no verdict of its own). Measured
+# accommodations (first real run, 2026-12-03): grype creates its database
+# directory 700-root, which the runner-side cache tar cannot read — the
+# container runs as the runner's own uid and installs grype through the
+# writable bin mount (empty in the pinned base, already on its PATH); the
+# writable directories are pre-created runner-owned (a cache-restore miss
+# leaves no directory, and docker would create the mount point root-owned).
+GRYPE_DB_FALLBACK = Fallback(
+    image="ALPINE_IMAGE",
+    mounts=(
+        '--volume "$PWD":/work:ro',
+        '--volume "$PWD/reports":/work/reports',
+        '--volume "$PWD/.grypedb":/work/.grypedb',
+        '--volume "$PWD/.tarball-cache":/work/.tarball-cache',
+    ),
+    envs=(
+        "--env GRYPE_DB_CACHE_DIR=.grypedb",
+        "--env TARBALL_CACHE_DIR=.tarball-cache",
+    ),
+    script="ci/install-grype.sh && ci/grype-db.sh",
+    requires=(
+        "mkdir -p reports .grypedb .tarball-cache .grype-bin",
+        '--volume "$PWD/.grype-bin":/usr/local/bin',
+        '--user "$(id -u):$(id -g)"',
+    ),
+)
+
+# The measured twin -> consumer database transport (design D1, D2 of
+# fix-grype-db-cache-handoff). The shared `grype-db` key cannot carry the
+# same-run handoff: two workflows' twins race its reservation (the loser's
+# save is a warning that leaves no entry) and an entry existing outside the
+# run's restore scope skips the save globally while the consumers cannot
+# restore it — measured on the runs of 2026-12-04, refuting D4's "a save is
+# skipped when the exact key exists" assumption. The twin therefore restores
+# the shared entry (prefix fallback) and saves under a key its workflow's
+# jobs alone declare, per ref; the consumers restore that owned key first and
+# the shared entry as fallback.
+DB_HANDOFF = DbHandoff(
+    restore_key="grype-db",
+    restore_fallback="grype-db",
+    artifact="grype-db",
+)
+
+CHECK_WORKFLOW = WorkflowDescriptor(
+    name="check",
+    workflow_path=REPO_ROOT / ".github" / "workflows" / "check.yml",
+    template_path=REPO_ROOT / "ci" / "templates" / "check.yml",
+    checks=FRAME_CHECKS + PARITY_CHECKS + EVIDENCE_CHECKS,
+    node_jobs=("lint",),
+    # The pinned image each container-hosted job runs (the GitLab template's
+    # image per job). The platform rejects the env context in
+    # jobs.<id>.container.image (measured at the first push, 2026-12-03), so
+    # the jobs carry the literal pinned reference and THIS suite enforces the
+    # single-source parity entry-for-entry (design D2, amended).
+    container_images={
+        "lint": "NODE_IMAGE",
+        "secrets-prepare": "PYTHON_IMAGE",
+        "check-digests": "PYTHON_IMAGE",
+        "iac-prepare": "PYTHON_IMAGE",
+        "iac": "TRIVY_IMAGE",
+    },
+    # The tool-entrypoint image whose entrypoint would swallow the job shell:
+    # the container-hosted job on it clears it — the twin of the GitLab
+    # adapter's `entrypoint: [""]`.
+    extra_jobs=(),
+    baseline_job="secrets-prepare",
+    entrypoint_jobs=("iac",),
+    full_history_jobs=("secrets",),
+    fallbacks={
+        # Measured (first real run, 2026-12-03): the image's container user
+        # (a non-root uid of its own) must be able to write the report
+        # directory through the mount, and the invocation must clear the
+        # tool entrypoint before the wrapper's shell.
+        "secrets": Fallback(
+            image="KINGFISHER_IMAGE",
+            mounts=(
+                '--volume "$PWD":/work:ro',
+                '--volume "$PWD/reports":/work/reports',
+            ),
+            envs=("--env SECRETS_SCAN_ARGS", "--env SECRETS_BLOCKING"),
+            script="ci/run-secrets.sh",
+            requires=("mkdir -p reports", "chmod 0777 reports"),
+        ),
+        "grype-db": GRYPE_DB_FALLBACK,
+    },
+    # One preparation -> consumer pair per contract: the artifact name, the
+    # contract path, the consuming job, and the wrapper it runs (design D4:
+    # one artifact name per contract, download-by-name only).
+    contracts={
+        "secrets-prepare": Contract(
+            "secrets-contract", "reports/secrets.env", "secrets", "ci/run-secrets.sh"
+        ),
+        "iac-prepare": Contract(
+            "iac-contract", "reports/iac.env", "iac", "ci/run-iac.sh"
+        ),
+    },
+    sarif={
+        "secrets": ("reports/kingfisher.sarif",),
+        "iac": ("reports/trivy-iac.sarif",),
+    },
+    frame_sample="lint",
+    container_sample="secrets-prepare",
+    fallback_sample="grype-db",
+    chain_sample="grype-db",
+    envs_sample="secrets",
+    user_sample="grype-db",
+    contract_sample="secrets-prepare",
+    policy_sample="iac",
+    install_sample="check-digests",
+    entrypoint_sample="iac",
+    sarif_sample="iac",
+)
+
+DESCRIPTORS: tuple[WorkflowDescriptor, ...] = (CHECK_WORKFLOW,)
+
+# The build stage (the seven GitLab build-template jobs plus the prefetch
+# twin): the production build, the hermetic test suite, the gate-logic tests,
+# SAST, and SCA — the second consumer of the parameterized core. The checks
+# it enforces grow with the workflow in the task order (frame, parity,
+# evidence); the data below is the full adapter contract the finished
+# workflow must satisfy.
+BUILD_WORKFLOW = WorkflowDescriptor(
+    name="build",
+    workflow_path=REPO_ROOT / ".github" / "workflows" / "build.yml",
+    template_path=REPO_ROOT / "ci" / "templates" / "build.yml",
+    checks=FRAME_CHECKS + PARITY_CHECKS + EVIDENCE_CHECKS,
+    node_jobs=("build", "test"),
+    # The pinned image each container-hosted job runs (the GitLab template's
+    # image per job; design D2): the literal reference, since the platform
+    # rejects the env context in jobs.<id>.container.image.
+    container_images={
+        "build": "NODE_IMAGE",
+        "test": "NODE_IMAGE",
+        "gate-logic": "PYTHON_IMAGE",
+        "sast-prepare": "PYTHON_IMAGE",
+        "sca-prepare": "PYTHON_IMAGE",
+    },
+    # No tool-entrypoint image is container-hosted here: the Semgrep and
+    # Alpine jobs are the measured D3 runtime fallbacks.
+    entrypoint_jobs=(),
+    fallbacks={
+        # Design D3, amended at the first real run (2026-12-04): the
+        # Semgrep image is musl without bash and cannot host the job shell —
+        # the pinned image runs through the container runtime, entrypoint
+        # cleared, the workspace read-only and only the writable directories
+        # mounted read-write over it. The measured accommodations: the
+        # report directory (opened 0777 for the image's own user) and the
+        # rule-set cache — ci/semgrep-rules.sh builds the rule set into
+        # .semgrep-cache/ inside the workspace (gitignored, excluded from
+        # the SCA scan), which the read-only mount must not swallow.
+        "sast": Fallback(
+            image="SEMGREP_IMAGE",
+            mounts=(
+                '--volume "$PWD":/work:ro',
+                '--volume "$PWD/reports":/work/reports',
+                '--volume "$PWD/.semgrep-cache":/work/.semgrep-cache',
+            ),
+            envs=(
+                "--env SAST_SCAN_ARGS",
+                "--env SAST_BLOCKING",
+                "--env PYYAML_VERSION",
+            ),
+            script=(
+                'apk add --no-cache "py3-yaml=${PYYAML_VERSION}"'
+                " && ci/run-sast.sh"
+            ),
+            requires=(
+                "mkdir -p reports .semgrep-cache",
+                "chmod 0777 reports",
+            ),
+        ),
+        # Design D3: the sca job is the grype-db fallback shape exactly — the
+        # runner's uid, the writable bin mount, the pre-created writable
+        # directories, the database and tarball caches mounted read-write
+        # over the read-only workspace.
+        "sca": Fallback(
+            image="ALPINE_IMAGE",
+            mounts=(
+                '--volume "$PWD":/work:ro',
+                '--volume "$PWD/reports":/work/reports',
+                '--volume "$PWD/.grypedb":/work/.grypedb',
+                '--volume "$PWD/.tarball-cache":/work/.tarball-cache',
+            ),
+            envs=(
+                "--env SCA_ARGS",
+                "--env SCA_SELECT_CATALOGERS",
+                "--env GRYPE_DB_CACHE_DIR=.grypedb",
+                "--env TARBALL_CACHE_DIR=.tarball-cache",
+            ),
+            script="ci/install-grype.sh && ci/run-sca.sh",
+            requires=(
+                "mkdir -p reports .grypedb .tarball-cache .grype-bin",
+                '--volume "$PWD/.grype-bin":/usr/local/bin',
+                '--user "$(id -u):$(id -g)"',
+            ),
+        ),
+        # The prefetch twin (design D4): the identical twin of the check
+        # workflow's grype-db job — the same shape, the same caches, no
+        # verdict of its own.
+        "grype-db": GRYPE_DB_FALLBACK,
+    },
+    contracts={
+        "sast-prepare": Contract(
+            "sast-contract", "reports/sast.env", "sast", "ci/run-sast.sh"
+        ),
+        "sca-prepare": Contract(
+            "sca-contract", "reports/sca.env", "sca", "ci/run-sca.sh"
+        ),
+    },
+    sarif={
+        "sast": ("reports/semgrep.sarif",),
+        "sca": ("reports/grype-sca.json", "reports/grype-sca.sarif"),
+    },
+    extra_jobs=("grype-db",),
+    baseline_job="sast-prepare",
+    prefetch_twin="grype-db",
+    prefetch_needs={"sca-prepare": ("grype-db",), "sca": ("grype-db", "sca-prepare")},
+    db_handoff=DB_HANDOFF,
+    db_handoff_consumers=("sca-prepare", "sca"),
+    full_history_jobs=("sast",),
+    frame_sample="build",
+    container_sample="sast-prepare",
+    fallback_sample="sast",
+    chain_sample="sast",
+    envs_sample="sast",
+    user_sample="sca",
+    contract_sample="sast-prepare",
+    policy_sample="sast",
+    install_sample="gate-logic",
+    sarif_sample="sast",
+)
+
+DESCRIPTORS: tuple[WorkflowDescriptor, ...] = (CHECK_WORKFLOW, BUILD_WORKFLOW)
+
+
+# --- the suite -----------------------------------------------------------------
+
+
+def _defects(descriptor: WorkflowDescriptor, doc: dict) -> list[str]:
     defects: list[str] = []
-    for check in CHECKS:
-        defects.extend(check(doc))
+    for check in descriptor.checks:
+        defects.extend(check(descriptor, doc))
     return defects
 
 
-def _mutated() -> dict:
+def _mutated(descriptor: WorkflowDescriptor) -> dict:
     """A deepcopy of the committed workflow, for one deliberate defect."""
-    return copy.deepcopy(_workflow())
+    return copy.deepcopy(_workflow(descriptor))
 
 
-# --- the committed workflow conforms -------------------------------------------
+def _enforces(check: Check, descriptor: WorkflowDescriptor) -> None:
+    """Skip the sample when the descriptor does not enforce the check: the
+    mutation coverage stays co-extensive with the enforced contract."""
+    if check not in descriptor.checks:
+        pytest.skip(f"{descriptor.name}: the descriptor does not enforce this check")
 
 
-def test_the_committed_workflow_conforms() -> None:
-    defects = _defects(_workflow())
-    assert defects == [], "\n".join(defects)
+# --- the committed workflows conform -------------------------------------------
 
 
-# --- each check fails on a non-conforming sample --------------------------------
+def test_the_committed_workflows_conform() -> None:
+    for descriptor in DESCRIPTORS:
+        defects = _defects(descriptor, _workflow(descriptor))
+        assert defects == [], f"{descriptor.name}:\n" + "\n".join(defects)
 
 
-def test_a_workflow_write_permission_is_refused() -> None:
-    doc = _mutated()
+# --- the frame checks' non-conforming samples ------------------------------------
+
+
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_workflow_write_permission_is_refused(descriptor: WorkflowDescriptor) -> None:
+    _enforces(_check_permissions, descriptor)
+    doc = _mutated(descriptor)
     doc["permissions"] = {"contents": "write"}
-    defects = _defects(doc)
-    assert any(defect.startswith("permissions:") for defect in defects)
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("permissions:") for defect in defects), descriptor.name
 
 
-def test_a_job_level_permission_is_refused() -> None:
-    doc = _mutated()
-    doc["jobs"]["lint"]["permissions"] = {"contents": "read"}
-    defects = _defects(doc)
-    assert any(defect.startswith("permissions:") for defect in defects)
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_job_level_permission_is_refused(descriptor: WorkflowDescriptor) -> None:
+    _enforces(_check_permissions, descriptor)
+    doc = _mutated(descriptor)
+    doc["jobs"][descriptor.frame_sample]["permissions"] = {"contents": "read"}
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("permissions:") for defect in defects), descriptor.name
 
 
-def test_an_extra_trigger_is_refused() -> None:
-    doc = _mutated()
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_an_extra_trigger_is_refused(descriptor: WorkflowDescriptor) -> None:
+    _enforces(_check_triggers, descriptor)
+    doc = _mutated(descriptor)
     _triggers(doc)["workflow_dispatch"] = None
-    defects = _defects(doc)
-    assert any(defect.startswith("triggers:") for defect in defects)
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("triggers:") for defect in defects), descriptor.name
 
 
-def test_a_pwn_request_trigger_is_refused() -> None:
-    doc = _mutated()
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_pwn_request_trigger_is_refused(descriptor: WorkflowDescriptor) -> None:
+    _enforces(_check_triggers, descriptor)
+    doc = _mutated(descriptor)
     _triggers(doc)["pull_request_target"] = None
-    defects = _defects(doc)
-    assert any(defect.startswith("triggers:") for defect in defects)
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("triggers:") for defect in defects), descriptor.name
 
 
-def test_a_secret_reference_is_refused() -> None:
-    doc = _mutated()
-    doc["jobs"]["lint"]["env"] = {"TOKEN": "${{ secrets.GITHUB_TOKEN }}"}
-    defects = _defects(doc)
-    assert any(defect.startswith("secrets:") for defect in defects)
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_secret_reference_is_refused(descriptor: WorkflowDescriptor) -> None:
+    _enforces(_check_no_secrets_context, descriptor)
+    doc = _mutated(descriptor)
+    doc["jobs"][descriptor.frame_sample]["env"] = {"TOKEN": "${{ secrets.GITHUB_TOKEN }}"}
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("secrets:") for defect in defects), descriptor.name
 
 
-def test_a_shared_concurrency_group_is_refused() -> None:
-    doc = _mutated()
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_shared_concurrency_group_is_refused(descriptor: WorkflowDescriptor) -> None:
+    _enforces(_check_concurrency, descriptor)
+    doc = _mutated(descriptor)
     doc["concurrency"]["group"] = "${{ github.workflow }}"
-    defects = _defects(doc)
-    assert any(defect.startswith("concurrency:") for defect in defects)
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("concurrency:") for defect in defects), descriptor.name
 
 
-def test_serial_concurrency_is_refused() -> None:
-    doc = _mutated()
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_serial_concurrency_is_refused(descriptor: WorkflowDescriptor) -> None:
+    _enforces(_check_concurrency, descriptor)
+    doc = _mutated(descriptor)
     doc["concurrency"]["cancel-in-progress"] = False
-    defects = _defects(doc)
-    assert any(defect.startswith("concurrency:") for defect in defects)
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("concurrency:") for defect in defects), descriptor.name
 
 
-def test_a_floating_runner_is_refused() -> None:
-    doc = _mutated()
-    doc["jobs"]["lint"]["runs-on"] = "ubuntu-latest"
-    defects = _defects(doc)
-    assert any(defect.startswith("runner:") for defect in defects)
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_floating_runner_is_refused(descriptor: WorkflowDescriptor) -> None:
+    _enforces(_check_runner, descriptor)
+    doc = _mutated(descriptor)
+    doc["jobs"][descriptor.frame_sample]["runs-on"] = "ubuntu-latest"
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("runner:") for defect in defects), descriptor.name
 
 
-def test_a_tag_pinned_action_is_refused() -> None:
-    doc = _mutated()
-    doc["jobs"]["lint"]["steps"][0]["uses"] = "actions/checkout@v7"
-    defects = _defects(doc)
-    assert any(defect.startswith("actions:") for defect in defects)
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_tag_pinned_action_is_refused(descriptor: WorkflowDescriptor) -> None:
+    _enforces(_check_actions_pinned, descriptor)
+    doc = _mutated(descriptor)
+    doc["jobs"][descriptor.frame_sample]["steps"][0]["uses"] = "actions/checkout@v7"
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("actions:") for defect in defects), descriptor.name
 
 
-def test_checkout_credentials_are_refused() -> None:
-    doc = _mutated()
-    doc["jobs"]["lint"]["steps"][0]["with"]["persist-credentials"] = True
-    defects = _defects(doc)
-    assert any(defect.startswith("checkout:") for defect in defects)
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_checkout_credentials_are_refused(descriptor: WorkflowDescriptor) -> None:
+    _enforces(_check_checkouts, descriptor)
+    doc = _mutated(descriptor)
+    doc["jobs"][descriptor.frame_sample]["steps"][0]["with"]["persist-credentials"] = True
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("checkout:") for defect in defects), descriptor.name
 
 
-def test_a_job_without_a_checkout_is_refused() -> None:
-    doc = _mutated()
-    doc["jobs"]["lint"]["steps"] = doc["jobs"]["lint"]["steps"][1:]
-    defects = _defects(doc)
-    assert any(defect.startswith("checkout:") for defect in defects)
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_job_without_a_checkout_is_refused(descriptor: WorkflowDescriptor) -> None:
+    _enforces(_check_checkouts, descriptor)
+    doc = _mutated(descriptor)
+    doc["jobs"][descriptor.frame_sample]["steps"] = doc["jobs"][
+        descriptor.frame_sample
+    ]["steps"][1:]
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("checkout:") for defect in defects), descriptor.name
 
 
 # --- the parity checks' non-conforming samples ----------------------------------
 
 
-def test_an_extra_job_is_refused() -> None:
-    doc = _mutated()
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_an_extra_job_is_refused(descriptor: WorkflowDescriptor) -> None:
+    _enforces(_check_job_set, descriptor)
+    doc = _mutated(descriptor)
     doc["jobs"]["docker-build"] = {"runs-on": PINNED_RUNNER}
-    defects = _defects(doc)
-    assert any(defect.startswith("jobs:") for defect in defects)
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("jobs:") for defect in defects), descriptor.name
 
 
-def test_an_undeclared_need_is_refused() -> None:
-    doc = _mutated()
-    doc["jobs"]["secrets"]["needs"] = ["docker-build"]
-    defects = _defects(doc)
-    assert any(defect.startswith("needs:") for defect in defects)
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_an_undeclared_need_is_refused(descriptor: WorkflowDescriptor) -> None:
+    _enforces(_check_needs, descriptor)
+    doc = _mutated(descriptor)
+    name = next(name for name, job in doc["jobs"].items() if _needs(job))
+    doc["jobs"][name]["needs"] = ["docker-build"]
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("needs:") for defect in defects), descriptor.name
 
 
-def test_a_job_without_declared_needs_is_refused() -> None:
-    doc = _mutated()
-    del doc["jobs"]["secrets"]["needs"]
-    doc["jobs"]["secrets-prepare"]["needs"] = ["check-digests"]
-    defects = _defects(doc)
-    assert any(defect.startswith("needs:") for defect in defects)
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_job_without_declared_needs_is_refused(descriptor: WorkflowDescriptor) -> None:
+    _enforces(_check_needs, descriptor)
+    doc = _mutated(descriptor)
+    with_needs = [name for name, job in doc["jobs"].items() if _needs(job)]
+    first, second = with_needs[:2]
+    del doc["jobs"][first]["needs"]
+    doc["jobs"][second]["needs"] = ["docker-build"]
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("needs:") for defect in defects), descriptor.name
 
 
-def test_a_preparation_missing_its_baseline_variable_is_refused() -> None:
-    doc = _mutated()
-    del doc["jobs"]["secrets-prepare"]["env"]["BASELINE_COMMIT"]
-    defects = _defects(doc)
-    assert any(defect.startswith("baseline:") for defect in defects)
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_database_consumer_missing_its_prefetch_need_is_refused(
+    descriptor: WorkflowDescriptor,
+) -> None:
+    if not descriptor.prefetch_twin:
+        pytest.skip(f"{descriptor.name}: the workflow has no prefetch twin")
+    _enforces(_check_prefetch_needs, descriptor)
+    doc = _mutated(descriptor)
+    name, needs = next(iter((descriptor.prefetch_needs or {}).items()))
+    doc["jobs"][name]["needs"] = [
+        need for need in needs if need != descriptor.prefetch_twin
+    ]
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("prefetch:") for defect in defects), descriptor.name
 
 
-def test_a_drifted_runtime_image_is_refused() -> None:
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_preparation_missing_its_baseline_variable_is_refused(
+    descriptor: WorkflowDescriptor,
+) -> None:
+    _enforces(_check_baseline, descriptor)
+    doc = _mutated(descriptor)
+    del doc["jobs"][descriptor.baseline_job]["env"]["BASELINE_COMMIT"]
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("baseline:") for defect in defects), descriptor.name
+
+
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_drifted_runtime_image_is_refused(descriptor: WorkflowDescriptor) -> None:
     """A drifted digest in a runtime invocation is the single-source
     violation the suite exists to catch."""
-    doc = _mutated()
+    _enforces(_check_hosting, descriptor)
+    name = descriptor.fallback_sample
     drifted = "alpine:3.24.2@sha256:" + "0" * 64
-    for step in doc["jobs"]["grype-db"]["steps"]:
+    doc = _mutated(descriptor)
+    for step in doc["jobs"][name]["steps"]:
         if "docker" in str(step.get("run", "")):
             step["run"] = step["run"].replace(
-                _pinned_images()["ALPINE_IMAGE"], drifted
+                _pinned_images()[descriptor.fallbacks[name].image], drifted
             )
-    defects = _defects(doc)
-    assert any(defect.startswith("fallback (grype-db):") for defect in defects)
+    defects = _defects(descriptor, doc)
+    assert any(
+        defect.startswith(f"fallback ({name}):") for defect in defects
+    ), descriptor.name
 
 
-def test_a_bare_tag_runtime_image_is_refused() -> None:
-    doc = _mutated()
-    for step in doc["jobs"]["grype-db"]["steps"]:
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_bare_tag_runtime_image_is_refused(descriptor: WorkflowDescriptor) -> None:
+    _enforces(_check_hosting, descriptor)
+    name = descriptor.fallback_sample
+    pinned = _pinned_images()[descriptor.fallbacks[name].image]
+    bare_tag = pinned.split("@")[0]
+    doc = _mutated(descriptor)
+    for step in doc["jobs"][name]["steps"]:
         if "docker" in str(step.get("run", "")):
-            step["run"] = step["run"].replace(_pinned_images()["ALPINE_IMAGE"], "alpine:3.24.2")
-    defects = _defects(doc)
-    assert any(defect.startswith("fallback (grype-db):") for defect in defects)
+            step["run"] = step["run"].replace(pinned, bare_tag)
+    defects = _defects(descriptor, doc)
+    assert any(
+        defect.startswith(f"fallback ({name}):") for defect in defects
+    ), descriptor.name
 
 
-def test_a_missing_gate_command_is_refused() -> None:
-    doc = _mutated()
-    for step in doc["jobs"]["secrets"]["steps"]:
-        if "ci/run-secrets.sh" in str(step.get("run", "")):
-            step["run"] = step["run"].replace(
-                "sh -c 'ci/run-secrets.sh'", "sh -c 'kingfisher scan'"
-            )
-    defects = _defects(doc)
-    assert any(defect.startswith("parity:") for defect in defects)
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_missing_gate_command_is_refused(descriptor: WorkflowDescriptor) -> None:
+    _enforces(_check_command_parity, descriptor)
+    contract = descriptor.contracts[descriptor.contract_sample]
+    doc = _mutated(descriptor)
+    for step in doc["jobs"][contract.consumer]["steps"]:
+        if contract.wrapper in str(step.get("run", "")):
+            step["run"] = str(step["run"]).replace(contract.wrapper, "bogus-tool")
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("parity:") for defect in defects), descriptor.name
 
 
-def test_a_drifted_node_setup_is_refused() -> None:
-    doc = _mutated()
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_drifted_node_setup_is_refused(descriptor: WorkflowDescriptor) -> None:
+    _enforces(_check_node_setup, descriptor)
+    doc = _mutated(descriptor)
     # Spelled in pieces like the tokens above: the value is the unfrozen
     # install, but the source must not carry the bare install phrase the
     # SAST rule flags in scanned sources.
     unfrozen = "pnpm " + _INSTALL + " --no-frozen-lockfile"
-    for step in doc["jobs"]["lint"]["steps"]:
+    for step in doc["jobs"][descriptor.node_jobs[0]]["steps"]:
         if "pnpm ci" in str(step.get("run", "")):
             step["run"] = unfrozen
-    defects = _defects(doc)
-    assert any(defect.startswith("node-setup:") for defect in defects)
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("node-setup:") for defect in defects), descriptor.name
 
 
-def test_a_node_install_outside_the_lint_job_is_refused() -> None:
-    doc = _mutated()
-    doc["jobs"]["check-digests"]["steps"].append(
-        {"name": "install", "run": "npm install --global pnpm@12.21.0"}
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_node_install_outside_the_node_jobs_is_refused(
+    descriptor: WorkflowDescriptor,
+) -> None:
+    _enforces(_check_node_setup, descriptor)
+    doc = _mutated(descriptor)
+    doc["jobs"][descriptor.install_sample]["steps"].append(
+        {"name": "install", "run": "npm " + _INSTALL + " --global pnpm@12.21.0"}
     )
-    defects = _defects(doc)
-    assert any(defect.startswith("node-setup:") for defect in defects)
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("node-setup:") for defect in defects), descriptor.name
 
 
-def test_an_inlined_tool_flag_is_refused() -> None:
-    doc = _mutated()
-    for step in doc["jobs"]["iac"]["steps"]:
-        if step.get("run") == "ci/run-iac.sh":
-            step["run"] = "ci/run-iac.sh --severity CRITICAL"
-    defects = _defects(doc)
-    assert any(defect.startswith("policy:") for defect in defects)
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_an_inlined_tool_flag_is_refused(descriptor: WorkflowDescriptor) -> None:
+    _enforces(_check_no_inline_policy, descriptor)
+    doc = _mutated(descriptor)
+    runs = [
+        step
+        for step in doc["jobs"][descriptor.policy_sample]["steps"]
+        if "run" in step
+    ]
+    runs[-1]["run"] += " --severity CRITICAL"
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("policy:") for defect in defects), descriptor.name
 
 
 # --- the hosting and handoff checks' non-conforming samples ----------------------
 
 
-def test_a_bare_tag_container_image_is_refused() -> None:
-    doc = _mutated()
-    doc["jobs"]["secrets-prepare"]["container"] = "python:3.13-slim"
-    defects = _defects(doc)
-    assert any(defect.startswith("hosting:") for defect in defects)
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_bare_tag_container_image_is_refused(descriptor: WorkflowDescriptor) -> None:
+    _enforces(_check_hosting, descriptor)
+    doc = _mutated(descriptor)
+    pinned = _pinned_images()[descriptor.container_images[descriptor.container_sample]]
+    doc["jobs"][descriptor.container_sample]["container"] = pinned.split("@")[0]
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("hosting:") for defect in defects), descriptor.name
 
 
-def test_an_env_context_container_is_refused() -> None:
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_an_env_context_container_is_refused(descriptor: WorkflowDescriptor) -> None:
     """The measured platform fact (first push, 2026-12-03): GitHub rejects
     the env context in jobs.<id>.container.image — the adapter must not ship
     it, whatever the expression references."""
-    doc = _mutated()
-    doc["jobs"]["secrets-prepare"]["container"] = "${{ env.PYTHON_IMAGE }}"
-    defects = _defects(doc)
-    assert any(defect.startswith("hosting:") for defect in defects)
+    _enforces(_check_hosting, descriptor)
+    variable = descriptor.container_images[descriptor.container_sample]
+    doc = _mutated(descriptor)
+    doc["jobs"][descriptor.container_sample]["container"] = f"${{ env.{variable} }}"
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("hosting:") for defect in defects), descriptor.name
 
 
-def test_a_drifted_container_literal_is_refused() -> None:
-    doc = _mutated()
-    doc["jobs"]["secrets-prepare"]["container"] = (
-        "python:3.13-slim@sha256:" + "0" * 64
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_drifted_container_literal_is_refused(descriptor: WorkflowDescriptor) -> None:
+    _enforces(_check_hosting, descriptor)
+    doc = _mutated(descriptor)
+    pinned = _pinned_images()[descriptor.container_images[descriptor.container_sample]]
+    doc["jobs"][descriptor.container_sample]["container"] = (
+        pinned.split("@")[0] + "@sha256:" + "0" * 64
     )
-    defects = _defects(doc)
-    assert any(defect.startswith("hosting:") for defect in defects)
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("hosting:") for defect in defects), descriptor.name
 
 
-def test_a_tool_entrypoint_container_that_keeps_the_entrypoint_is_refused() -> None:
-    doc = _mutated()
-    del doc["jobs"]["iac"]["container"]["options"]
-    defects = _defects(doc)
-    assert any(defect.startswith("hosting:") for defect in defects)
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_tool_entrypoint_container_that_keeps_the_entrypoint_is_refused(
+    descriptor: WorkflowDescriptor,
+) -> None:
+    if not descriptor.entrypoint_sample:
+        pytest.skip(f"{descriptor.name}: no tool-entrypoint image is container-hosted")
+    _enforces(_check_hosting, descriptor)
+    doc = _mutated(descriptor)
+    del doc["jobs"][descriptor.entrypoint_sample]["container"]["options"]
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("hosting:") for defect in defects), descriptor.name
 
 
-def test_a_job_without_a_pinned_image_is_refused() -> None:
-    doc = _mutated()
-    doc["jobs"]["check-digests"]["container"] = None
-    defects = _defects(doc)
-    assert any(defect.startswith("hosting:") for defect in defects)
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_job_without_a_pinned_image_is_refused(descriptor: WorkflowDescriptor) -> None:
+    _enforces(_check_hosting, descriptor)
+    doc = _mutated(descriptor)
+    doc["jobs"][descriptor.container_sample]["container"] = None
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("hosting:") for defect in defects), descriptor.name
 
 
-def test_a_workspace_mounted_read_write_in_the_fallback_is_refused() -> None:
-    doc = _mutated()
-    for step in doc["jobs"]["grype-db"]["steps"]:
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_workspace_mounted_read_write_in_the_fallback_is_refused(
+    descriptor: WorkflowDescriptor,
+) -> None:
+    _enforces(_check_fallbacks, descriptor)
+    name = descriptor.fallback_sample
+    doc = _mutated(descriptor)
+    for step in doc["jobs"][name]["steps"]:
         if "docker" in str(step.get("run", "")):
             step["run"] = step["run"].replace('"$PWD":/work:ro', '"$PWD":/work')
-    defects = _defects(doc)
-    assert any(defect.startswith("fallback (grype-db):") for defect in defects)
+    defects = _defects(descriptor, doc)
+    assert any(
+        defect.startswith(f"fallback ({name}):") for defect in defects
+    ), descriptor.name
 
 
-def test_a_chained_pair_broken_out_of_the_container_is_refused() -> None:
-    doc = _mutated()
-    for step in doc["jobs"]["grype-db"]["steps"]:
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_chained_pair_broken_out_of_the_container_is_refused(
+    descriptor: WorkflowDescriptor,
+) -> None:
+    _enforces(_check_fallbacks, descriptor)
+    name = descriptor.chain_sample
+    script = descriptor.fallbacks[name].script
+    doc = _mutated(descriptor)
+    for step in doc["jobs"][name]["steps"]:
         if "docker" in str(step.get("run", "")):
             step["run"] = step["run"].replace(
-                "sh -c 'ci/install-grype.sh && ci/grype-db.sh'",
-                "sh -c 'ci/grype-db.sh'",
+                f"sh -c '{script}'", f"sh -c '{script.split(' && ')[-1]}'"
             )
-    defects = _defects(doc)
-    assert any(defect.startswith("fallback (grype-db):") for defect in defects)
+    defects = _defects(descriptor, doc)
+    assert any(
+        defect.startswith(f"fallback ({name}):") for defect in defects
+    ), descriptor.name
 
 
-def test_a_fallback_without_the_contract_variables_is_refused() -> None:
-    doc = _mutated()
-    for step in doc["jobs"]["secrets"]["steps"]:
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_fallback_without_the_contract_variables_is_refused(
+    descriptor: WorkflowDescriptor,
+) -> None:
+    _enforces(_check_fallbacks, descriptor)
+    name = descriptor.envs_sample
+    dropped = descriptor.fallbacks[name].envs[-1]
+    doc = _mutated(descriptor)
+    for step in doc["jobs"][name]["steps"]:
         if "docker" in str(step.get("run", "")):
-            step["run"] = step["run"].replace(" --env SECRETS_BLOCKING", "")
-    defects = _defects(doc)
-    assert any(defect.startswith("fallback (secrets):") for defect in defects)
+            step["run"] = step["run"].replace(dropped, "")
+    defects = _defects(descriptor, doc)
+    assert any(
+        defect.startswith(f"fallback ({name}):") for defect in defects
+    ), descriptor.name
 
 
-def test_a_fallback_with_a_read_write_workspace_is_refused() -> None:
-    doc = _mutated()
-    for step in doc["jobs"]["secrets"]["steps"]:
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_root_uid_container_in_the_fallback_is_refused(
+    descriptor: WorkflowDescriptor,
+) -> None:
+    _enforces(_check_fallbacks, descriptor)
+    name = descriptor.user_sample
+    doc = _mutated(descriptor)
+    for step in doc["jobs"][name]["steps"]:
         if "docker" in str(step.get("run", "")):
-            step["run"] = step["run"].replace('"$PWD":/work:ro', '"$PWD":/work')
-    defects = _defects(doc)
-    assert any(defect.startswith("fallback (secrets):") for defect in defects)
+            step["run"] = step["run"].replace('--user "$(id -u):$(id -g)"', "")
+    defects = _defects(descriptor, doc)
+    assert any(
+        defect.startswith(f"fallback ({name}):") for defect in defects
+    ), descriptor.name
 
 
-def test_a_root_uid_container_in_the_fallback_is_refused() -> None:
-    doc = _mutated()
-    for step in doc["jobs"]["grype-db"]["steps"]:
-        if "docker" in str(step.get("run", "")):
-            step["run"] = step["run"].replace(
-                '--user "$(id -u):$(id -g)" \\\n  ', ""
-            )
-    defects = _defects(doc)
-    assert any(defect.startswith("fallback (grype-db):") for defect in defects)
-
-
-def test_a_contract_downloaded_under_the_wrong_name_is_refused() -> None:
-    doc = _mutated()
-    for step in doc["jobs"]["secrets"]["steps"]:
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_contract_downloaded_under_the_wrong_name_is_refused(
+    descriptor: WorkflowDescriptor,
+) -> None:
+    _enforces(_check_contract_handoff, descriptor)
+    contract = descriptor.contracts[descriptor.contract_sample]
+    doc = _mutated(descriptor)
+    for step in doc["jobs"][contract.consumer]["steps"]:
         if str(step.get("uses", "")).startswith("actions/download-artifact@"):
-            step["with"]["name"] = "iac-contract"
-    defects = _defects(doc)
-    assert any(defect.startswith("handoff:") for defect in defects)
+            step["with"]["name"] = contract.artifact + "-wrong"
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("handoff:") for defect in defects), descriptor.name
 
 
-def test_a_contract_loaded_after_the_wrapper_is_refused() -> None:
-    doc = _mutated()
-    steps = doc["jobs"]["secrets"]["steps"]
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_contract_loaded_after_the_wrapper_is_refused(
+    descriptor: WorkflowDescriptor,
+) -> None:
+    _enforces(_check_contract_handoff, descriptor)
+    contract = descriptor.contracts[descriptor.contract_sample]
+    doc = _mutated(descriptor)
+    steps = doc["jobs"][contract.consumer]["steps"]
     loader = next(
-        step for step in steps if "load-contract" in str(step.get("run", ""))
+        step
+        for step in steps
+        if step.get("run") == f"ci/load-contract.sh {contract.path}"
     )
     steps.remove(loader)
     steps.append(loader)
-    defects = _defects(doc)
-    assert any(defect.startswith("handoff:") for defect in defects)
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("handoff:") for defect in defects), descriptor.name
 
 
-def test_a_sarif_upload_that_skips_failures_is_refused() -> None:
-    doc = _mutated()
-    for step in doc["jobs"]["iac"]["steps"]:
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_twin_upload_that_skips_failures_is_refused(
+    descriptor: WorkflowDescriptor,
+) -> None:
+    if descriptor.db_handoff is None:
+        pytest.skip(f"{descriptor.name}: the workflow has no prefetch twin")
+    _enforces(_check_twin, descriptor)
+    doc = _mutated(descriptor)
+    for step in doc["jobs"][descriptor.prefetch_twin]["steps"]:
+        if str(step.get("uses", "")).startswith("actions/upload-artifact@"):
+            step["with"]["if-no-files-found"] = "ignore"
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("twin:") for defect in defects), descriptor.name
+
+
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_consumer_artifact_downloaded_under_the_wrong_name_is_refused(
+    descriptor: WorkflowDescriptor,
+) -> None:
+    if descriptor.db_handoff is None:
+        pytest.skip(f"{descriptor.name}: the workflow has no prefetch twin")
+    _enforces(_check_db_handoff, descriptor)
+    doc = _mutated(descriptor)
+    for step in doc["jobs"][descriptor.db_handoff_consumers[0]]["steps"]:
+        if str(step.get("uses", "")).startswith("actions/download-artifact@"):
+            step["with"]["name"] = descriptor.db_handoff.artifact + "-wrong"
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("handoff:") for defect in defects), descriptor.name
+
+
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_cache_save_back_on_the_twin_is_refused(
+    descriptor: WorkflowDescriptor,
+) -> None:
+    if descriptor.db_handoff is None:
+        pytest.skip(f"{descriptor.name}: the workflow has no prefetch twin")
+    _enforces(_check_twin, descriptor)
+    doc = _mutated(descriptor)
+    doc["jobs"][descriptor.prefetch_twin]["steps"].append(
+        {
+            "name": "save",
+            "uses": "actions/cache/save@" + "0" * 40,
+            "with": {"path": ".grypedb", "key": "grype-db"},
+        }
+    )
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("twin:") for defect in defects), descriptor.name
+
+
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_shallow_diff_scope_checkout_is_refused(
+    descriptor: WorkflowDescriptor,
+) -> None:
+    _enforces(_check_full_history, descriptor)
+    doc = _mutated(descriptor)
+    for step in doc["jobs"][descriptor.full_history_jobs[0]]["steps"]:
+        if str(step.get("uses", "")).startswith("actions/checkout@"):
+            step["with"].pop("fetch-depth", None)
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("history:") for defect in defects), descriptor.name
+
+
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_sarif_upload_that_skips_failures_is_refused(
+    descriptor: WorkflowDescriptor,
+) -> None:
+    _enforces(_check_sarif_uploads, descriptor)
+    doc = _mutated(descriptor)
+    for step in doc["jobs"][descriptor.sarif_sample]["steps"]:
         if str(step.get("uses", "")).startswith("actions/upload-artifact@"):
             step["if"] = "success()"
-    defects = _defects(doc)
-    assert any(defect.startswith("sarif:") for defect in defects)
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("sarif:") for defect in defects), descriptor.name
