@@ -83,6 +83,18 @@ shape, with the storage roots scoped under the workspace), measured and
 frozen verbatim in comments like every platform fact so far. Either way the
 wrapper is untouched.
 
+Measured outcome (2026-12-08): the `container:` form is dead — the
+runner's Docker confinement refuses buildah's user-namespace setup inside
+the job container (`unshare(CLONE_NEWUSER): Operation not permitted`),
+reproduced locally in a plain `docker run` of the same image. The fallback
+stands, in its measured shape: the pinned image through the container
+runtime on the runner, entrypoint cleared, the workspace read-only and only
+`reports/` read-write over it, and the measured accommodation — the pair
+`--security-opt seccomp=unconfined` + `--security-opt apparmor=unconfined`
+(`seccomp=unconfined` alone is still refused; the pair measured locally,
+then confirmed green by the real run: build, login and push to ghcr.io all
+succeeded, no one-time package setting needed).
+
 **D5 — Digest handoff: named artifacts plus the loader.**
 `reports/image-digest.txt` and `reports/image.env` upload with
 `if: always()` under the same pinned `upload-artifact` SHA the other
@@ -117,6 +129,15 @@ right level — offline, deterministic), the local emulation run
 and one real run that freezes the D4 hosting form and the fork-PR behavior
 as measured comments — the same three-step verification the check and build
 ports used.
+
+Amendment (measured 2026-12-08, user decision): the emulation leg cannot
+run this job — act 0.2.99 fails to create the job container before any
+step (the pinned buildah image declares no `CMD`; act creates `container:`
+job containers with a fixed entrypoint and no command), on top of the
+standing limitation that every JavaScript step fails act's embedded input
+validation, and with no delivery path for the registry variables into a
+`container:` job (`--container-options` is ignored there; the workflow env
+pins ghcr.io per D3). The real run is the proof.
 
 ## Risks / Trade-offs
 
