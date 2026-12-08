@@ -150,6 +150,15 @@ class WorkflowDescriptor:
     fallbacks: Mapping[str, Fallback]
     contracts: Mapping[str, Contract]
     sarif: Mapping[str, tuple[str, ...]]
+    # The jobs allowed to declare job-level permissions of their own (design
+    # D6 of the add-github-actions-package-pipeline change): the
+    # registry-push job's name mapped to the single write scope it may grant
+    # beside contents: read. Any job outside this mapping, and any
+    # workflow-level write scope, is refused.
+    job_writes: Mapping[str, str] | None = None
+    # The digest evidence (design D5 of the package port): the job that
+    # produces it mapped to the artifact paths published even on failure.
+    digest_evidence: Mapping[str, tuple[str, ...]] | None = None
     extra_jobs: tuple[str, ...] = ()
     baseline_job: str = ""
     entrypoint_jobs: tuple[str, ...] = ()
@@ -171,6 +180,7 @@ class WorkflowDescriptor:
     install_sample: str = ""
     entrypoint_sample: str = ""
     sarif_sample: str = ""
+    digest_sample: str = ""
 
 
 # --- the frame checks (design D6, and the scheduling contract) -----------------
@@ -183,9 +193,21 @@ def _check_permissions(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]
             "permissions: the workflow-level token must be exactly"
             f" 'contents: read', found {doc.get('permissions')!r}"
         )
+    job_writes = descriptor.job_writes or {}
     for name, job in doc.get("jobs", {}).items():
-        if "permissions" in job:
+        if "permissions" not in job:
+            continue
+        scope = job_writes.get(name)
+        if scope is None:
             defects.append(f"permissions: job '{name}' declares permissions of its own")
+            continue
+        expected = {"contents": "read", scope: "write"}
+        if job.get("permissions") != expected:
+            defects.append(
+                f"permissions: job '{name}' may grant exactly"
+                f" {sorted(expected)} at job level (the registry-push"
+                f" job's write), found {job.get('permissions')!r}"
+            )
     return defects
 
 
@@ -351,6 +373,10 @@ def _check_prefetch_needs(descriptor: "WorkflowDescriptor", doc: dict) -> list[s
 
 
 def _check_baseline(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
+    if not descriptor.baseline_job:
+        # A merged trivial pair runs no preparation (design D5 of the
+        # package port), so it declares no baseline variable.
+        return []
     job = doc.get("jobs", {}).get(descriptor.baseline_job, {})
     declared = (job.get("env") or {}).get("BASELINE_COMMIT")
     if declared == "${{ github.event.pull_request.base.sha }}":
@@ -787,6 +813,34 @@ def _check_sarif_uploads(descriptor: "WorkflowDescriptor", doc: dict) -> list[st
     return defects
 
 
+def _check_digest_evidence(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
+    """The staging digest is the pipeline's handoff to the scan and the
+    promotion (design D5 of the add-github-actions-package-pipeline change):
+    the digest artifacts are published even when the job fails after the
+    registry retained a digest — the always-publish the future secure-stage
+    port consumes."""
+    if not descriptor.digest_evidence:
+        return []
+    defects = []
+    for name, paths in descriptor.digest_evidence.items():
+        job = doc.get("jobs", {}).get(name) or {}
+        for path in paths:
+            uploads = [
+                step
+                for step in _steps(job)
+                if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+                and (step.get("with") or {}).get("path") == path
+            ]
+            if len(uploads) != 1:
+                defects.append(f"digest: job '{name}' must publish {path} as an artifact")
+            elif uploads[0].get("if") != "always()":
+                defects.append(
+                    f"digest: job '{name}' must publish {path} even on failure"
+                    " (if: always())"
+                )
+    return defects
+
+
 # --- the check groups (the suite grows with the workflow it freezes) ------------
 
 FRAME_CHECKS: tuple[Check, ...] = (
@@ -817,6 +871,7 @@ EVIDENCE_CHECKS: tuple[Check, ...] = (
     _check_db_handoff,
     _check_contract_handoff,
     _check_sarif_uploads,
+    _check_digest_evidence,
 )
 
 # --- the descriptors ------------------------------------------------------------
@@ -1055,7 +1110,49 @@ BUILD_WORKFLOW = WorkflowDescriptor(
     sarif_sample="sast",
 )
 
-DESCRIPTORS: tuple[WorkflowDescriptor, ...] = (CHECK_WORKFLOW, BUILD_WORKFLOW)
+# The package stage (the single merged trivial pair of the GitLab package
+# template): the production image build and its staging push — the third
+# consumer of the parameterized core. No Node job, no preparation, no
+# contract handoff, no prefetch twin: the wrapper guards its own trivial
+# inputs (design D5 of the add-github-actions-package-pipeline change), and
+# the staging digest is the artifact the future secure-stage port consumes.
+PACKAGE_WORKFLOW = WorkflowDescriptor(
+    name="package",
+    workflow_path=REPO_ROOT / ".github" / "workflows" / "package.yml",
+    template_path=REPO_ROOT / "ci" / "templates" / "package.yml",
+    checks=FRAME_CHECKS + PARITY_CHECKS + EVIDENCE_CHECKS,
+    node_jobs=(),
+    # The pinned image the container-hosted job runs (the GitLab template's
+    # image per job): the literal reference, since the platform rejects the
+    # env context in jobs.<id>.container.image.
+    container_images={"docker-build": "BUILDAH_IMAGE"},
+    # The buildah image's entrypoint is buildah: the container-hosted job
+    # clears it — the twin of the GitLab adapter's `entrypoint: [""]`.
+    entrypoint_jobs=("docker-build",),
+    baseline_job="",
+    fallbacks={},
+    contracts={},
+    sarif={},
+    # The one job-scoped write (design D6): packages: write is valid on the
+    # registry-push job alone; any other job granting it fails the suite.
+    job_writes={"docker-build": "packages"},
+    # The staging digest is the pipeline's handoff to the scan and the
+    # promotion: published even on failure (design D5).
+    digest_evidence={
+        "docker-build": ("reports/image-digest.txt", "reports/image.env"),
+    },
+    frame_sample="docker-build",
+    container_sample="docker-build",
+    policy_sample="docker-build",
+    install_sample="docker-build",
+    digest_sample="docker-build",
+)
+
+DESCRIPTORS: tuple[WorkflowDescriptor, ...] = (
+    CHECK_WORKFLOW,
+    BUILD_WORKFLOW,
+    PACKAGE_WORKFLOW,
+)
 
 
 # --- the suite -----------------------------------------------------------------
@@ -1106,6 +1203,57 @@ def test_a_job_level_permission_is_refused(descriptor: WorkflowDescriptor) -> No
     _enforces(_check_permissions, descriptor)
     doc = _mutated(descriptor)
     doc["jobs"][descriptor.frame_sample]["permissions"] = {"contents": "read"}
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("permissions:") for defect in defects), descriptor.name
+
+
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_workflow_level_registry_write_is_refused(
+    descriptor: WorkflowDescriptor,
+) -> None:
+    """The registry write is job-scoped (design D6 of the package port): the
+    workflow-level token stays contents: read even in the workflow that
+    pushes to the registry."""
+    _enforces(_check_permissions, descriptor)
+    doc = _mutated(descriptor)
+    doc["permissions"] = {"contents": "read", "packages": "write"}
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("permissions:") for defect in defects), descriptor.name
+
+
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_registry_write_outside_the_push_job_is_refused(
+    descriptor: WorkflowDescriptor,
+) -> None:
+    """packages: write is valid on the registry-push job alone (design D6):
+    a job that does not push to the registry must grant no write."""
+    _enforces(_check_permissions, descriptor)
+    push_jobs = descriptor.job_writes or {}
+    doc = _mutated(descriptor)
+    name = next((name for name in doc["jobs"] if name not in push_jobs), None)
+    if name is None:
+        pytest.skip(f"{descriptor.name}: every job is the registry-push job")
+    doc["jobs"][name]["permissions"] = {"contents": "read", "packages": "write"}
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("permissions:") for defect in defects), descriptor.name
+
+
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_an_extra_write_scope_on_the_push_job_is_refused(
+    descriptor: WorkflowDescriptor,
+) -> None:
+    """The one job-scoped write is exactly contents: read plus packages:
+    write (design D6): any further scope on the push job is refused."""
+    if not descriptor.job_writes:
+        pytest.skip(f"{descriptor.name}: the workflow pushes to no registry")
+    _enforces(_check_permissions, descriptor)
+    doc = _mutated(descriptor)
+    name = next(iter(descriptor.job_writes))
+    doc["jobs"][name]["permissions"] = {
+        "contents": "read",
+        "packages": "write",
+        "issues": "write",
+    }
     defects = _defects(descriptor, doc)
     assert any(defect.startswith("permissions:") for defect in defects), descriptor.name
 
@@ -1200,7 +1348,8 @@ def test_a_job_without_a_checkout_is_refused(descriptor: WorkflowDescriptor) -> 
 def test_an_extra_job_is_refused(descriptor: WorkflowDescriptor) -> None:
     _enforces(_check_job_set, descriptor)
     doc = _mutated(descriptor)
-    doc["jobs"]["docker-build"] = {"runs-on": PINNED_RUNNER}
+    extra = next(name for name in ("docker-build", "docker-scan") if name not in doc["jobs"])
+    doc["jobs"][extra] = {"runs-on": PINNED_RUNNER}
     defects = _defects(descriptor, doc)
     assert any(defect.startswith("jobs:") for defect in defects), descriptor.name
 
@@ -1209,6 +1358,8 @@ def test_an_extra_job_is_refused(descriptor: WorkflowDescriptor) -> None:
 def test_an_undeclared_need_is_refused(descriptor: WorkflowDescriptor) -> None:
     _enforces(_check_needs, descriptor)
     doc = _mutated(descriptor)
+    if not any(_needs(job) for job in doc["jobs"].values()):
+        pytest.skip(f"{descriptor.name}: no job declares a need")
     name = next(name for name, job in doc["jobs"].items() if _needs(job))
     doc["jobs"][name]["needs"] = ["docker-build"]
     defects = _defects(descriptor, doc)
@@ -1220,6 +1371,8 @@ def test_a_job_without_declared_needs_is_refused(descriptor: WorkflowDescriptor)
     _enforces(_check_needs, descriptor)
     doc = _mutated(descriptor)
     with_needs = [name for name, job in doc["jobs"].items() if _needs(job)]
+    if len(with_needs) < 2:
+        pytest.skip(f"{descriptor.name}: no pair of jobs declares needs")
     first, second = with_needs[:2]
     del doc["jobs"][first]["needs"]
     doc["jobs"][second]["needs"] = ["docker-build"]
@@ -1247,6 +1400,8 @@ def test_a_database_consumer_missing_its_prefetch_need_is_refused(
 def test_a_preparation_missing_its_baseline_variable_is_refused(
     descriptor: WorkflowDescriptor,
 ) -> None:
+    if not descriptor.baseline_job:
+        pytest.skip(f"{descriptor.name}: the workflow runs no preparation")
     _enforces(_check_baseline, descriptor)
     doc = _mutated(descriptor)
     del doc["jobs"][descriptor.baseline_job]["env"]["BASELINE_COMMIT"]
@@ -1260,6 +1415,8 @@ def test_a_drifted_runtime_image_is_refused(descriptor: WorkflowDescriptor) -> N
     violation the suite exists to catch."""
     _enforces(_check_hosting, descriptor)
     name = descriptor.fallback_sample
+    if name not in descriptor.fallbacks:
+        pytest.skip(f"{descriptor.name}: no runtime fallback job")
     drifted = "alpine:3.24.2@sha256:" + "0" * 64
     doc = _mutated(descriptor)
     for step in doc["jobs"][name]["steps"]:
@@ -1277,6 +1434,8 @@ def test_a_drifted_runtime_image_is_refused(descriptor: WorkflowDescriptor) -> N
 def test_a_bare_tag_runtime_image_is_refused(descriptor: WorkflowDescriptor) -> None:
     _enforces(_check_hosting, descriptor)
     name = descriptor.fallback_sample
+    if name not in descriptor.fallbacks:
+        pytest.skip(f"{descriptor.name}: no runtime fallback job")
     pinned = _pinned_images()[descriptor.fallbacks[name].image]
     bare_tag = pinned.split("@")[0]
     doc = _mutated(descriptor)
@@ -1292,6 +1451,8 @@ def test_a_bare_tag_runtime_image_is_refused(descriptor: WorkflowDescriptor) -> 
 @pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
 def test_a_missing_gate_command_is_refused(descriptor: WorkflowDescriptor) -> None:
     _enforces(_check_command_parity, descriptor)
+    if not descriptor.contracts:
+        pytest.skip(f"{descriptor.name}: the workflow consumes no contract")
     contract = descriptor.contracts[descriptor.contract_sample]
     doc = _mutated(descriptor)
     for step in doc["jobs"][contract.consumer]["steps"]:
@@ -1304,6 +1465,8 @@ def test_a_missing_gate_command_is_refused(descriptor: WorkflowDescriptor) -> No
 @pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
 def test_a_drifted_node_setup_is_refused(descriptor: WorkflowDescriptor) -> None:
     _enforces(_check_node_setup, descriptor)
+    if not descriptor.node_jobs:
+        pytest.skip(f"{descriptor.name}: the workflow has no Node job")
     doc = _mutated(descriptor)
     # Spelled in pieces like the tokens above: the value is the unfrozen
     # install, but the source must not carry the bare install phrase the
@@ -1409,6 +1572,8 @@ def test_a_workspace_mounted_read_write_in_the_fallback_is_refused(
 ) -> None:
     _enforces(_check_fallbacks, descriptor)
     name = descriptor.fallback_sample
+    if name not in descriptor.fallbacks:
+        pytest.skip(f"{descriptor.name}: no runtime fallback job")
     doc = _mutated(descriptor)
     for step in doc["jobs"][name]["steps"]:
         if "docker" in str(step.get("run", "")):
@@ -1425,6 +1590,8 @@ def test_a_chained_pair_broken_out_of_the_container_is_refused(
 ) -> None:
     _enforces(_check_fallbacks, descriptor)
     name = descriptor.chain_sample
+    if name not in descriptor.fallbacks:
+        pytest.skip(f"{descriptor.name}: no runtime fallback job")
     script = descriptor.fallbacks[name].script
     doc = _mutated(descriptor)
     for step in doc["jobs"][name]["steps"]:
@@ -1444,6 +1611,8 @@ def test_a_fallback_without_the_contract_variables_is_refused(
 ) -> None:
     _enforces(_check_fallbacks, descriptor)
     name = descriptor.envs_sample
+    if name not in descriptor.fallbacks:
+        pytest.skip(f"{descriptor.name}: no runtime fallback job")
     dropped = descriptor.fallbacks[name].envs[-1]
     doc = _mutated(descriptor)
     for step in doc["jobs"][name]["steps"]:
@@ -1461,6 +1630,8 @@ def test_a_root_uid_container_in_the_fallback_is_refused(
 ) -> None:
     _enforces(_check_fallbacks, descriptor)
     name = descriptor.user_sample
+    if name not in descriptor.fallbacks:
+        pytest.skip(f"{descriptor.name}: no runtime fallback job")
     doc = _mutated(descriptor)
     for step in doc["jobs"][name]["steps"]:
         if "docker" in str(step.get("run", "")):
@@ -1476,6 +1647,8 @@ def test_a_contract_downloaded_under_the_wrong_name_is_refused(
     descriptor: WorkflowDescriptor,
 ) -> None:
     _enforces(_check_contract_handoff, descriptor)
+    if not descriptor.contracts:
+        pytest.skip(f"{descriptor.name}: the workflow consumes no contract")
     contract = descriptor.contracts[descriptor.contract_sample]
     doc = _mutated(descriptor)
     for step in doc["jobs"][contract.consumer]["steps"]:
@@ -1490,6 +1663,8 @@ def test_a_contract_loaded_after_the_wrapper_is_refused(
     descriptor: WorkflowDescriptor,
 ) -> None:
     _enforces(_check_contract_handoff, descriptor)
+    if not descriptor.contracts:
+        pytest.skip(f"{descriptor.name}: the workflow consumes no contract")
     contract = descriptor.contracts[descriptor.contract_sample]
     doc = _mutated(descriptor)
     steps = doc["jobs"][contract.consumer]["steps"]
@@ -1558,6 +1733,8 @@ def test_a_shallow_diff_scope_checkout_is_refused(
     descriptor: WorkflowDescriptor,
 ) -> None:
     _enforces(_check_full_history, descriptor)
+    if not descriptor.full_history_jobs:
+        pytest.skip(f"{descriptor.name}: no diff-scoped tool job")
     doc = _mutated(descriptor)
     for step in doc["jobs"][descriptor.full_history_jobs[0]]["steps"]:
         if str(step.get("uses", "")).startswith("actions/checkout@"):
@@ -1571,9 +1748,29 @@ def test_a_sarif_upload_that_skips_failures_is_refused(
     descriptor: WorkflowDescriptor,
 ) -> None:
     _enforces(_check_sarif_uploads, descriptor)
+    if not descriptor.sarif:
+        pytest.skip(f"{descriptor.name}: the workflow publishes no sarif evidence")
     doc = _mutated(descriptor)
     for step in doc["jobs"][descriptor.sarif_sample]["steps"]:
         if str(step.get("uses", "")).startswith("actions/upload-artifact@"):
             step["if"] = "success()"
     defects = _defects(descriptor, doc)
     assert any(defect.startswith("sarif:") for defect in defects), descriptor.name
+
+
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_digest_artifact_missing_its_always_publish_step_is_refused(
+    descriptor: WorkflowDescriptor,
+) -> None:
+    """The staging digest is published even on failure (design D5 of the
+    package port): an upload that skips failed jobs leaves the handoff
+    unpublished exactly when it matters."""
+    if not descriptor.digest_evidence:
+        pytest.skip(f"{descriptor.name}: the workflow publishes no digest evidence")
+    _enforces(_check_digest_evidence, descriptor)
+    doc = _mutated(descriptor)
+    for step in doc["jobs"][descriptor.digest_sample]["steps"]:
+        if str(step.get("uses", "")).startswith("actions/upload-artifact@"):
+            step["if"] = "success()"
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("digest:") for defect in defects), descriptor.name

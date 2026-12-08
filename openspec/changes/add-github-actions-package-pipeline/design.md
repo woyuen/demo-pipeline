@@ -118,6 +118,15 @@ and one real run that freezes the D4 hosting form and the fork-PR behavior
 as measured comments — the same three-step verification the check and build
 ports used.
 
+Amendment (measured 2026-12-08, user decision): the emulation leg cannot
+run this job — act 0.2.99 fails to create the job container before any
+step (the pinned buildah image declares no `CMD`; act creates `container:`
+job containers with a fixed entrypoint and no command), on top of the
+standing limitation that every JavaScript step fails act's embedded input
+validation, and with no delivery path for the registry variables into a
+`container:` job (`--container-options` is ignored there; the workflow env
+pins ghcr.io per D3). The real run is the proof.
+
 ## Risks / Trade-offs
 
 - [Nested buildah may fail on the GitHub runner] → the D4 fallback is

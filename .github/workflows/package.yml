@@ -1,0 +1,104 @@
+# GitHub Actions adapter (thin provider layer): the package stage — the
+# production image build and its staging push. This file mirrors
+# ci/templates/package.yml job-for-job (the single merged trivial pair,
+# docker-build) and carries no build, gate, or threshold logic of its own:
+# the one build step is a call to the committed wrapper ci/run-docker-build.sh,
+# byte for byte the command the GitLab job runs (design D1 of the
+# add-github-actions-package-pipeline change). A job without `needs` starts
+# at run start (the twin of the GitLab template's needs: []) — the image is
+# staged while the analysis gates still run.
+#
+# Least privilege and fork safety (design D2): contents: read at workflow
+# level; the single exception is the registry-push job, which grants itself
+# packages: write at job level only — the job-scoped write the wiring suite
+# permits (test_github_adapter_wiring.py). No repository secret is
+# referenced: the registry password is the per-job workflow token, minted
+# for the job and revoked at job end — the twin of GitLab's ephemeral
+# CI_REGISTRY_USER / CI_REGISTRY_PASSWORD pair. On a fork's pull request the
+# token is read-only, the buildah login fails, and the job fails closed: the
+# documented fork-safety consequence (a red docker-build job on a fork, and
+# no digest artifact published as evidence of success).
+#
+# Image (design D3): no workflow env block — the container image is the
+# literal digest-pinned reference from ci/tool-images.env (BUILDAH_IMAGE),
+# since the platform rejects the env context in jobs.<id>.container.image;
+# the wiring suite enforces the parity entry-for-entry. The buildah image's
+# entrypoint is buildah: cleared (`options: --entrypoint ""`), the twin of
+# the GitLab adapter's `entrypoint: [""]`.
+#
+# Hosting (design D4, first candidate): the job container on the pinned
+# buildah image with the same two variables its GitLab counterpart runs —
+# STORAGE_DRIVER: vfs and BUILDAH_ISOLATION: chroot — unprivileged, the
+# same nesting shape the GitLab docker-executor job has. The measured form
+# is frozen here after the first real run; if the runner refuses the nested
+# buildah, the documented fallback (the image invoked through the container
+# runtime, the grype-db/sast shape) replaces this form, measured and frozen
+# verbatim like every platform fact.
+#
+# Digest evidence (design D5): the wrapper records the registry-retained
+# digest in reports/image-digest.txt and reports/image.env; both are
+# published as named artifacts even on failure, under the same pinned
+# upload-artifact SHA the other workflows use. The dotenv is data, never
+# sourced — the future secure-stage port downloads it by name and loads it
+# with the committed ci/load-contract.sh, the identical transport the
+# contracts already use. No image layers are uploaded as artifacts.
+name: package
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer run on the same ref cancels the outdated in-progress one — the
+# per-ref group the other workflows declare (the documented deviation:
+# GitHub cancels per workflow, GitLab cancels the pipeline).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The merged trivial pair: build the production image from the committed
+  # Dockerfile with buildah (no daemon, vfs, chroot), push it to ghcr.io
+  # under the `staging` tag, and record the digest the registry retained.
+  # The registry variables are mapped to the platform registry: the
+  # per-job workflow token as the password, the actor as the user, and the
+  # literal lowercase image path (ghcr refuses uppercase paths — design
+  # D3). The wrapper guards all four variables fail-closed and composes
+  # the staging reference and the storage-conf path itself.
+  docker-build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    container:
+      image: quay.io/buildah/stable:v1.41.5@sha256:37fa3027bd4b1d76a0001c6bb7349b63c48ebbaee8fa5f47e6097f5e88f6447c
+      options: --entrypoint ""
+    env:
+      CI_REGISTRY: ghcr.io
+      CI_REGISTRY_IMAGE: ghcr.io/woyuen/demo-pipeline
+      CI_REGISTRY_USER: ${{ github.actor }}
+      CI_REGISTRY_PASSWORD: ${{ github.token }}
+      STORAGE_DRIVER: vfs
+      BUILDAH_ISOLATION: chroot
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build the production image and stage it under :staging
+        run: ci/run-docker-build.sh
+      - name: Publish the staged digest
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: image-digest
+          path: reports/image-digest.txt
+          if-no-files-found: error
+      - name: Publish the staged digest contract
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: image-digest-contract
+          path: reports/image.env
+          if-no-files-found: error

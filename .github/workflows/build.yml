@@ -207,17 +207,6 @@ jobs:
             --env TARBALL_CACHE_DIR=.tarball-cache \
             "alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6" \
             sh -c 'ci/install-grype.sh && ci/grype-db.sh'
-      # Temporary wiring diagnostic (task 4.1, removed once the run proves
-      # the handoff): prints the host-side state of the database directory
-      # immediately before the artifact upload, beside the prefetch's own
-      # output — the script's echoes and grype's are in the step above.
-      - name: Show the database directory before the upload
-        run: |
-          echo "--- pwd: $(pwd)"
-          echo "--- .grypedb (host side):"
-          ls -la .grypedb 2>&1 || true
-          echo "--- .grypedb tree:"
-          find .grypedb -maxdepth 3 2>&1 | head -30 || true
       # The same-run handoff (measured amendment, runs of 2026-12-04,
       # fix-grype-db-cache-handoff): the platform's cache is best-effort —
       # the two workflows' twins raced the shared key's reservation (the
