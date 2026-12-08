@@ -14,3 +14,24 @@ python = "3.13"
 # for image findings (the deferred supply-chain stage will attest them in CI).
 # The aqua backend verifies the release checksums.
 "aqua:openvex/vexctl" = "0.4.4"
+# Local pipeline emulators (design D2 of the local-emulation change): the
+# aqua backend verifies the release checksums; both ship release binaries,
+# so no pipx-style version-only exception applies.
+"aqua:nektos/act" = "0.2.99"
+"aqua:firecow/gitlab-ci-local" = "4.77.1"
+# gitlab-ci-local syncs the tracked files into its isolated build
+# directories with rsync (measured on the first local run: the emulator
+# died with "rsync: command not found"), so a static rsync joins the local
+# tooling. No aqua/mise backend carries rsync; the http backend pins the
+# binary by checksum. Upstream (perryflynn/static-binaries) verifies its
+# sources with sha256+gpg and publishes each binary's sha256 in its
+# info.txt; the checksum below is that value at pin time — a rebuild of the
+# same URL changes the bytes and fails the install, which is the refresh
+# trigger. Version label per the pinned source; the checksum is the
+# identity.
+[tools."http:rsync"]
+version = "3.4.1"
+
+[tools."http:rsync".platforms]
+linux-x64 = { url = "https://files.serverless.industries/bin/rsync.amd64", checksum = "sha256:2aef64195518204d81d8edee968390107a9e90a07ef90c379139124b953b46d7", bin = "rsync" }
+linux-arm64 = { url = "https://files.serverless.industries/bin/rsync.aarch64", checksum = "sha256:55041f518bf6a5d9ab36ec611f0c785fc595e5b41c02f4a451143339572d8f53", bin = "rsync" }
