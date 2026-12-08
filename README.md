@@ -745,6 +745,169 @@ surface (`pnpm test:py`, and `pnpm lint` for Biome plus ruff). `mise exec --
 python --version` prints the pinned minor. Re-running the `pip install` step
 applies a refreshed `requirements.txt` pin to an existing virtualenv.
 
+### Local pipeline emulation
+
+Before pushing, the adapters themselves are exercisable locally — the needs
+graph, the contract transport, and the unchanged committed wrappers run with
+the same tools the pipeline jobs run:
+
+```sh
+pnpm ci:local [jobs…]    # GitLab: gitlab-ci-local over .gitlab-ci.yml + ci/templates/
+pnpm ci:local:gh [jobs…] # GitHub: act over .github/workflows/*.yml
+```
+
+With no argument every job runs; job names select a subset (they are passed
+through to the emulator untouched). Both entries are thin, policy-free
+wrappers (`ci/local-gitlab.sh`, `ci/local-github.sh`): each guards its
+prerequisites fail-closed — the container runtime reachable, the pinned
+emulator resolvable through mise, its emulation images present in
+`ci/tool-images.env` — naming what is missing, then composes the emulator
+invocation and propagates its exit code. A failing emulated job fails the
+entry. No digest literal appears in any wrapper or package script; the
+emulation images (`LOCAL_REGISTRY_IMAGE`, `ACT_RUNNER_IMAGE`,
+`ACT_NODE_IMAGE`) are pinned in the same single file and refreshed by the
+same ["Refreshing a pinned image digest"](#refreshing-a-pinned-image-digest)
+procedure. The git hooks never invoke an emulator: the pre-commit and
+pre-push gates keep running through `ci/gates/local.py`.
+
+#### The GitHub entry
+
+`pnpm ci:local:gh` needs docker and the mise-provisioned act pin. The wrapper
+reads the pinned `ACT_RUNNER_IMAGE` (act's `-P` mapping for the workflows'
+`ubuntu-24.04` label — the mapping that also suppresses act's first-run
+default-image prompt, so no act configuration file is created), seeds act's
+persistent `act-toolcache` volume with node for both libc worlds (the glibc
+node extracted from the pinned `NODE_IMAGE`, the musl one from the pinned
+`ACT_NODE_IMAGE`, plus a generated libc-detecting launcher — act's
+JavaScript actions exec node inside the job container and the workflow
+images lack it, and act's CLI container options are ignored for jobs that
+declare `container:`), and extends the emulated PATH so the launcher is
+found. act auto-detects and bind-mounts the docker daemon socket into every
+emulated job by default (the workflows' fallback jobs run docker on the
+runner through it). No local registry is started: the GitHub workflows
+build no image — the `package` and `secure` stages are later changes — so
+nothing in them consumes one.
+
+Measured divergences of act (0.2.99), verbatim where quoted, recorded
+2026-12-08:
+
+- act runs the selected job's `needs:` chain first (`pnpm ci:local:gh sast`
+  starts with `sast-prepare`), fetches the referenced actions from
+  github.com on demand, runs the job containers with the workflows' own
+  pinned images on host networking, uses a synthetic `GITHUB_TOKEN` (no
+  OIDC, no real token), and its artifact and cache handling are its own.
+- act's `--job` flag takes exactly one job name (repeating it finds no
+  stages), so requested job names run as sequential act invocations,
+  stopping at the first failure. A job name that exists in both workflows
+  selects act's first match (`-j grype-db` runs the build.yml twin and
+  silently skips the check.yml one).
+- **The local GitHub run cannot complete on this toolchain.** The
+  workflows' JavaScript steps (`actions/upload-artifact`,
+  `actions/cache`, `actions/download-artifact`) fail with
+  `Input does not meet YAML 1.2 "Core Schema" specification:
+  include-hidden-files` (then `overwrite`, and the same class for the
+  cache/download actions' boolean inputs) — act's own embedded
+  `@actions/core` validation rejects the boolean inputs the real runner
+  would materialize from the actions' `action.yml` defaults. No act
+  option bypasses it (`--env` is deleted for `uses:` steps,
+  `--container-options` is ignored for jobs declaring `container:`, and
+  there is no input-validation skip flag). Measured at the docker API:
+  hyphenated env names do reach container processes, so the gap is in
+  act's delivery, not the container runtime.
+
+Measured divergences of act (0.2.99), verbatim where quoted, recorded
+2026-12-08:
+
+- act runs the selected job's `needs:` chain first (`pnpm ci:local:gh sast`
+  starts with `sast-prepare`), fetches the referenced actions from
+  github.com on demand, runs the job containers with the workflows' own
+  pinned images on host networking, uses a synthetic `GITHUB_TOKEN` (no
+  OIDC, no real token), and its artifact and cache handling are its own.
+- act's `--job` flag takes exactly one job name (repeating it finds no
+  stages), so requested job names run as sequential act invocations,
+  stopping at the first failure. A job name that exists in both workflows
+  selects act's first match (`-j grype-db` runs the build.yml twin and
+  silently skips the check.yml one).
+- **The local GitHub run cannot complete on this toolchain.** The
+  workflows' JavaScript steps (`actions/upload-artifact`,
+  `actions/cache`, `actions/download-artifact`) fail with
+  `Input does not meet YAML 1.2 "Core Schema" specification:
+  include-hidden-files` (then `overwrite`, and the same class for the
+  cache/download actions' boolean inputs) — act's own embedded
+  `@actions/core` validation rejects the boolean inputs the real runner
+  would materialize from the actions' `action.yml` defaults. No act
+  option bypasses it (`--env` is deleted for `uses:` steps,
+  `--container-options` is ignored for jobs declaring `container:`, and
+  there is no input-validation skip flag). Measured at the docker API:
+  hyphenated env names do reach container processes, so the gap is in
+  act's delivery, not the container runtime.
+
+**Fidelity boundary — what a local run proves and what it does not.** A
+local run exercises the adapter's _structure_: the `needs:` graph, the
+contract transport (dotenv artifacts consumed as data), the unchanged
+committed wrappers (`ci/run-*.sh` byte for byte), and fail-closed behavior.
+It never proves the platform's measured behavior: the runner's privilege and
+uid accommodations, the file-command permissions, the cache semantics, and
+the job token's real permissions are facts of real provider runs.
+
+**What the GitHub entry proves locally today, and what it does not.** The
+fail-closed guards, the job-name selection, and the emulator's exit-code
+propagation — the behavior hermetically tested in
+`test/gates/test_local_github.py` — plus structural inspection of both
+workflows (`act --list`). The JavaScript steps above are act-blocked, so a
+full green GitHub run — and with it any claim about the workflows' behavior
+under act — waits for an act fix; the wrapper is ready for it as-is. As
+everywhere on this page: platform facts (the runner's privilege and uid
+accommodations, the file-command permissions, the cache semantics, the
+token's real permissions) are proven on real provider runs only.
+
+#### The GitLab entry
+
+`pnpm ci:local` needs docker and the mise-provisioned pins (`mise install`
+provisions `gitlab-ci-local` and a static `rsync`). The wrapper starts the
+pinned `LOCAL_REGISTRY_IMAGE` on `127.0.0.1:5000` under a fixed container
+name, exports `CI_REGISTRY=127.0.0.1:5000` and dummy credentials (composed
+at run time, committed nowhere) into the emulated job environment, stops the
+container when the run ends, and fails closed naming port 5000 if it is
+already in use. The committed `ci/run-docker-build.sh` runs unchanged: the
+image is built and staged into the local registry exactly as the job does it
+in CI.
+
+Measured on the first local run (2026-12-08, gitlab-ci-local 4.77.1,
+pinned images as committed):
+
+- `gitlab-ci-local` syncs tracked files into its isolated build directories
+  with `rsync` on the host (dying with `rsync: command not found` without
+  it). No aqua/mise backend carries rsync, so a checksum-pinned static
+  binary (perryflynn/static-binaries, sha256 recorded in `mise.toml`)
+  supplies it.
+- The emulator's job container runs with `--privileged`: buildah's
+  user-namespace setup is otherwise refused
+  (`unshare(CLONE_NEWUSER): Operation not permitted`); the real runner's
+  privilege configuration is the platform fact a local run never claims.
+- The job container runs on the host network (`--network host`): its own
+  `127.0.0.1` is not the host's, so the loopback registry is otherwise
+  unreachable from the build job.
+- The registry is plain HTTP on the loopback interface; buildah refuses it
+  by default, and the pinned buildah image does not honor the
+  `CONTAINERS_REGISTRIES_CONF`/`REGISTRIES_CONF` environment overrides
+  (measured: the containers stack loads only
+  `/etc/containers/registries.conf`), so the wrapper mounts a generated
+  insecure-registries conf there, read-only, in every emulated job. The
+  conf is v2 format — the pinned skopeo's newer containers stack rejects
+  v1 (measured: "registries.conf must be in v2 format but is in v1"). It is
+  a generated host temporary file — committed nowhere, outlived by nothing.
+
+gitlab-ci-local's own output, verbatim and expected (not silenced): it warns
+about overriding the predefined variables `CI_REGISTRY,CI_REGISTRY_IMAGE`
+("Avoid overriding predefined variables … [CI_REGISTRY,CI_REGISTRY_IMAGE] as
+it can cause the pipeline to behave unexpectedly") — the local entry
+provides exactly what the pipeline provides per job in CI — and notes it
+"Unable to retrieve default remote branch, falling back to `main`" when the
+checkout has no remote. Notably, this gcl version emitted no unsupported-key
+warning for `workflow: auto_cancel` (the design's open question — measured
+silent).
+
 ## Migrations
 
 Schema changes are ordered, forward-only SQL files in `migrations/`:

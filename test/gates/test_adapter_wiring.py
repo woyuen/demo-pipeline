@@ -271,9 +271,13 @@ def test_the_promotion_runs_on_the_pinned_skopeo_image() -> None:
 def test_root_image_variables_match_the_pinned_file() -> None:
     """Single source of image identity: every ci/tool-images.env entry is
     declared once in the root variables block with the same value, and the
-    root declares no image variable the pinned file does not pin."""
+    root declares no image variable the pinned file does not pin. The
+    emulation entries are the documented exception (local-emulation change,
+    design D3): they are local-only — no adapter job pulls them, and the
+    adapter stays byte-for-byte unchanged."""
     root = yaml.safe_load((REPO_ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8"))
     variables = root.get("variables") or {}
+    emulation = frozenset({"LOCAL_REGISTRY_IMAGE", "ACT_RUNNER_IMAGE", "ACT_NODE_IMAGE"})
     pinned: dict[str, str] = {}
     for line in (REPO_ROOT / "ci" / "tool-images.env").read_text(
         encoding="utf-8"
@@ -284,6 +288,8 @@ def test_root_image_variables_match_the_pinned_file() -> None:
         assert sep, f"malformed entry in ci/tool-images.env: '{line}'"
         pinned[name] = value
     for name, value in pinned.items():
+        if name in emulation:
+            continue
         assert variables.get(name) == value, (
             f"the root variables value for {name} does not match the pinned"
             f" reference in ci/tool-images.env"

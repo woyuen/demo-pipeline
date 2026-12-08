@@ -137,3 +137,69 @@ breakdown: whether the aqua registry carries `firecow/gitlab-ci-local`
 `REGISTRIES_CONF` accommodation for the loopback registry; the exact act
 option for exposing the host docker socket; which unsupported keys
 `gitlab-ci-local` warns about on `workflow: auto_cancel`.
+
+## Measured answers (implementation, 2026-12-08)
+
+- The aqua registry carries `firecow/gitlab-ci-local` (4.77.1) and
+  `nektos/act` (0.2.99): the D2 fallback (an exact-pinned devDependency)
+  does not apply.
+- The D4 `REGISTRIES_CONF` question: needed, but not as a variable. The
+  pinned buildah image does not honor the
+  `CONTAINERS_REGISTRIES_CONF`/`REGISTRIES_CONF` environment overrides
+  (measured: the containers stack loads only
+  `/etc/containers/registries.conf` and its `.d` fragments), so the wrapper
+  mounts a generated insecure-registries conf there, read-only, into every
+  emulated job — in the v2 format, because the pinned skopeo's newer
+  containers stack rejects v1 (measured: "registries.conf must be in v2
+  format but is in v1"). The wrapper also needs two runner accommodations
+  measured on the first run: `--privileged` (buildah's
+  `unshare(CLONE_NEWUSER)` is otherwise refused) and `--network host` (the
+  job container's own loopback is not the host's, so the loopback registry
+  is otherwise unreachable). All recorded in the wrapper and the README.
+- The emulator needs `rsync` on the host for its tracked-file sync; pinned
+  as a checksum-verified static binary through mise's http backend (no
+  aqua/registry backend carries rsync).
+- `gitlab-ci-local` 4.77.1 emits no unsupported-key warning for
+  `workflow: auto_cancel` (measured silent). It does warn, verbatim,
+  about overriding the predefined variables `CI_REGISTRY,CI_REGISTRY_IMAGE`
+  — expected: the local entry provides what the pipeline provides per job.
+
+## Measured answers for the GitHub entry (2026-12-08)
+
+- The `-P` mapping for `ubuntu-24.04` suppresses act's first-run
+  default-image prompt; no act configuration file is needed or created.
+- act auto-detects and bind-mounts the docker daemon socket into every
+  emulated job by default; the wrapper passes no socket flag and never
+  disables it.
+- act's JavaScript actions (`upload-artifact`, `cache`, `download-artifact`)
+  exec node inside the job container and the workflow images lack it; the
+  CLI `--container-options` are ignored for jobs that declare `container:`
+  (this adapter's jobs all declare their pinned images), so the wrapper
+  seeds act's persistent `act-toolcache` volume (`/opt/hostedtoolcache`,
+  empty until an act run creates it, not on the emulated PATH — measured)
+  with the glibc node from the pinned `NODE_IMAGE`, the musl node from the
+  pinned `ACT_NODE_IMAGE` (both with their linked `libatomic`/`libstdc++`/
+  `libgcc`, which the job images lack), and a libc-detecting launcher, and
+  extends the emulated PATH with `--env`. That required the third
+  emulation pin, `ACT_NODE_IMAGE` (design D3's list grows by one; the
+  spec's single-source requirement covers it unchanged).
+- act's `--job` flag takes exactly one name (repeating it finds no
+  stages); job selection runs sequential act invocations, stopping at the
+  first failure. Ambiguous names across the two workflows pick act's first
+  match silently (measured with `-j grype-db`).
+- **Blocking measured limitation**: the workflows' JavaScript steps fail
+  with `Input does not meet YAML 1.2 "Core Schema" specification:
+  include-hidden-files` — an `@actions/core` `getBooleanInput` embedded
+  inside the act binary rejects the boolean inputs (the real runner
+  materializes them from the actions' `action.yml` defaults). The action
+  process in the container is not the source (instrumenting its entry file
+  showed its first line never executes while the error is emitted), and
+  no act option bypasses the validation (`--env` is deleted for `uses:`
+  steps; `--container-options` is ignored for jobs declaring `container:`;
+  `--input`/`--input-file` are ineffective; there is no
+  `--skip-input-validation`). Docker itself delivers hyphenated env names
+  (verified at the daemon API), so the gap is act's delivery, not the
+  container runtime. The GitHub entry therefore proves structure only —
+  guards, job selection, exit propagation (hermetically tested) and
+  `act --list`-style inspection — until act fixes it; the wrapper is
+  ready as-is.

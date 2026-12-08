@@ -87,3 +87,33 @@ changes extended it.
   (later changes); wiring a real registry or any real credential into a
   local run; no product code, no API route (nothing BREAKING), no Dockerfile
   or migration change; no new security tool.
+
+## Planned follow-ups surfaced by implementation (2026-12-08)
+
+- **act's input validation blocks the local GitHub runs** (measured
+  2026-12-08, act 0.2.99): the workflows' JavaScript steps fail with
+  `Input does not meet YAML 1.2 "Core Schema" specification:
+  include-hidden-files` — an `@actions/core` validation embedded in the
+  act binary rejects the boolean inputs the real runner materializes from
+  the actions' defaults, and no act option bypasses it. Follow-up: track
+  the fix upstream (report the measurements to nektos/act), then the
+  committed wrapper runs the workflows unchanged — no repository change
+  is needed for the entry to go green.
+- **Digest rot of the quay `stable` streams**: the pinned
+  `quay.io/skopeo/stable` manifest was garbage-collected upstream (404 on
+  the pinned digest) during this change's full local run; the tag's rebuilt
+  index digest was re-resolved here (one reviewable digest refresh in
+  `ci/tool-images.env` and its `.gitlab-ci.yml` parity variable). This is
+  structural, not incidental: the `stable` streams rebuild their tags and
+  drop old digests, so `tag@sha256` pins identity but not availability —
+  the same exposure applies to `quay.io/buildah/stable`. Planned follow-up
+  change: move the promotion tool to the install-script family (a
+  checksum-verified `regctl`/`crane` release installed into `ALPINE_IMAGE`
+  at job start, as cosign/grype/syft already are — no image pin left to
+  rot), plus a scheduled pinned-digest liveness check that HEADs every
+  entry in `ci/tool-images.env` and fails loudly on a 404.
+- **Host prerequisite of the GitLab emulator**: `gitlab-ci-local` syncs
+  tracked files with `rsync`; no aqua/mise backend carries rsync, so a
+  checksum-pinned static binary is pinned through mise's http backend
+  (delivered in this change). If a mainstream registry backend for rsync
+  appears, the pin should move to it.

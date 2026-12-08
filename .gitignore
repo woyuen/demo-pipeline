@@ -32,3 +32,8 @@ reports/
 *.db-journal
 *.db-wal
 *.db-shm
+
+# Local pipeline emulation state (the local-emulation change): the synced
+# build and artifact directories gitlab-ci-local keeps under this state
+# directory in the repository root.
+.gitlab-ci-local/
