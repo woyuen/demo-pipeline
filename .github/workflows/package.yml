@@ -14,8 +14,11 @@
 # permits (test_github_adapter_wiring.py). No repository secret is
 # referenced: the registry password is the per-job workflow token, minted
 # for the job and revoked at job end — the twin of GitLab's ephemeral
-# CI_REGISTRY_USER / CI_REGISTRY_PASSWORD pair. On a fork's pull request the
-# token is read-only, the buildah login fails, and the job fails closed: the
+# CI_REGISTRY_USER / CI_REGISTRY_PASSWORD pair. Measured on the first real
+# run (2026-12-08, push event): the per-job token authenticates the ghcr.io
+# staging push — build, login and push all succeeded, and no one-time
+# package setting was needed. On a fork's pull request the token is
+# read-only, the buildah login fails, and the job fails closed: the
 # documented fork-safety consequence (a red docker-build job on a fork, and
 # no digest artifact published as evidence of success).
 #
@@ -37,10 +40,13 @@
 # writes the digest evidence, not the project). The measured accommodation
 # (reproduced locally on the same Docker, frozen here): the two security
 # options — `seccomp=unconfined` alone is still refused; the pair with
-# `apparmor=unconfined` lets buildah's user-namespace setup through. The
-# registry variables and the buildah storage variables are passed into the
-# container by name; ghcr.io needs no registries.conf (HTTPS) and no host
-# networking. If a future runner refuses even this form, the escalation is
+# `apparmor=unconfined` lets buildah's user-namespace setup through
+# (measured locally on the same Docker daemon, then confirmed green by the
+# real run of 2026-12-08: build, login and push all succeeded in this
+# form). The registry variables and the buildah storage variables are
+# passed into the container by name; ghcr.io needs no registries.conf
+# (HTTPS) and no host networking. If a future runner refuses even this
+# form, the escalation is
 # `--privileged` (what the two options grant, un-narrowed) — measured and
 # frozen here like every platform fact.
 #

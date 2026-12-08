@@ -83,6 +83,18 @@ shape, with the storage roots scoped under the workspace), measured and
 frozen verbatim in comments like every platform fact so far. Either way the
 wrapper is untouched.
 
+Measured outcome (2026-12-08): the `container:` form is dead — the
+runner's Docker confinement refuses buildah's user-namespace setup inside
+the job container (`unshare(CLONE_NEWUSER): Operation not permitted`),
+reproduced locally in a plain `docker run` of the same image. The fallback
+stands, in its measured shape: the pinned image through the container
+runtime on the runner, entrypoint cleared, the workspace read-only and only
+`reports/` read-write over it, and the measured accommodation — the pair
+`--security-opt seccomp=unconfined` + `--security-opt apparmor=unconfined`
+(`seccomp=unconfined` alone is still refused; the pair measured locally,
+then confirmed green by the real run: build, login and push to ghcr.io all
+succeeded, no one-time package setting needed).
+
 **D5 — Digest handoff: named artifacts plus the loader.**
 `reports/image-digest.txt` and `reports/image.env` upload with
 `if: always()` under the same pinned `upload-artifact` SHA the other

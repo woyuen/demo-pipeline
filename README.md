@@ -554,12 +554,13 @@ within the run-to-run variance of the same pipeline.
 
 ## CI pipeline (GitHub Actions)
 
-`.github/workflows/check.yml` and `.github/workflows/build.yml` are the second
-provider adapter: the same provider-agnostic machinery (the `ci/gates/`
-preparations, the `ci/run-*.sh` execution wrappers, the pinned images in
-`ci/tool-images.env`, the pnpm scripts) scheduled by GitHub Actions. The check
-workflow carries the `check` stage and the build workflow the `build` stage;
-the `package` and `secure` stages remain GitLab-only until the adapter's
+`.github/workflows/check.yml`, `.github/workflows/build.yml` and
+`.github/workflows/package.yml` are the second provider adapter: the same
+provider-agnostic machinery (the `ci/gates/` preparations, the `ci/run-*.sh`
+execution wrappers, the pinned images in `ci/tool-images.env`, the pnpm
+scripts) scheduled by GitHub Actions. The check workflow carries the `check`
+stage, the build workflow the `build` stage, and the package workflow the
+`package` stage; the `secure` stage remains GitLab-only until the adapter's
 patterns are measured on real runs.
 
 - **Job-for-job parity.** Each workflow declares the same jobs as the GitLab
@@ -567,23 +568,30 @@ patterns are measured on real runs.
   (`lint`, `secrets-prepare` → `secrets`, `check-digests`, `grype-db`,
   `iac-prepare` → `iac`), the build workflow the seven build-stage jobs
   (`build`, `test`, `gate-logic`, `sast-prepare` → `sast`, `sca-prepare` →
-  `sca`) — each running the identical command its GitLab counterpart runs
-  (`pnpm lint`, `pnpm build`, `pnpm test`, the two
+  `sca`), the package workflow the single merged-trivial-pair job
+  `docker-build` — each running the identical command its GitLab counterpart
+  runs (`pnpm lint`, `pnpm build`, `pnpm test`, the two
   `PYTHONPATH=ci python3 -m gates.…` preparations per gate,
   `ci/run-secrets.sh`, `ci/run-iac.sh`, `ci/run-sast.sh`, `ci/run-sca.sh`,
   the `ci/gates` digest guard, the `ci/lint-py.sh` + `ci/test-py.sh` chain,
-  and the grype-db pair) with the same dependency edges. No gate flag,
-  severity threshold, or exit-code mapping is written inline; the wiring
-  suite (`test/gates/test_github_adapter_wiring.py`, hermetic, run by
-  `pnpm test:py`) is parameterized over both (workflow, template, job-set)
-  descriptors and enforces the parity, the image pins, and the
-  least-privilege frame.
-- **Token and triggers.** `permissions: contents: read` at workflow level and
-  nothing at job level; `push` and `pull_request` only, `pull_request_target`
-  never used, and no repository secret referenced — a fork's pull request
-  runs the checks unprivileged. The runner is pinned
-  (`runs-on: ubuntu-24.04`), and every action is pinned by full commit SHA:
-  `actions/checkout` v7 (`persist-credentials: false`),
+  the grype-db pair, and `ci/run-docker-build.sh`) with the same dependency
+  edges. No gate flag, severity threshold, or exit-code mapping is written
+  inline; the wiring suite (`test/gates/test_github_adapter_wiring.py`,
+  hermetic, run by `pnpm test:py`) is parameterized over all three
+  (workflow, template, job-set) descriptors and enforces the parity, the
+  image pins, and the least-privilege frame.
+- **Token and triggers.** `permissions: contents: read` at workflow level;
+  the one job-scoped exception is the registry-push job (`docker-build` in
+  the package workflow), which grants itself `packages: write` at job level
+  only — no other job declares a permission, no workflow carries a write
+  scope, and the wiring suite refuses any write outside that job. Triggers
+  are `push` and `pull_request` only, `pull_request_target` never used, and
+  no repository secret is referenced — a fork's pull request runs the checks
+  unprivileged, and on the package workflow its read-only token fails the
+  ghcr.io push closed (the documented fork-safety consequence: a red
+  `docker-build` job on the fork, no digest artifact published). The runner
+  is pinned (`runs-on: ubuntu-24.04`), and every action is pinned by full
+  commit SHA: `actions/checkout` v7 (`persist-credentials: false`),
   `actions/upload-artifact` v7, `actions/download-artifact` v8,
   `actions/cache` v6 (bumped from v4 after the first run: v4 targets
   Node 20, which the runner deprecates; v6.1.0 targets Node 24 natively).
@@ -608,10 +616,15 @@ patterns are measured on real runs.
   bash (`grype-db`, and in the build workflow `sca`, which runs the same
   fallback shape with grype installed through the writable bin mount), the
   Kingfisher image's container user cannot write the runner's file-commands
-  directory (`secrets`), and the Semgrep image is musl without bash
-  (`sast`) — the job runs on the GitHub-hosted runner and invokes the same
+  directory (`secrets`), the Semgrep image is musl without bash
+  (`sast`), and the pinned buildah image's user-namespace setup is refused
+  inside the job container (`docker-build` in the package workflow,
+  measured at the first real run, 2026-12-08:
+  `unshare(CLONE_NEWUSER): Operation not permitted`) — the job runs on the
+  GitHub-hosted runner and invokes the same
   digest-pinned image through the container runtime, with the image's
-  entrypoint cleared (the Kingfisher entrypoint IS the tool), in one
+  entrypoint cleared (the Kingfisher entrypoint IS the tool; buildah's too),
+  in one
   invocation that chains the committed scripts, with the workspace mounted
   read-only and only the directories the job must write mounted read-write
   over it: the scanner never writes into the project. Three measured
@@ -623,6 +636,12 @@ patterns are measured on real runs.
   the grype-db and sca containers run as the runner's own uid with grype
   installed through a writable bin mount (grype creates its database
   directory 700-root, which the cache save's tar cannot read otherwise).
+  The buildah container's measured accommodation is different in kind: the
+  runner's Docker confinement refuses the user-namespace setup buildah
+  needs (`unshare(CLONE_NEWUSER)`) even in a plain `docker run` — measured
+  locally on the same daemon, `--security-opt seccomp=unconfined` alone is
+  still refused; the pair with `--security-opt apparmor=unconfined` lets
+  the build through, and the real run of 2026-12-08 froze the pair.
   The `sast` job additionally passes the PyYAML tracking pin into the
   container by name (`PYYAML_VERSION`, the same tracking pin the GitLab
   template carries: a package is not an image and carries no digest), and
@@ -663,6 +682,27 @@ patterns are measured on real runs.
   or a save a failed consumer job's post-step still wrote) is treated as
   holding no database, and the download runs; the shared entry self-heals
   when the check workflow's uncontended twin rewrites it.
+- **The package stage and its ghcr.io push.** The package workflow's
+  `docker-build` job mirrors the GitLab stage's merged trivial pair: the
+  unchanged `ci/run-docker-build.sh` builds the committed Dockerfile with
+  buildah (no daemon, `STORAGE_DRIVER: vfs`, `BUILDAH_ISOLATION: chroot`),
+  pushes `:staging` to the platform registry, and records the
+  registry-retained digest. The registry is ghcr.io with the per-job
+  workflow token — the GitHub twin of GitLab's ephemeral
+  `CI_REGISTRY_USER`/`CI_REGISTRY_PASSWORD` pair, minted for the job and
+  revoked at job end, never stored: the job env maps
+  `CI_REGISTRY=ghcr.io`, the literal lowercase image path
+  (`ghcr.io/woyuen/demo-pipeline` — ghcr refuses uppercase paths), the
+  actor as the user, and `${{ github.token }}` as the password, passed
+  into the build container by name. Measured on the first real run
+  (2026-12-08): the push job passes — build, login and staging push all
+  succeed with the per-job token (no one-time package setting was needed).
+  The digest evidence (`reports/image-digest.txt` and the dotenv contract
+  `reports/image.env`) is published as the named artifacts `image-digest`
+  and `image-digest-contract` with `if: always()`, so a job that fails
+  after the registry retained a digest still carries the handoff the
+  future `secure`-stage port will download by name and load with
+  `ci/load-contract.sh`.
 - **SARIF evidence.** `secrets` publishes `reports/kingfisher.sarif`, `iac`
   publishes `reports/trivy-iac.sarif`, `sast` publishes
   `reports/semgrep.sarif`, and `sca` publishes `reports/grype-sca.json` and
@@ -686,13 +726,15 @@ patterns are measured on real runs.
   it, and let the hooks and one real run re-prove the workflow
   (`mise exec -- check-jsonschema --builtin-schema vendor.github-workflows
   .github/workflows/check.yml`, the same command for
-  `.github/workflows/build.yml`, then `pnpm test:py`).
+  `.github/workflows/build.yml` and `.github/workflows/package.yml`, then
+  `pnpm test:py`).
 - **Image digests now live in four places.** A digest refresh (see
   "Refreshing a pinned image digest") updates `ci/tool-images.env` (the
   single source), the GitLab root `variables:` block, and the job image
-  references of both GitHub workflows — `check.yml` and `build.yml` (their
-  containers and runtime invocations) — in one reviewable change; both
-  adapters' wiring suites fail until everything matches the pinned file.
+  references of the three GitHub workflows — `check.yml`, `build.yml` and
+  `package.yml` (their containers and runtime invocations) — in one
+  reviewable change; all three adapters' wiring suites fail until
+  everything matches the pinned file.
 - The workflow is schema-checked in `pre-commit` (staged
   `.github/workflows/*.yml` against the vendored `vendor.github-workflows`
   builtin, the same pinned `check-jsonschema`), so a malformed workflow is
@@ -784,9 +826,16 @@ images lack it, and act's CLI container options are ignored for jobs that
 declare `container:`), and extends the emulated PATH so the launcher is
 found. act auto-detects and bind-mounts the docker daemon socket into every
 emulated job by default (the workflows' fallback jobs run docker on the
-runner through it). No local registry is started: the GitHub workflows
-build no image — the `package` and `secure` stages are later changes — so
-nothing in them consumes one.
+runner through it). No local registry is started. The package workflow's
+`docker-build` job cannot be exercised locally at all — measured on its
+first attempt (2026-12-08): act fails to create the job container before
+any step (`failed to create container: 'no command specified'` — the
+pinned buildah image declares no `CMD`, and act creates `container:` job
+containers with a fixed entrypoint and no command), on top of the
+JavaScript-step limitation below and with no delivery path for the
+registry variables into a `container:` job (`--container-options` is
+ignored there; the workflow env pins ghcr.io by design). The real run is
+the package job's proof.
 
 Measured divergences of act (0.2.99), verbatim where quoted, recorded
 2026-12-08:
@@ -800,34 +849,8 @@ Measured divergences of act (0.2.99), verbatim where quoted, recorded
   stages), so requested job names run as sequential act invocations,
   stopping at the first failure. A job name that exists in both workflows
   selects act's first match (`-j grype-db` runs the build.yml twin and
-  silently skips the check.yml one).
-- **The local GitHub run cannot complete on this toolchain.** The
-  workflows' JavaScript steps (`actions/upload-artifact`,
-  `actions/cache`, `actions/download-artifact`) fail with
-  `Input does not meet YAML 1.2 "Core Schema" specification:
-  include-hidden-files` (then `overwrite`, and the same class for the
-  cache/download actions' boolean inputs) — act's own embedded
-  `@actions/core` validation rejects the boolean inputs the real runner
-  would materialize from the actions' `action.yml` defaults. No act
-  option bypasses it (`--env` is deleted for `uses:` steps,
-  `--container-options` is ignored for jobs declaring `container:`, and
-  there is no input-validation skip flag). Measured at the docker API:
-  hyphenated env names do reach container processes, so the gap is in
-  act's delivery, not the container runtime.
-
-Measured divergences of act (0.2.99), verbatim where quoted, recorded
-2026-12-08:
-
-- act runs the selected job's `needs:` chain first (`pnpm ci:local:gh sast`
-  starts with `sast-prepare`), fetches the referenced actions from
-  github.com on demand, runs the job containers with the workflows' own
-  pinned images on host networking, uses a synthetic `GITHUB_TOKEN` (no
-  OIDC, no real token), and its artifact and cache handling are its own.
-- act's `--job` flag takes exactly one job name (repeating it finds no
-  stages), so requested job names run as sequential act invocations,
-  stopping at the first failure. A job name that exists in both workflows
-  selects act's first match (`-j grype-db` runs the build.yml twin and
-  silently skips the check.yml one).
+  silently skips the check.yml one; `-j docker-build` selects the package
+  workflow's job).
 - **The local GitHub run cannot complete on this toolchain.** The
   workflows' JavaScript steps (`actions/upload-artifact`,
   `actions/cache`, `actions/download-artifact`) fail with
@@ -853,8 +876,9 @@ the job token's real permissions are facts of real provider runs.
 **What the GitHub entry proves locally today, and what it does not.** The
 fail-closed guards, the job-name selection, and the emulator's exit-code
 propagation — the behavior hermetically tested in
-`test/gates/test_local_github.py` — plus structural inspection of both
-workflows (`act --list`). The JavaScript steps above are act-blocked, so a
+`test/gates/test_local_github.py` — plus structural inspection of the
+workflows (`act --list`). The JavaScript steps above are act-blocked (and
+the package job's container is act-uncreatable), so a
 full green GitHub run — and with it any claim about the workflows' behavior
 under act — waits for an act fix; the wrapper is ready for it as-is. As
 everywhere on this page: platform facts (the runner's privilege and uid
@@ -1174,9 +1198,9 @@ by the digest guard (`PYTHONPATH=ci python3 -m gates.check_digests`, the
    Every digest is now declared in four places and they must move
    together: the pinned file `ci/tool-images.env` (the single source),
    the GitLab root `variables:` block, and the job image references of
-   both GitHub workflows, `check.yml` and `build.yml` (their containers
-   and runtime invocations) — both adapters' wiring suites fail until
-   everything matches the pinned file.
+   the three GitHub workflows, `check.yml`, `build.yml` and `package.yml`
+   (their containers and runtime invocations) — all three adapters'
+   wiring suites fail until everything matches the pinned file.
    A supply-chain tool version bump is the same kind of reviewable change:
    bump the version in `ci/tool-versions.list` (`SYFT_VERSION`,
    `GRYPE_VERSION`, `COSIGN_VERSION` or `CDXGEN_CBOM_VERSION`; the
