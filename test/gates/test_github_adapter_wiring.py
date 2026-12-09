@@ -151,11 +151,14 @@ class WorkflowDescriptor:
     contracts: Mapping[str, Contract]
     sarif: Mapping[str, tuple[str, ...]]
     # The jobs allowed to declare job-level permissions of their own (design
-    # D6 of the add-github-actions-package-pipeline change): the
-    # registry-push job's name mapped to the single write scope it may grant
-    # beside contents: read. Any job outside this mapping, and any
-    # workflow-level write scope, is refused.
+    # D6 of the add-github-actions-package-pipeline change, amended by the
+    # secure-stage port): the registry-writing jobs' names mapped to the
+    # single write scope they may grant beside contents: read, and the
+    # image-pulling jobs' names mapped to the single read scope they may
+    # grant. Any job outside both mappings, and any workflow-level scope
+    # beside contents: read, is refused.
     job_writes: Mapping[str, str] | None = None
+    job_reads: Mapping[str, str] | None = None
     # The digest evidence (design D5 of the package port): the job that
     # produces it mapped to the artifact paths published even on failure.
     digest_evidence: Mapping[str, tuple[str, ...]] | None = None
@@ -167,6 +170,27 @@ class WorkflowDescriptor:
     db_handoff: DbHandoff | None = None
     db_handoff_consumers: tuple[str, ...] = ()
     full_history_jobs: tuple[str, ...] = ()
+    # The in-run twins (design D4 of the secure-stage port): the extra jobs
+    # that redeclare cross-stage producers inside this run, mapped to the
+    # standalone workflow file (stem) whose job they must equal — the copy
+    # is enforced entry for entry by the twin-parity check.
+    twin_sources: Mapping[str, str] | None = None
+    # The staged-digest handoff (design D5 of the secure-stage port): the
+    # image-consuming jobs that download the image-build twin's digest
+    # contract by name and load it as data through the committed loader.
+    digest_consumers: tuple[str, ...] = ()
+    # The promotion's by-name evidence transport (design D5): the job that
+    # audits the evidence set mapped to the (artifact, audited report path)
+    # pairs it must declare — each artifact is downloaded into reports/,
+    # the wrapper's audit directory, where the report must land at its
+    # audited path. The audited set is read from ci/run-docker-promote.sh,
+    # so a wrapper change re-teaches the suite.
+    promotion_job: str = ""
+    promotion_downloads: tuple[tuple[str, str], ...] = ()
+    # The documents published even on failure (the secure-stage contract):
+    # the producing job mapped to the report paths each published by
+    # exactly one upload step with if: always().
+    evidence_uploads: Mapping[str, tuple[str, ...]] | None = None
     # The anchors of the non-conforming samples: the jobs the in-memory
     # mutations are exercised on.
     frame_sample: str = ""
@@ -194,19 +218,26 @@ def _check_permissions(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]
             f" 'contents: read', found {doc.get('permissions')!r}"
         )
     job_writes = descriptor.job_writes or {}
+    job_reads = descriptor.job_reads or {}
     for name, job in doc.get("jobs", {}).items():
         if "permissions" not in job:
             continue
         scope = job_writes.get(name)
-        if scope is None:
+        read = job_reads.get(name)
+        if scope is not None:
+            expected = {"contents": "read", scope: "write"}
+            role = "the registry-push job's write"
+        elif read is not None:
+            expected = {"contents": "read", read: "read"}
+            role = "the image-pulling job's read"
+        else:
             defects.append(f"permissions: job '{name}' declares permissions of its own")
             continue
-        expected = {"contents": "read", scope: "write"}
         if job.get("permissions") != expected:
             defects.append(
                 f"permissions: job '{name}' may grant exactly"
-                f" {sorted(expected)} at job level (the registry-push"
-                f" job's write), found {job.get('permissions')!r}"
+                f" {sorted(expected)} at job level ({role}),"
+                f" found {job.get('permissions')!r}"
             )
     return defects
 
@@ -841,6 +872,161 @@ def _check_digest_evidence(descriptor: "WorkflowDescriptor", doc: dict) -> list[
     return defects
 
 
+def _check_twin_parity(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
+    """A twin is a copy, and the copy is enforced (design D4 of the
+    secure-stage port): each in-run twin's job definition must equal its
+    standalone counterpart's in package.yml/build.yml/check.yml, parsed
+    and compared entry for entry — run steps, container image, mapped env
+    keys, permissions, everything. Hand-copying seven jobs invites drift;
+    this check fails the suite on any entry-level divergence."""
+    if not descriptor.twin_sources:
+        return []
+    defects = []
+    for twin, source in descriptor.twin_sources.items():
+        path = REPO_ROOT / ".github" / "workflows" / f"{source}.yml"
+        source_doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        theirs = (source_doc.get("jobs") or {}).get(twin)
+        ours = (doc.get("jobs") or {}).get(twin)
+        if theirs is None:
+            defects.append(
+                f"twin-parity: the counterpart of twin '{twin}' is not"
+                f" declared in '{source}.yml'"
+            )
+            continue
+        if ours == theirs:
+            continue
+        differing = sorted(
+            key
+            for key in set(ours or {}) | set(theirs or {})
+            if (ours or {}).get(key) != (theirs or {}).get(key)
+        )
+        defects.append(
+            f"twin-parity: twin '{twin}' must equal its '{source}.yml'"
+            f" counterpart entry for entry, differing: {differing}"
+        )
+    return defects
+
+
+def _check_digest_handoff(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
+    """The staged digest travels by name from the image-build twin (design
+    D5 of the secure-stage port, the by-name handoff the package port
+    promised): every image-consuming job downloads the twin's digest
+    contract by name and loads it as data through the committed loader —
+    never a staging tag and never a re-computed reference."""
+    if not descriptor.digest_consumers:
+        return []
+    defects = []
+    for name in descriptor.digest_consumers:
+        job = doc.get("jobs", {}).get(name) or {}
+        downloads = [
+            step
+            for step in _steps(job)
+            if str(step.get("uses", "")).startswith("actions/download-artifact@")
+            and (step.get("with") or {}).get("name") == "image-digest-contract"
+        ]
+        if len(downloads) != 1:
+            defects.append(
+                f"digest: '{name}' must download the digest contract by"
+                " name ('image-digest-contract')"
+            )
+            continue
+        if (downloads[0].get("with") or {}).get("path") != "reports":
+            defects.append(
+                f"digest: '{name}' must extract the digest contract into"
+                " reports"
+            )
+        loader = "ci/load-contract.sh reports/image.env"
+        steps = _steps(job)
+        loader_index = next(
+            (index for index, step in enumerate(steps) if step.get("run") == loader),
+            None,
+        )
+        if loader_index is None:
+            defects.append(
+                f"digest: '{name}' must load the digest contract as data"
+                f" ('{loader}')"
+            )
+        elif len(steps) > 1 and loader_index == len(steps) - 1:
+            defects.append(
+                f"digest: '{name}' must load the digest contract before the"
+                " step that consumes it"
+            )
+    return defects
+
+
+def _check_promotion_downloads(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
+    """The promotion's in-job audit needs the complete evidence set in
+    reports/ before the wrapper runs (design D5): every report the
+    committed wrapper audits is downloaded by name from this run's jobs,
+    and nothing else is downloaded. The audited set is read from
+    ci/run-docker-promote.sh, so a wrapper change re-teaches the suite."""
+    if not descriptor.promotion_downloads:
+        return []
+    defects = []
+    job = doc.get("jobs", {}).get(descriptor.promotion_job) or {}
+    downloads = [
+        step
+        for step in _steps(job)
+        if str(step.get("uses", "")).startswith("actions/download-artifact@")
+    ]
+    declared = {
+        (step.get("with") or {}).get("name"): (step.get("with") or {}).get("path")
+        for step in downloads
+    }
+    expected = dict(descriptor.promotion_downloads)
+    for artifact in sorted(expected):
+        if declared.get(artifact) != "reports":
+            defects.append(
+                f"promotion: '{descriptor.promotion_job}' must download"
+                f" '{artifact}' into reports (the wrapper's audit directory)"
+            )
+    extras = sorted(set(declared) - set(expected))
+    if extras:
+        defects.append(
+            f"promotion: '{descriptor.promotion_job}' downloads undeclared"
+            f" artifacts: {extras}"
+        )
+    wrapper = (REPO_ROOT / "ci" / "run-docker-promote.sh").read_text(
+        encoding="utf-8"
+    )
+    block = re.search(r'evidence_reports="\\\n(.*?)\n"', wrapper, re.DOTALL)
+    audited = set(re.findall(r"reports/\S+", block.group(1))) if block else set()
+    missing = sorted(audited - set(expected.values()))
+    if missing:
+        defects.append(
+            "promotion: the wrapper's audited evidence set is not"
+            f" downloaded by name: {missing}"
+        )
+    return defects
+
+
+def _check_evidence_uploads(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
+    """Evidence is published even on failure (the secure-stage contract,
+    the GitLab artifacts' when: always): every document a job produces is
+    uploaded under its own name with if: always(), so a failing gate keeps
+    its evidence and the promotion's audit sees the complete set."""
+    defects = []
+    for name, paths in (descriptor.evidence_uploads or {}).items():
+        job = doc.get("jobs", {}).get(name) or {}
+        for path in paths:
+            uploads = [
+                step
+                for step in _steps(job)
+                if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+                and (step.get("with") or {}).get("path") == path
+            ]
+            if len(uploads) != 1:
+                defects.append(
+                    f"evidence: job '{name}' must publish {path} as an artifact"
+                )
+            elif uploads[0].get("if") != "always()":
+                defects.append(
+                    f"evidence: job '{name}' must publish {path} even on"
+                    " failure (if: always())"
+                )
+    return defects
+
+
 # --- the check groups (the suite grows with the workflow it freezes) ------------
 
 FRAME_CHECKS: tuple[Check, ...] = (
@@ -872,6 +1058,10 @@ EVIDENCE_CHECKS: tuple[Check, ...] = (
     _check_contract_handoff,
     _check_sarif_uploads,
     _check_digest_evidence,
+    _check_twin_parity,
+    _check_digest_handoff,
+    _check_promotion_downloads,
+    _check_evidence_uploads,
 )
 
 # --- the descriptors ------------------------------------------------------------
@@ -921,6 +1111,88 @@ DB_HANDOFF = DbHandoff(
     artifact="grype-db",
 )
 
+# The measured fallback shapes the in-run twins copy verbatim (design D4 of
+# the secure-stage port): each constant is the shape its standalone
+# workflow froze, referenced by the package and build descriptors and by
+# the secure workflow's twins, so the twin-parity check compares against
+# one declared shape per producer.
+DOCKER_BUILD_FALLBACK = Fallback(
+    image="BUILDAH_IMAGE",
+    mounts=(
+        '--volume "$PWD":/work:ro',
+        '--volume "$PWD/reports":/work/reports',
+    ),
+    envs=(
+        "--env CI_REGISTRY",
+        "--env CI_REGISTRY_IMAGE",
+        "--env CI_REGISTRY_USER",
+        "--env CI_REGISTRY_PASSWORD",
+        "--env STORAGE_DRIVER",
+        "--env BUILDAH_ISOLATION",
+    ),
+    script="ci/run-docker-build.sh",
+    requires=(
+        "mkdir -p reports",
+        "--security-opt seccomp=unconfined",
+        "--security-opt apparmor=unconfined",
+    ),
+)
+
+SAST_FALLBACK = Fallback(
+    image="SEMGREP_IMAGE",
+    mounts=(
+        '--volume "$PWD":/work:ro',
+        '--volume "$PWD/reports":/work/reports',
+        '--volume "$PWD/.semgrep-cache":/work/.semgrep-cache',
+    ),
+    envs=(
+        "--env SAST_SCAN_ARGS",
+        "--env SAST_BLOCKING",
+        "--env PYYAML_VERSION",
+    ),
+    script=(
+        'apk add --no-cache "py3-yaml=${PYYAML_VERSION}"'
+        " && ci/run-sast.sh"
+    ),
+    requires=(
+        "mkdir -p reports .semgrep-cache",
+        "chmod 0777 reports",
+    ),
+)
+
+SCA_FALLBACK = Fallback(
+    image="ALPINE_IMAGE",
+    mounts=(
+        '--volume "$PWD":/work:ro',
+        '--volume "$PWD/reports":/work/reports',
+        '--volume "$PWD/.grypedb":/work/.grypedb',
+        '--volume "$PWD/.tarball-cache":/work/.tarball-cache',
+    ),
+    envs=(
+        "--env SCA_ARGS",
+        "--env SCA_SELECT_CATALOGERS",
+        "--env GRYPE_DB_CACHE_DIR=.grypedb",
+        "--env TARBALL_CACHE_DIR=.tarball-cache",
+    ),
+    script="ci/install-grype.sh && ci/run-sca.sh",
+    requires=(
+        "mkdir -p reports .grypedb .tarball-cache .grype-bin",
+        '--volume "$PWD/.grype-bin":/usr/local/bin',
+        '--user "$(id -u):$(id -g)"',
+    ),
+)
+
+SECRETS_FALLBACK = Fallback(
+    image="KINGFISHER_IMAGE",
+    mounts=(
+        '--volume "$PWD":/work:ro',
+        '--volume "$PWD/reports":/work/reports',
+    ),
+    envs=("--env SECRETS_SCAN_ARGS", "--env SECRETS_BLOCKING"),
+    script="ci/run-secrets.sh",
+    requires=("mkdir -p reports", "chmod 0777 reports"),
+)
+
 CHECK_WORKFLOW = WorkflowDescriptor(
     name="check",
     workflow_path=REPO_ROOT / ".github" / "workflows" / "check.yml",
@@ -951,16 +1223,7 @@ CHECK_WORKFLOW = WorkflowDescriptor(
         # (a non-root uid of its own) must be able to write the report
         # directory through the mount, and the invocation must clear the
         # tool entrypoint before the wrapper's shell.
-        "secrets": Fallback(
-            image="KINGFISHER_IMAGE",
-            mounts=(
-                '--volume "$PWD":/work:ro',
-                '--volume "$PWD/reports":/work/reports',
-            ),
-            envs=("--env SECRETS_SCAN_ARGS", "--env SECRETS_BLOCKING"),
-            script="ci/run-secrets.sh",
-            requires=("mkdir -p reports", "chmod 0777 reports"),
-        ),
+        "secrets": SECRETS_FALLBACK,
         "grype-db": GRYPE_DB_FALLBACK,
     },
     # One preparation -> consumer pair per contract: the artifact name, the
@@ -1028,52 +1291,12 @@ BUILD_WORKFLOW = WorkflowDescriptor(
         # rule-set cache — ci/semgrep-rules.sh builds the rule set into
         # .semgrep-cache/ inside the workspace (gitignored, excluded from
         # the SCA scan), which the read-only mount must not swallow.
-        "sast": Fallback(
-            image="SEMGREP_IMAGE",
-            mounts=(
-                '--volume "$PWD":/work:ro',
-                '--volume "$PWD/reports":/work/reports',
-                '--volume "$PWD/.semgrep-cache":/work/.semgrep-cache',
-            ),
-            envs=(
-                "--env SAST_SCAN_ARGS",
-                "--env SAST_BLOCKING",
-                "--env PYYAML_VERSION",
-            ),
-            script=(
-                'apk add --no-cache "py3-yaml=${PYYAML_VERSION}"'
-                " && ci/run-sast.sh"
-            ),
-            requires=(
-                "mkdir -p reports .semgrep-cache",
-                "chmod 0777 reports",
-            ),
-        ),
+        "sast": SAST_FALLBACK,
         # Design D3: the sca job is the grype-db fallback shape exactly — the
         # runner's uid, the writable bin mount, the pre-created writable
         # directories, the database and tarball caches mounted read-write
         # over the read-only workspace.
-        "sca": Fallback(
-            image="ALPINE_IMAGE",
-            mounts=(
-                '--volume "$PWD":/work:ro',
-                '--volume "$PWD/reports":/work/reports',
-                '--volume "$PWD/.grypedb":/work/.grypedb',
-                '--volume "$PWD/.tarball-cache":/work/.tarball-cache',
-            ),
-            envs=(
-                "--env SCA_ARGS",
-                "--env SCA_SELECT_CATALOGERS",
-                "--env GRYPE_DB_CACHE_DIR=.grypedb",
-                "--env TARBALL_CACHE_DIR=.tarball-cache",
-            ),
-            script="ci/install-grype.sh && ci/run-sca.sh",
-            requires=(
-                "mkdir -p reports .grypedb .tarball-cache .grype-bin",
-                '--volume "$PWD/.grype-bin":/usr/local/bin',
-                '--user "$(id -u):$(id -g)"',
-            ),
-        ),
+        "sca": SCA_FALLBACK,
         # The prefetch twin (design D4): the identical twin of the check
         # workflow's grype-db job — the same shape, the same caches, no
         # verdict of its own.
@@ -1139,27 +1362,7 @@ PACKAGE_WORKFLOW = WorkflowDescriptor(
         # security options — seccomp=unconfined alone is still refused; the
         # pair lets buildah's user-namespace setup through (the local
         # reproduction measured the minimal pair; the real run froze it).
-        "docker-build": Fallback(
-            image="BUILDAH_IMAGE",
-            mounts=(
-                '--volume "$PWD":/work:ro',
-                '--volume "$PWD/reports":/work/reports',
-            ),
-            envs=(
-                "--env CI_REGISTRY",
-                "--env CI_REGISTRY_IMAGE",
-                "--env CI_REGISTRY_USER",
-                "--env CI_REGISTRY_PASSWORD",
-                "--env STORAGE_DRIVER",
-                "--env BUILDAH_ISOLATION",
-            ),
-            script="ci/run-docker-build.sh",
-            requires=(
-                "mkdir -p reports",
-                "--security-opt seccomp=unconfined",
-                "--security-opt apparmor=unconfined",
-            ),
-        ),
+        "docker-build": DOCKER_BUILD_FALLBACK,
     },
     contracts={},
     sarif={},
@@ -1185,6 +1388,348 @@ DESCRIPTORS: tuple[WorkflowDescriptor, ...] = (
     CHECK_WORKFLOW,
     BUILD_WORKFLOW,
     PACKAGE_WORKFLOW,
+)
+
+# The secure stage (the ten GitLab secure-template jobs plus the in-run
+# twins): the supply-chain evidence chain over the staged image — CBOM,
+# SBOM, VEX matching, signing — and the promotion that publishes it. The
+# fourth consumer of the parameterized core. The twins redeclare the
+# cross-stage producers inside this run (GitHub's artifacts end at the
+# workflow boundary, and the promotion's in-job audit needs the complete
+# evidence set — the four analysis gates' SARIF evidence and the staged
+# digest — inside one run), each the byte-identical copy of its standalone
+# counterpart, enforced entry for entry by the twin-parity check.
+SECURE_WORKFLOW = WorkflowDescriptor(
+    name="secure",
+    workflow_path=REPO_ROOT / ".github" / "workflows" / "secure.yml",
+    template_path=REPO_ROOT / "ci" / "templates" / "secure.yml",
+    checks=FRAME_CHECKS + PARITY_CHECKS + EVIDENCE_CHECKS,
+    node_jobs=(),
+    # The pinned image each container-hosted job runs (the GitLab template's
+    # image per job; design D3): the literal reference, since the platform
+    # rejects the env context in jobs.<id>.container.image. The theia image
+    # hosts its job (the iac job's trivy precedent; measured on the first
+    # real run, 2026-12-09: theia accepted the container form). The
+    # promotion is no longer image-hosted: its tool is the release-pinned
+    # regctl binary, installed inside the pinned Alpine base (the fallback
+    # below).
+    container_images={
+        "sast-prepare": "PYTHON_IMAGE",
+        "secrets-prepare": "PYTHON_IMAGE",
+        "sca-prepare": "PYTHON_IMAGE",
+        "iac-prepare": "PYTHON_IMAGE",
+        "iac": "TRIVY_IMAGE",
+        "cbom-merge-prepare": "PYTHON_IMAGE",
+        "supply-chain-vex-prepare": "PYTHON_IMAGE",
+        "supply-chain-sign-prepare": "PYTHON_IMAGE",
+        "cbom-image": "CBOMKIT_THEIA_IMAGE",
+    },
+    # The tool-entrypoint images hosted as container jobs clear the
+    # entrypoint (the twin of the GitLab adapter's entrypoint: [""]).
+    entrypoint_jobs=("iac", "cbom-image"),
+    fallbacks={
+        # The in-run twins (design D1): each the measured shape its
+        # standalone workflow froze, referenced from the shared constants
+        # so the twin-parity check compares against one declared shape.
+        "docker-build": DOCKER_BUILD_FALLBACK,
+        "grype-db": GRYPE_DB_FALLBACK,
+        "sast": SAST_FALLBACK,
+        "secrets": SECRETS_FALLBACK,
+        "sca": SCA_FALLBACK,
+        # The secure-stage shell-less executions (design D3): the pinned
+        # Alpine base through the container runtime, installer and wrapper
+        # chained in one invocation, the workspace mounted read-only and
+        # only the report and cache directories mounted read-write over
+        # it. The containers run as root (the GitLab jobs' user): the
+        # installers preinstall the tools into /usr/local/bin, and
+        # install-cbom.sh apk-adds the C++ runtime the caxa-packaged cbom
+        # binary dynamically links — both need the container's root, the
+        # runner's uid form would refuse.
+        "cbom-repo": Fallback(
+            image="ALPINE_IMAGE",
+            mounts=(
+                '--volume "$PWD":/work:ro',
+                '--volume "$PWD/reports":/work/reports',
+                '--volume "$PWD/.tarball-cache":/work/.tarball-cache',
+            ),
+            envs=("--env TARBALL_CACHE_DIR=.tarball-cache",),
+            script="ci/install-cbom.sh && ci/run-cbom-repo.sh",
+            requires=("mkdir -p reports .tarball-cache",),
+        ),
+        "cbom-merge": Fallback(
+            image="ALPINE_IMAGE",
+            mounts=(
+                '--volume "$PWD":/work:ro',
+                '--volume "$PWD/reports":/work/reports',
+                '--volume "$PWD/.tarball-cache":/work/.tarball-cache',
+            ),
+            envs=(
+                "--env CBOM_VALIDATE_ARGS",
+                "--env TARBALL_CACHE_DIR=.tarball-cache",
+            ),
+            script="ci/install-cyclonedx-cli.sh && ci/run-cbom-merge.sh",
+            requires=("mkdir -p reports .tarball-cache",),
+        ),
+        "supply-chain-sbom": Fallback(
+            image="ALPINE_IMAGE",
+            mounts=(
+                '--volume "$PWD":/work:ro',
+                '--volume "$PWD/reports":/work/reports',
+                '--volume "$PWD/.tarball-cache":/work/.tarball-cache',
+            ),
+            envs=(
+                "--env IMAGE_DIGEST",
+                "--env CI_REGISTRY",
+                "--env CI_REGISTRY_IMAGE",
+                "--env CI_REGISTRY_USER",
+                "--env CI_REGISTRY_PASSWORD",
+                "--env TARBALL_CACHE_DIR=.tarball-cache",
+            ),
+            script="ci/install-syft.sh && ci/run-sbom.sh",
+            requires=("mkdir -p reports .tarball-cache",),
+        ),
+        "supply-chain-vex": Fallback(
+            image="ALPINE_IMAGE",
+            mounts=(
+                '--volume "$PWD":/work:ro',
+                '--volume "$PWD/reports":/work/reports',
+                '--volume "$PWD/.grypedb":/work/.grypedb',
+                '--volume "$PWD/.tarball-cache":/work/.tarball-cache',
+            ),
+            envs=(
+                "--env GRYPE_DB_CACHE_DIR=.grypedb",
+                "--env TARBALL_CACHE_DIR=.tarball-cache",
+                "--env SC_VEX_ARGS",
+            ),
+            script="ci/install-grype.sh && ci/run-vex.sh",
+            requires=("mkdir -p reports .grypedb .tarball-cache",),
+        ),
+        "supply-chain-sign": Fallback(
+            image="ALPINE_IMAGE",
+            mounts=(
+                '--volume "$PWD":/work:ro',
+                '--volume "$PWD/reports":/work/reports',
+                '--volume "$PWD/.tarball-cache":/work/.tarball-cache',
+            ),
+            envs=(
+                "--env CI_REGISTRY_USER",
+                "--env CI_REGISTRY_PASSWORD",
+                "--env TARBALL_CACHE_DIR=.tarball-cache",
+                "--env SC_REGISTRY",
+                "--env SC_TARGET",
+            ),
+            script="ci/install-cosign.sh && ci/run-sign.sh",
+            requires=("mkdir -p reports .tarball-cache",),
+        ),
+        # The promotion (design D1 of the regctl change): the pinned Alpine
+        # base through the container runtime, the committed-digest installer
+        # and the promotion wrapper chained in one invocation, the workspace
+        # read-only and only the report and tarball-cache directories
+        # mounted read-write over it. Runs as root (the GitLab jobs' user):
+        # the installer writes /usr/local/bin, the wrapper reads the audited
+        # evidence and writes the pushed-digest artifacts.
+        "docker-promote": Fallback(
+            image="ALPINE_IMAGE",
+            mounts=(
+                '--volume "$PWD":/work:ro',
+                '--volume "$PWD/reports":/work/reports',
+                '--volume "$PWD/.tarball-cache":/work/.tarball-cache',
+            ),
+            envs=(
+                "--env CI_REGISTRY",
+                "--env CI_REGISTRY_IMAGE",
+                "--env CI_REGISTRY_USER",
+                "--env CI_REGISTRY_PASSWORD",
+                "--env CI_COMMIT_SHA",
+                "--env IMAGE_DIGEST",
+                "--env TARBALL_CACHE_DIR=.tarball-cache",
+            ),
+            script="ci/install-regctl.sh && ci/run-docker-promote.sh",
+            requires=("mkdir -p reports .tarball-cache",),
+        ),
+    },
+    contracts={
+        "sast-prepare": Contract(
+            "sast-contract", "reports/sast.env", "sast", "ci/run-sast.sh"
+        ),
+        "secrets-prepare": Contract(
+            "secrets-contract", "reports/secrets.env", "secrets", "ci/run-secrets.sh"
+        ),
+        "sca-prepare": Contract(
+            "sca-contract", "reports/sca.env", "sca", "ci/run-sca.sh"
+        ),
+        "iac-prepare": Contract(
+            "iac-contract", "reports/iac.env", "iac", "ci/run-iac.sh"
+        ),
+        "cbom-merge-prepare": Contract(
+            "cbom-contract",
+            "reports/supply-chain-cbom.env",
+            "cbom-merge",
+            "ci/run-cbom-merge.sh",
+        ),
+        "supply-chain-vex-prepare": Contract(
+            "vex-contract",
+            "reports/supply-chain-vex.env",
+            "supply-chain-vex",
+            "ci/run-vex.sh",
+        ),
+        "supply-chain-sign-prepare": Contract(
+            "sign-contract",
+            "reports/supply-chain-sign.env",
+            "supply-chain-sign",
+            "ci/run-sign.sh",
+        ),
+    },
+    sarif={
+        "sast": ("reports/semgrep.sarif",),
+        "secrets": ("reports/kingfisher.sarif",),
+        "sca": ("reports/grype-sca.json", "reports/grype-sca.sarif"),
+        "iac": ("reports/trivy-iac.sarif",),
+        "supply-chain-vex": ("reports/grype.sarif",),
+    },
+    extra_jobs=(
+        "docker-build",
+        "grype-db",
+        "sast-prepare",
+        "sast",
+        "secrets-prepare",
+        "secrets",
+        "sca-prepare",
+        "sca",
+        "iac-prepare",
+        "iac",
+    ),
+    baseline_job="sast-prepare",
+    # The amended permission contract (design D2 of the secure-stage port):
+    # the three registry-writing jobs grant packages: write at job level
+    # (the image build, the Cosign driver — the attestations and the
+    # signature are pushed into the registry — and the promotion), the two
+    # image-pulling jobs grant packages: read, and no other job declares
+    # any permission of its own.
+    job_writes={
+        "docker-build": "packages",
+        "supply-chain-sign": "packages",
+        "docker-promote": "packages",
+    },
+    job_reads={"cbom-image": "packages", "supply-chain-sbom": "packages"},
+    # The staged digest is the pipeline's handoff (design D5 of the package
+    # port): published even on failure by the twin.
+    digest_evidence={
+        "docker-build": ("reports/image-digest.txt", "reports/image.env"),
+    },
+    # The twins (design D1, D4): each mapped to the standalone workflow
+    # whose job it must equal entry for entry.
+    twin_sources={
+        "docker-build": "package",
+        "grype-db": "build",
+        "sast-prepare": "build",
+        "sast": "build",
+        "secrets-prepare": "check",
+        "secrets": "check",
+        "sca-prepare": "build",
+        "sca": "build",
+        "iac-prepare": "check",
+        "iac": "check",
+    },
+    prefetch_twin="grype-db",
+    prefetch_needs={
+        "supply-chain-vex-prepare": (
+            "docker-build",
+            "grype-db",
+            "supply-chain-sbom",
+        ),
+        "supply-chain-vex": (
+            "docker-build",
+            "grype-db",
+            "supply-chain-sbom",
+            "supply-chain-vex-prepare",
+        ),
+    },
+    db_handoff=DB_HANDOFF,
+    db_handoff_consumers=("supply-chain-vex-prepare", "supply-chain-vex"),
+    # The staged digest travels by name from the twin's contract artifact
+    # to every image-consuming job (design D5).
+    digest_consumers=(
+        "cbom-image",
+        "supply-chain-sbom",
+        "supply-chain-vex-prepare",
+        "supply-chain-sign-prepare",
+        "docker-promote",
+    ),
+    # The promotion's by-name evidence transport (design D5): the
+    # wrapper's complete audited set, downloaded into reports/ before the
+    # audit runs — plus the digest contract the loader consumes.
+    promotion_job="docker-promote",
+    promotion_downloads=(
+        ("image-digest", "reports/image-digest.txt"),
+        ("image-digest-contract", "reports"),
+        ("semgrep-sarif", "reports/semgrep.sarif"),
+        ("kingfisher-sarif", "reports/kingfisher.sarif"),
+        ("grype-sca-sarif", "reports/grype-sca.sarif"),
+        ("trivy-iac-sarif", "reports/trivy-iac.sarif"),
+        ("sbom-spdx", "reports/sbom.spdx.json"),
+        ("sbom-cdx", "reports/sbom.cdx.json"),
+        ("sbom-syft", "reports/sbom.syft.json"),
+        ("grype-json", "reports/grype.json"),
+        ("grype-cdx", "reports/grype.cdx.json"),
+        ("grype-sarif", "reports/grype.sarif"),
+        ("vex-openvex", "reports/vex.openvex.json"),
+        ("cbom-validated", "reports/cbom.cdx.json"),
+        ("cosign-pub", "reports/cosign.pub"),
+        ("cosign-sbom-spdx-bundle", "reports/cosign-sbom-spdx.bundle.json"),
+        ("cosign-sbom-cdx-bundle", "reports/cosign-sbom-cdx.bundle.json"),
+        ("cosign-vex-bundle", "reports/cosign-vex.bundle.json"),
+        ("cosign-cbom-bundle", "reports/cosign-cbom.bundle.json"),
+    ),
+    # The documents published even on failure (the secure-stage contract):
+    # each under its own name with if: always().
+    evidence_uploads={
+        "cbom-repo": ("reports/cbom.repo.cdx.json",),
+        "cbom-image": ("reports/cbom.image.cdx.json",),
+        "cbom-merge-prepare": ("reports/cbom.cdx.json",),
+        "cbom-merge": ("reports/cbom.cdx.json",),
+        "supply-chain-sbom": (
+            "reports/sbom.spdx.json",
+            "reports/sbom.cdx.json",
+            "reports/sbom.syft.json",
+        ),
+        "supply-chain-vex": (
+            "reports/grype.json",
+            "reports/grype.cdx.json",
+            "reports/vex.openvex.json",
+        ),
+        "supply-chain-sign": (
+            "reports/cosign.pub",
+            "reports/cosign-sbom-spdx.bundle.json",
+            "reports/cosign-sbom-cdx.bundle.json",
+            "reports/cosign-vex.bundle.json",
+            "reports/cosign-cbom.bundle.json",
+        ),
+        "docker-promote": (
+            "reports/pushed-image-digest.txt",
+            "reports/pushed-image.env",
+        ),
+    },
+    full_history_jobs=("sast", "secrets"),
+    frame_sample="docker-build",
+    container_sample="cbom-merge-prepare",
+    fallback_sample="supply-chain-sbom",
+    chain_sample="supply-chain-sbom",
+    envs_sample="supply-chain-sbom",
+    user_sample="grype-db",
+    contract_sample="cbom-merge-prepare",
+    policy_sample="supply-chain-vex",
+    install_sample="cbom-repo",
+    entrypoint_sample="cbom-image",
+    sarif_sample="supply-chain-vex",
+    digest_sample="docker-build",
+)
+
+DESCRIPTORS: tuple[WorkflowDescriptor, ...] = (
+    CHECK_WORKFLOW,
+    BUILD_WORKFLOW,
+    PACKAGE_WORKFLOW,
+    SECURE_WORKFLOW,
 )
 
 
@@ -1390,10 +1935,20 @@ def test_an_extra_job_is_refused(descriptor: WorkflowDescriptor) -> None:
 @pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
 def test_an_undeclared_need_is_refused(descriptor: WorkflowDescriptor) -> None:
     _enforces(_check_needs, descriptor)
+    template = _template_jobs(descriptor)
+    if not any(_needs(job) for job in template.values()):
+        pytest.skip(f"{descriptor.name}: no template job declares a need")
+    name = next(
+        (
+            name
+            for name, job in _workflow(descriptor)["jobs"].items()
+            if _needs(job) and name in template and _needs(job) != ["docker-build"]
+        ),
+        None,
+    )
+    if name is None:
+        pytest.skip(f"{descriptor.name}: no template job needs something else")
     doc = _mutated(descriptor)
-    if not any(_needs(job) for job in doc["jobs"].values()):
-        pytest.skip(f"{descriptor.name}: no job declares a need")
-    name = next(name for name, job in doc["jobs"].items() if _needs(job))
     doc["jobs"][name]["needs"] = ["docker-build"]
     defects = _defects(descriptor, doc)
     assert any(defect.startswith("needs:") for defect in defects), descriptor.name
@@ -1402,11 +1957,16 @@ def test_an_undeclared_need_is_refused(descriptor: WorkflowDescriptor) -> None:
 @pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
 def test_a_job_without_declared_needs_is_refused(descriptor: WorkflowDescriptor) -> None:
     _enforces(_check_needs, descriptor)
-    doc = _mutated(descriptor)
-    with_needs = [name for name, job in doc["jobs"].items() if _needs(job)]
+    template = _template_jobs(descriptor)
+    with_needs = [
+        name
+        for name, job in _workflow(descriptor)["jobs"].items()
+        if _needs(job) and name in template
+    ]
     if len(with_needs) < 2:
-        pytest.skip(f"{descriptor.name}: no pair of jobs declares needs")
+        pytest.skip(f"{descriptor.name}: no pair of template jobs declares needs")
     first, second = with_needs[:2]
+    doc = _mutated(descriptor)
     del doc["jobs"][first]["needs"]
     doc["jobs"][second]["needs"] = ["docker-build"]
     defects = _defects(descriptor, doc)
@@ -1627,6 +2187,41 @@ def test_a_workspace_mounted_read_write_in_the_fallback_is_refused(
     ), descriptor.name
 
 
+def test_a_promotion_outside_the_pinned_base_is_refused() -> None:
+    """The deliberate bad sample for the promotion's hosting (design D1 of
+    the regctl change): the promotion re-hosted as a tool-image container
+    job — the removed skopeo shape — is refused by the hosting check."""
+    _enforces(_check_hosting, SECURE_WORKFLOW)
+    doc = _mutated(SECURE_WORKFLOW)
+    doc["jobs"]["docker-promote"]["container"] = {
+        "image": "quay.io/skopeo/stable:v1.25.1",
+        "options": '--entrypoint ""',
+    }
+    defects = _defects(SECURE_WORKFLOW, doc)
+    assert any(
+        defect.startswith("hosting: job 'docker-promote'") for defect in defects
+    ), "hosting: the re-hosted promotion must be refused"
+
+
+def test_a_promotion_without_the_chained_installer_is_refused() -> None:
+    """The deliberate bad sample for the promotion's fallback shape: the
+    wrapper running without the committed-digest installer chained in the
+    same invocation is refused (the release-pinned regctl would be
+    missing)."""
+    _enforces(_check_fallbacks, SECURE_WORKFLOW)
+    script = SECURE_WORKFLOW.fallbacks["docker-promote"].script
+    doc = _mutated(SECURE_WORKFLOW)
+    for step in doc["jobs"]["docker-promote"]["steps"]:
+        if "docker" in str(step.get("run", "")):
+            step["run"] = step["run"].replace(
+                f"sh -c '{script}'", "sh -c 'ci/run-docker-promote.sh'"
+            )
+    defects = _defects(SECURE_WORKFLOW, doc)
+    assert any(
+        defect.startswith("fallback (docker-promote):") for defect in defects
+    ), "fallback (docker-promote): the unchained installer must be refused"
+
+
 @pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
 def test_a_chained_pair_broken_out_of_the_container_is_refused(
     descriptor: WorkflowDescriptor,
@@ -1819,3 +2414,140 @@ def test_a_digest_artifact_missing_its_always_publish_step_is_refused(
             step["if"] = "success()"
     defects = _defects(descriptor, doc)
     assert any(defect.startswith("digest:") for defect in defects), descriptor.name
+
+
+# --- the secure-stage checks' non-conforming samples (design D4, D5) -------------
+
+
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_missing_twin_is_refused(descriptor: WorkflowDescriptor) -> None:
+    """The in-run twin set is complete (design D1 of the secure-stage
+    port): a cross-stage producer redeclared away leaves the promotion's
+    audit without its evidence, so the job set refuses the gap."""
+    if not descriptor.twin_sources:
+        pytest.skip(f"{descriptor.name}: the workflow declares no twins")
+    _enforces(_check_job_set, descriptor)
+    doc = _mutated(descriptor)
+    del doc["jobs"][next(iter(descriptor.twin_sources))]
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("jobs:") for defect in defects), descriptor.name
+
+
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_drifted_twin_is_refused(descriptor: WorkflowDescriptor) -> None:
+    """A twin is a copy, and the copy is enforced (design D4): a twin
+    whose command drifts from its standalone counterpart fails the
+    twin-parity check, entry for entry."""
+    if not descriptor.twin_sources:
+        pytest.skip(f"{descriptor.name}: the workflow declares no twins")
+    _enforces(_check_twin_parity, descriptor)
+    doc = _mutated(descriptor)
+    for step in doc["jobs"][next(iter(descriptor.twin_sources))]["steps"]:
+        if "ci/run-" in str(step.get("run", "")):
+            step["run"] = step["run"].replace("ci/run-", "ci/drifted-", 1)
+            break
+    defects = _defects(descriptor, doc)
+    assert any(
+        defect.startswith("twin-parity:") for defect in defects
+    ), descriptor.name
+
+
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_an_image_pulling_job_stripped_of_its_read_scope_is_refused(
+    descriptor: WorkflowDescriptor,
+) -> None:
+    """The image-pulling jobs grant packages: read at job level (design
+    D2 of the secure-stage port): a pulling job stripped of its read
+    scope fails closed at the pull instead of being refused here."""
+    if not descriptor.job_reads:
+        pytest.skip(f"{descriptor.name}: the workflow pulls no image")
+    _enforces(_check_permissions, descriptor)
+    doc = _mutated(descriptor)
+    doc["jobs"][next(iter(descriptor.job_reads))]["permissions"] = {"contents": "read"}
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("permissions:") for defect in defects), descriptor.name
+
+
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_registry_write_job_stripped_of_its_write_scope_is_refused(
+    descriptor: WorkflowDescriptor,
+) -> None:
+    """The registry-writing jobs grant packages: write at job level
+    (design D2 of the secure-stage port): a writing job stripped of its
+    write scope fails closed at the push instead of being refused here."""
+    if not descriptor.job_writes:
+        pytest.skip(f"{descriptor.name}: the workflow writes to no registry")
+    _enforces(_check_permissions, descriptor)
+    doc = _mutated(descriptor)
+    doc["jobs"][next(iter(descriptor.job_writes))]["permissions"] = {"contents": "read"}
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("permissions:") for defect in defects), descriptor.name
+
+
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_promotion_evidence_download_left_out_is_refused(
+    descriptor: WorkflowDescriptor,
+) -> None:
+    """The promotion downloads the wrapper's complete audited evidence set
+    by name (design D5 of the secure-stage port): one download left out
+    starves the in-job audit of its report, and the check refuses it."""
+    if not descriptor.promotion_downloads:
+        pytest.skip(f"{descriptor.name}: the workflow runs no promotion")
+    _enforces(_check_promotion_downloads, descriptor)
+    doc = _mutated(descriptor)
+    artifact, _ = descriptor.promotion_downloads[0]
+    steps = doc["jobs"][descriptor.promotion_job]["steps"]
+    doc["jobs"][descriptor.promotion_job]["steps"] = [
+        step
+        for step in steps
+        if not (
+            str(step.get("uses", "")).startswith("actions/download-artifact@")
+            and (step.get("with") or {}).get("name") == artifact
+        )
+    ]
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("promotion:") for defect in defects), descriptor.name
+
+
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_digest_consumer_missing_its_contract_download_is_refused(
+    descriptor: WorkflowDescriptor,
+) -> None:
+    """The staged digest travels by name from the twin's contract (design
+    D5 of the secure-stage port): an image-consuming job without the
+    by-name download has no digest to load, and the check refuses it."""
+    if not descriptor.digest_consumers:
+        pytest.skip(f"{descriptor.name}: no job consumes the staged digest")
+    _enforces(_check_digest_handoff, descriptor)
+    doc = _mutated(descriptor)
+    name = descriptor.digest_consumers[0]
+    steps = doc["jobs"][name]["steps"]
+    doc["jobs"][name]["steps"] = [
+        step
+        for step in steps
+        if not (
+            str(step.get("uses", "")).startswith("actions/download-artifact@")
+            and (step.get("with") or {}).get("name") == "image-digest-contract"
+        )
+    ]
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("digest:") for defect in defects), descriptor.name
+
+
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_an_evidence_upload_that_skips_failures_is_refused(
+    descriptor: WorkflowDescriptor,
+) -> None:
+    """Evidence is published even on failure (the secure-stage contract):
+    an upload that skips failed jobs leaves a failing gate's document
+    unpublished, and the check refuses it."""
+    if not descriptor.evidence_uploads:
+        pytest.skip(f"{descriptor.name}: the workflow publishes no documents")
+    _enforces(_check_evidence_uploads, descriptor)
+    doc = _mutated(descriptor)
+    name = next(iter(descriptor.evidence_uploads))
+    for step in doc["jobs"][name]["steps"]:
+        if str(step.get("uses", "")).startswith("actions/upload-artifact@"):
+            step["if"] = "success()"
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("evidence:") for defect in defects), descriptor.name

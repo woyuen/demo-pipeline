@@ -7,8 +7,10 @@ starting at pipeline start, and no gate policy (threshold, flag, exit-code
 mapping) inline in the YAML.
 """
 
+import copy
 from pathlib import Path
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -258,14 +260,36 @@ def test_a_newer_pipeline_cancels_the_outdated_ones() -> None:
     assert (root.get("default") or {}).get("interruptible") is True
 
 
-def test_the_promotion_runs_on_the_pinned_skopeo_image() -> None:
-    """The promotion job (design D2): its image is the root SKOPEO_IMAGE
-    variable (pinned tag+digest in ci/tool-images.env), and buildah's (now
-    skopeo's) entrypoint is cleared so the job shell runs."""
+def test_the_promotion_runs_on_the_pinned_alpine_base() -> None:
+    """The promotion job (design D1 of the regctl change): its image is the
+    pinned ALPINE_IMAGE base — the grype-db shape, regctl installed at job
+    start by the committed-digest installer — and no tool-image container
+    form remains: no registry's manifest retention can break the pull."""
     _, jobs = _adapter()
-    image = jobs["docker-promote"]["image"]
-    assert image.get("name") == "$SKOPEO_IMAGE"
-    assert image.get("entrypoint") == [""]
+    job = jobs["docker-promote"]
+    assert job.get("image") == "$ALPINE_IMAGE"
+    assert job.get("before_script") == ["ci/install-regctl.sh"]
+    assert job.get("script") == ["ci/run-docker-promote.sh"]
+
+
+def test_a_promotion_hosting_drift_is_refused() -> None:
+    """The deliberately non-conforming sample: re-hosting the promotion on
+    a tool image (the removed skopeo shape, entrypoint cleared) trips the
+    promotion-hosting contract — both frozen conditions fail on the
+    mutated adapter, naming the drift."""
+    _, jobs = _adapter()
+    mutated = copy.deepcopy(jobs)
+    mutated["docker-promote"]["image"] = {
+        "name": "$SKOPEO_IMAGE",
+        "entrypoint": [""],
+    }
+    mutated["docker-promote"].pop("before_script", None)
+    with pytest.raises(AssertionError):
+        assert mutated["docker-promote"].get("image") == "$ALPINE_IMAGE"
+    with pytest.raises(AssertionError):
+        assert mutated["docker-promote"].get("before_script") == [
+            "ci/install-regctl.sh"
+        ]
 
 
 def test_root_image_variables_match_the_pinned_file() -> None:
@@ -313,6 +337,7 @@ def test_the_installer_jobs_carry_the_version_scoped_tarball_cache() -> None:
         "grype-db": "grype-release",
         "cbom-repo": "cdxgen-release",
         "cbom-merge": "cyclonedx-release",
+        "docker-promote": "regctl-release",
     }
     for name, prefix in expected.items():
         caches = jobs[name].get("cache") or []
