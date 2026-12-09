@@ -890,6 +890,16 @@ jobs:
         with:
           name: vex-contract
           path: reports
+      # The matcher consumes the catalogue the sbom job produced, named in
+      # the contract's argv: the document must be downloaded by name into
+      # this job's workspace too (measured on the first real run,
+      # 2026-12-09: GitLab's dependencies: did this implicitly; GitHub's
+      # artifacts move only by name).
+      - name: Download the native Syft catalogue
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: sbom-syft
+          path: reports
       - name: Load the preparation's contract as data
         run: ci/load-contract.sh reports/supply-chain-vex.env
       - name: Grype matcher pass in the pinned image
