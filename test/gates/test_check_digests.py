@@ -17,13 +17,14 @@ DIGEST = "a" * 64
 
 
 def _valid_tool_images() -> str:
+    # SKOPEO_IMAGE is deliberately absent: the promotion tool became a
+    # release-pinned binary (regctl), not a digest-pinned image.
     return (
         f"NODE_IMAGE=node:26.13.1-bookworm-slim@sha256:{DIGEST}\n"
         f"SEMGREP_IMAGE=semgrep/semgrep:1.187.0@sha256:{DIGEST}\n"
         f"KINGFISHER_IMAGE=ghcr.io/mongodb/kingfisher:2.6.0@sha256:{DIGEST}\n"
         f"TRIVY_IMAGE=aquasec/trivy:0.76.2@sha256:{DIGEST}\n"
         f"BUILDAH_IMAGE=quay.io/buildah/stable:v1.41.5@sha256:{DIGEST}\n"
-        f"SKOPEO_IMAGE=quay.io/skopeo/stable:v1.25.1@sha256:{DIGEST}\n"
         f"ALPINE_IMAGE=alpine:3.24.2@sha256:{DIGEST}\n"
         f"PYTHON_IMAGE=python:3.13-slim@sha256:{DIGEST}\n"
         f"CBOMKIT_THEIA_IMAGE=ghcr.io/cbomkit/cbomkit-theia:1.1.2@sha256:{DIGEST}\n"
@@ -162,18 +163,26 @@ def test_guard_rejects_an_unresolvable_arg_in_a_from_line(
     assert "unresolvable" in capsys.readouterr().err
 
 
-def test_guard_rejects_a_missing_skopeo_entry(
-    guard_files: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+def test_guard_requires_no_skopeo_entry(
+    guard_files: tuple[Path, Path],
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    images, _ = guard_files
-    kept = [
-        line
-        for line in _valid_tool_images().splitlines()
-        if not line.startswith("SKOPEO_IMAGE=")
-    ]
-    images.write_text("\n".join(kept) + "\n", encoding="utf-8")
-    assert check_digests.main() == 1
-    assert "missing pinned image entry: SKOPEO_IMAGE" in capsys.readouterr().err
+    """The promotion tool is no longer an image: the pinned file carries no
+    SKOPEO_IMAGE entry and the guard requires none — the promotion runs on
+    the pinned Alpine base with regctl installed at job start."""
+    assert check_digests.main() == 0
+    assert "SKOPEO_IMAGE" not in capsys.readouterr().err
+
+
+def test_the_pinned_repository_has_no_skopeo_entry() -> None:
+    """The single source of image identity carries no SKOPEO_IMAGE entry:
+    the promotion's tool is the release-pinned regctl binary, pinned in
+    ci/tool-versions.list, not a digest-pinned image."""
+    lines = (Path(__file__).resolve().parents[2] / "ci" / "tool-images.env").read_text(
+        encoding="utf-8"
+    ).splitlines()
+    entries = [line for line in lines if line.startswith("SKOPEO_IMAGE=")]
+    assert entries == [], entries
 
 
 def test_guard_rejects_a_missing_alpine_entry(

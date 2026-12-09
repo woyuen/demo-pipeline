@@ -78,15 +78,14 @@ LOCAL_REGISTRY_PASSWORD=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 # The registry is plain HTTP on the loopback interface; buildah refuses it
 # by default (measured 2026-12-08: first https://127.0.0.1:5000 only got
 # connection refused — the D4 open question). The wrapper generates an
-# insecure-registries conf at run time and mounts it read-only at
-# /etc/containers/registries.conf in every emulated job. Measured in the
-# pinned buildah image: the CONTAINERS_REGISTRIES_CONF / REGISTRIES_CONF
-# environment overrides are NOT honored (debug shows the containers stack
-# loading only /etc/containers/registries.conf and its .d fragments), so
-# the mount — not a variable — is the mechanism, and it covers the
-# promotion's skopeo the same way. The conf is a generated file in a host
-# temporary directory — it appears in no committed file and outlives
-# nothing.
+# mounted read-only at /etc/containers/registries.conf in every emulated
+# job. Measured in the pinned buildah image: the CONTAINERS_REGISTRIES_CONF
+# / REGISTRIES_CONF environment overrides are NOT honored (debug shows the
+# containers stack loading only /etc/containers/registries.conf and its .d
+# fragments), so the mount — not a variable — is the mechanism, and it
+# covers the build job's staging push the same way. The conf is a generated
+# file in a host temporary directory — it appears in no committed file and
+# outlives nothing.
 REGISTRIES_CONF_PATH=$(mktemp)
 trap 'stop_registry; rm -f "$REGISTRIES_CONF_PATH"' EXIT
 # v2 format: the pinned skopeo's containers stack rejects v1 (measured

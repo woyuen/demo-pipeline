@@ -9,6 +9,7 @@ provable by tampering with the fixture.
 
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -600,6 +601,156 @@ def test_committed_digest_installer_preinstalls_icu(
     assert result.returncode == 0, result.stderr
     log = (sandbox / "apk.log").read_text(encoding="utf-8")
     assert "add --no-cache icu-libs" in log, log
+
+
+# --- committed-digest installer (regctl) ---------------------------------------
+# regctl publishes no checksums sidecar either: its integrity pin is the
+# committed digest in ci/tool-versions.list (design D1 of the regctl change)
+# — verified in-repo, never fetched at runtime. The tests override the digest
+# entry with the fixture asset's honest sha256, so the verification is
+# provable by tampering with the fixture. regctl is a static Go binary: no
+# runtime-library preinstall step (the ensure_apk_packages counterpart of the
+# cyclonedx installer does not exist here).
+
+
+@pytest.fixture
+def regctl_sandbox(tmp_path: Path) -> Path:
+    """The regctl installer's minimal sandbox: lib.sh, the tool version file
+    and the wget stub — no apk stub, the static binary preinstalls nothing."""
+    root = tmp_path / "repo"
+    (root / "ci").mkdir(parents=True)
+    (root / "bin").mkdir()
+    shutil.copy2(REPO_ROOT / "ci" / "lib.sh", root / "ci" / "lib.sh")
+    shutil.copy2(
+        REPO_ROOT / "ci" / "install-regctl.sh", root / "ci" / "install-regctl.sh"
+    )
+    shutil.copy2(REPO_ROOT / "ci" / "tool-versions.list", root / "ci" / "tool-versions.list")
+    wget = root / "bin" / "wget"
+    wget.write_text(_WGET_STUB, encoding="utf-8")
+    wget.chmod(0o755)
+    return root
+
+
+@pytest.fixture
+def regctl_release(regctl_sandbox: Path) -> Path:
+    """A fixture regctl release: the static binary, hashed honestly, with
+    the committed digest entry pointing at it."""
+    release = regctl_sandbox / "release"
+    release.mkdir(exist_ok=True)
+    asset = release / "regctl-linux-amd64"
+    asset.write_text("#!/bin/sh\necho regctl\n", encoding="utf-8")
+    _set_entry(regctl_sandbox, f"REGCTL_SHA256=sha256:{_sha256(asset)}")
+    return release
+
+
+def test_the_regctl_release_is_pinned_in_the_single_source() -> None:
+    """The promotion tool's release version and the committed digest of its
+    release asset are pinned in ci/tool-versions.list like every other
+    release binary — the single source, bump version and digest together."""
+    text = (REPO_ROOT / "ci" / "tool-versions.list").read_text(encoding="utf-8")
+    assert re.search(r"^REGCTL_VERSION=[0-9.]+$", text, re.MULTILINE), text
+    assert re.search(r"^REGCTL_SHA256=sha256:[0-9a-f]{64}$", text, re.MULTILINE), text
+
+
+def test_regctl_installer_installs_from_the_pinned_release(
+    regctl_sandbox: Path, regctl_release: Path
+) -> None:
+    """The committed-digest pattern: the download is verified against the
+    committed digest — no sidecar is fetched at runtime (the wget log holds
+    the asset only) — and the static binary installs under its command name,
+    with no apk package preinstall (the Go binary carries no dynamic
+    runtime)."""
+    installer = (
+        regctl_sandbox / "ci" / "install-regctl.sh"
+    ).read_text(encoding="utf-8")
+    assert "ensure_apk_packages" not in installer
+    log = regctl_sandbox / "wget-regctl.log"
+    result = _run_install(regctl_sandbox, "regctl", WGET_LOG=str(log))
+    assert result.returncode == 0, result.stderr
+    assert (regctl_sandbox / "usr-local" / "regctl").is_file()
+    version = _versions()["REGCTL_VERSION"]
+    assert f"regctl {version} installed" in result.stdout + result.stderr
+    assert log.read_text(encoding="utf-8").splitlines() == ["regctl-linux-amd64"]
+
+
+def test_regctl_installer_fails_closed_on_a_tampered_download(
+    regctl_sandbox: Path, regctl_release: Path
+) -> None:
+    """The bad sample: the download does not match the committed digest —
+    the installer exits non-zero naming the mismatch and installs nothing."""
+    asset = regctl_release / "regctl-linux-amd64"
+    asset.write_text("#!/bin/sh\necho tampered\n", encoding="utf-8")
+    result = _run_install(regctl_sandbox, "regctl")
+    assert result.returncode != 0
+    assert "does not match the committed digest" in result.stdout + result.stderr
+    assert not (regctl_sandbox / "usr-local" / "regctl").exists()
+
+
+def test_regctl_installer_fails_closed_when_the_version_entry_is_missing(
+    regctl_sandbox: Path, regctl_release: Path
+) -> None:
+    versions_file = regctl_sandbox / "ci" / "tool-versions.list"
+    kept = [
+        line
+        for line in versions_file.read_text(encoding="utf-8").splitlines()
+        if not line.startswith("REGCTL_VERSION=")
+    ]
+    versions_file.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    result = _run_install(regctl_sandbox, "regctl")
+    assert result.returncode != 0
+    assert "missing tool version: REGCTL_VERSION" in result.stdout + result.stderr
+    assert not (regctl_sandbox / "usr-local" / "regctl").exists()
+
+
+@pytest.mark.parametrize(
+    "digest", ["", "5d29de7d", "sha256:short", "sha256:" + "A" * 64, "not-a-digest"]
+)
+def test_regctl_installer_fails_closed_on_a_malformed_digest_entry(
+    regctl_sandbox: Path, regctl_release: Path, digest: str
+) -> None:
+    _set_entry(regctl_sandbox, f"REGCTL_SHA256={digest}")
+    result = _run_install(regctl_sandbox, "regctl")
+    assert result.returncode != 0
+    assert "REGCTL_SHA256" in result.stdout + result.stderr
+    assert not (regctl_sandbox / "usr-local" / "regctl").exists()
+
+
+def test_regctl_installer_takes_a_cached_binary_and_verifies_it(
+    regctl_sandbox: Path, regctl_release: Path
+) -> None:
+    """A cached release asset is still verified against the committed
+    digest: nothing is fetched at all (there is no sidecar to fetch), the
+    cached bytes are verified, and the binary installs."""
+    cache = regctl_sandbox / "tarball-cache"
+    cache.mkdir(exist_ok=True)
+    asset = "regctl-linux-amd64"
+    shutil.copy2(regctl_release / asset, cache / asset)
+    log = regctl_sandbox / "wget-regctl.log"
+    result = _run_install(
+        regctl_sandbox, "regctl", TARBALL_CACHE_DIR=str(cache), WGET_LOG=str(log)
+    )
+    assert result.returncode == 0, result.stderr
+    assert (regctl_sandbox / "usr-local" / "regctl").is_file()
+    assert not log.exists()
+
+
+def test_regctl_installer_fails_closed_on_a_tampered_cached_binary(
+    regctl_sandbox: Path, regctl_release: Path
+) -> None:
+    """The cached copy is never trusted: tampered cached bytes do not match
+    the committed digest, the installer fails closed and installs nothing."""
+    cache = regctl_sandbox / "tarball-cache"
+    cache.mkdir(exist_ok=True)
+    asset = "regctl-linux-amd64"
+    shutil.copy2(regctl_release / asset, cache / asset)
+    with (cache / asset).open("ab") as handle:
+        handle.write(b"tampered")
+    result = _run_install(
+        regctl_sandbox, "regctl", TARBALL_CACHE_DIR=str(cache)
+    )
+    assert result.returncode != 0
+    assert "does not match the committed digest" in result.stdout + result.stderr
+    assert not (regctl_sandbox / "usr-local" / "regctl").exists()
 
 
 # --- database prefetches -----------------------------------------------------

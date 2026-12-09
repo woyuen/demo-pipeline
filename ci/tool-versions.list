@@ -19,3 +19,11 @@ CDXGEN_CBOM_VERSION=13.9.0
 # together, an explicit reviewable change.
 CYCLONEDX_CLI_VERSION=0.33.1
 CYCLONEDX_CLI_SHA256=sha256:0095dcfeec6ea1a3f6598d8e0257d52903341d0df21a325fb1510aee7c6b30dd
+# REGCTL_VERSION is regctl (the regclient project, design D1 of the regctl
+# change): the static Go binary ci/install-regctl.sh installs as `regctl`,
+# performing the promotion's registry-to-registry copy. The release publishes
+# no checksums sidecar, so the integrity pin is the committed digest of the
+# `regctl-linux-amd64` asset below — verified in-repo, never fetched at
+# runtime. Bump version and digest together, an explicit reviewable change.
+REGCTL_VERSION=0.12.0
+REGCTL_SHA256=sha256:5d29de7d03b04b50e03d7504bf57430d0d0cb434ffa126989b09960f1b0180e4

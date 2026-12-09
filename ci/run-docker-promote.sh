@@ -8,27 +8,29 @@
 # thresholds, or exit-code mapping; the wrapper carries no gate policy of
 # its own — only the presence-and-format guards of these inputs.
 # Publishes the staged manifest under the immutable `<commit SHA>` tag with
-# one registry-to-registry `skopeo copy` (design D2), and verifies the
-# promotion preserved the digest: it re-reads the digest the registry
-# retains for the promoted tag (skopeo inspect) and fails closed, naming
-# both digests, when it differs from the staged digest (a fresh-output
-# check: the retained digest exists only at execution). The promoted
-# manifest is byte-identical to the scanned one by construction; the
-# runtime check does not depend on that.
+# one registry-to-registry `regctl image copy` (design D2 of the regctl
+# change), and verifies the promotion preserved the digest: it re-reads the
+# digest the registry retains for the promoted tag (regctl manifest get)
+# and fails closed, naming both digests, when it differs from the staged
+# digest (a fresh-output check: the retained digest exists only at
+# execution). The promoted manifest is byte-identical to the scanned one by
+# construction; the runtime check does not depend on that.
 # The pushed-digest artifacts (reports/pushed-image-digest.txt,
 # reports/pushed-image.env) record the digest the registry retained — written
 # even when the promotion fails after the registry retained a digest, so a
 # failing run leaves the same evidence as a passing one.
-# The credentials reach skopeo through the job environment only: the password
-# is read on standard input into a job-local authfile (the ephemeral temp
-# directory, removed on exit) — never an argument, never a contract.
-# Measured on the pinned SKOPEO_IMAGE (the digest-pinned identity lives in
-# ci/tool-images.env — refreshed there when upstream re-pushes the tag):
-#   - `skopeo copy` between two registry references preserves the manifest
-#     digest exactly (local-registry trial: source and promoted digests
-#     identical).
-#   - A copy addressed to an unreachable registry exits non-zero; a copy with
-#     wrong credentials exits non-zero.
+# The credentials reach regctl through the job environment only: the password
+# is read on standard input (regctl registry login --pass-stdin) into this
+# job's local regctl configuration under the ephemeral temp directory
+# (REGCTL_CONFIG, removed on exit) — never an argument, never a contract.
+# The registry calls were verified against regctl 0.12.0 (the pinned
+# REGCTL_VERSION): `registry login`, `image copy` and `manifest get` accept
+# exactly these flags (the release's cmd/regctl sources). Measured on the
+# local-registry trial (README, "Image format verification trial"):
+#   - `regctl image copy` between two registry references preserves the
+#     manifest digest exactly (source and promoted digests identical).
+#   - A copy addressed to an unreachable registry exits non-zero; a copy
+#     with wrong credentials exits non-zero.
 set -eu
 cd "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 
@@ -91,22 +93,25 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 # Authenticate with the ephemeral per-job credentials: the password reaches
-# skopeo on standard input and lands only in this job's authfile.
-if ! printf '%s' "$CI_REGISTRY_PASSWORD" | skopeo login --username "$CI_REGISTRY_USER" --password-stdin --authfile "$tmp/auth.json" "$CI_REGISTRY"; then
+# regctl on standard input and lands only in this job's local regctl
+# configuration (the ephemeral temp directory, removed on exit).
+REGCTL_CONFIG="$tmp/regctl.json"
+export REGCTL_CONFIG
+if ! printf '%s' "$CI_REGISTRY_PASSWORD" | regctl registry login "$CI_REGISTRY" --user "$CI_REGISTRY_USER" --pass-stdin; then
   echo "promote: registry authentication failed for '$CI_REGISTRY'" >&2
   exit 1
 fi
 
 # One registry-to-registry copy: the source is the staged digest, so a
 # staging tag moved by a concurrent pipeline cannot change what is promoted.
-if ! skopeo copy --src-authfile "$tmp/auth.json" --dest-authfile "$tmp/auth.json" "docker://$staged" "docker://$published"; then
+if ! regctl image copy "$staged" "$published"; then
   echo "promote: copying '$staged' to '$published' failed" >&2
   exit 1
 fi
 
 # The fresh-output check: re-read what the registry retains for the tag the
-# promotion just published.
-if ! retained=$(skopeo inspect --authfile "$tmp/auth.json" --format '{{.Digest}}' "docker://$published"); then
+# promotion just published (the manifest response names its digest).
+if ! retained=$(regctl manifest get "$published" --format '{{printf "%s" .GetDescriptor.Digest}}'); then
   echo "promote: reading the retained digest of '$published' failed" >&2
   exit 1
 fi

@@ -164,7 +164,7 @@ in-repo: the pnpm store, the release tarballs the installers fetch
 (`grype-db` cache; the Trivy configuration scan needs no database).
 
 ```
-docker-build (buildah, starts at t=0)   cbom-repo (starts at t=0)                  docker-promote (skopeo)
+docker-build (buildah, starts at t=0)   cbom-repo (starts at t=0)                  docker-promote (regctl)
 -------------------------------------   -----------------------------------------  ------------------------
 build the image (cached layers          catalogue the source CBOM (cdxgen cbom)     copy <registry>@sha256:D
   when the inputs are unchanged)                                                   → <registry>:<commit SHA>
@@ -223,8 +223,10 @@ change measured both regimes on the first GitLab runs (2026-12-02): the
 **warm run — 4 min 56 s**, a minute under the single-scanner baseline. The
 measured mechanisms behind the warm run: three job starts removed from the
 critical path (the merged trivial pairs — build, catalogue, promotion), the
-promotion as a single registry-to-registry skopeo copy instead of a
-buildah pull + push, and the whole image chain overlapping the analysis
+promotion as a single registry-to-registry copy instead of a
+buildah pull + push (skopeo's at the time of the measurement; the
+release-pinned regctl binary performs it since the regctl change), and the
+whole image chain overlapping the analysis
 gates. The build itself is cold by measurement (no layer cache — see the
 build-storage note). Two warm runs are recorded: **4 min 56 s** with the
 `TARBALL_CACHE_DIR` fix just landed (the installer tarball cache was
@@ -293,21 +295,23 @@ within the run-to-run variance of the same pipeline.
   base.
 - The promotion is also a **merged trivial pair** (design D5): no separate
   audit job. `docker-promote` runs `ci/run-docker-promote.sh` in the pinned
-  skopeo image and audits the complete evidence set in-job, before the copy
+  Alpine base (regctl, the release-pinned binary, installed at job start by
+  `ci/install-regctl.sh`) and audits the complete evidence set in-job, before the copy
   — every expected report exists and is non-empty (the evidence jobs'
   artifacts are downloaded into the job) and the digest the build recorded
   equals the digest the scan consumed; a failed audit exits non-zero before
   the registry is contacted. Then it performs
-  one registry-to-registry `skopeo copy` of the staged image **by digest**
+  one registry-to-registry `regctl image copy` of the staged image **by digest**
   to `<CI_REGISTRY_IMAGE>:<CI_COMMIT_SHA>` (no pull-into-storage hop), then
-  it re-reads the digest the registry retains for that tag and fails closed
+  it re-reads the digest the registry retains for that tag (`regctl manifest
+  get`) and fails closed
   naming both digests when it differs
   from the staged digest. `needs:` makes it run
   only after the evidence jobs passed. It publishes
   `reports/pushed-image-digest.txt` and `reports/pushed-image.env` (even on
-  failure, as failure evidence). The credentials reach skopeo through the
+  failure, as failure evidence). The credentials reach regctl through the
   job environment only (the password on standard input into a job-local
-  authfile, removed with the job's temp directory).
+  regctl configuration under the job's temp directory, removed with it).
 - The secret and analysis jobs are diff-aware: on a merge-request pipeline
   the adapter declares `BASELINE_COMMIT: $CI_MERGE_REQUEST_DIFF_BASE_SHA` on
   the preparation jobs; a pipeline without a diff base scans everything
@@ -508,8 +512,11 @@ within the run-to-run variance of the same pipeline.
   —
   alongside Trivy (the pinned `TRIVY_IMAGE` serving the `iac` job), the
   CBOMkit-theia image (the pinned `CBOMKIT_THEIA_IMAGE` serving the
-  `cbom-image` job), buildah
-  (the `docker-build` job) and skopeo (the `docker-promote` job).
+  `cbom-image` job) and buildah
+  (the `docker-build` job). The promotion is image-less too: its tool is the
+  release-pinned regctl binary (`REGCTL_VERSION` +
+  `REGCTL_SHA256` in `ci/tool-versions.list`, installed by
+  `ci/install-regctl.sh` into the same pinned Alpine base).
   The release tarball is taken from the project cache when the job restored
   it (one version-keyed cache entry per tool — a version bump changes the
   key), but the release's published checksums file is fetched fresh on every
@@ -740,15 +747,20 @@ staged image and the promotion. Every GitLab stage is ported.
   `if: always()` — a failing gate keeps its evidence (measured live the
   same day: the matcher's blocking exit still published its reports) —
   and the promotion downloads the wrapper's complete audited evidence set
-  by name into `reports/` before the audit runs. The promotion runs as a
-  container job on the pinned skopeo image (entrypoint cleared) and
+  by name into `reports/` before the audit runs. The promotion runs in the
+  pinned Alpine base through the runtime fallback (the grype-db shape —
+  `ci/install-regctl.sh` and `ci/run-docker-promote.sh` chained in one
+  invocation, the workspace read-only, only `reports/` and the tarball
+  cache mounted read-write over it) and
   publishes the pushed digest either way. Measured on the first real run
   (2026-12-09, push event, every job green): theia hosted its container
   form; the same-run ghcr pull worked with the sibling jobs'
   `packages: read` token (no one-time package setting); Cosign's four
   attestation pushes and the digest signature succeeded with the per-job
   workflow token; and the promotion's copy published the commit-SHA tag
-  with the retained digest matching the staged one.
+  with the retained digest matching the staged one (skopeo's copy, at the
+  time of the measurement — the promotion's tool is the release-pinned
+  regctl binary since the regctl change).
 - **SARIF evidence.** `secrets` publishes `reports/kingfisher.sarif`, `iac`
   publishes `reports/trivy-iac.sarif`, `sast` publishes
   `reports/semgrep.sarif`, and `sca` publishes `reports/grype-sca.json` and
@@ -967,7 +979,7 @@ pinned images as committed):
   (measured: the containers stack loads only
   `/etc/containers/registries.conf`), so the wrapper mounts a generated
   insecure-registries conf there, read-only, in every emulated job. The
-  conf is v2 format — the pinned skopeo's newer containers stack rejects
+  conf is v2 format — the containers stack rejects
   v1 (measured: "registries.conf must be in v2 format but is in v1"). It is
   a generated host temporary file — committed nowhere, outlived by nothing.
 
@@ -1090,6 +1102,7 @@ docker run -d --name trial-registry -p 127.0.0.1:5000:5000 \
 # the trial CA without touching the image, and the storage stays in reports/
 docker run --rm --network host --cap-add SYS_ADMIN --cap-add SYS_RESOURCE \
   --security-opt apparmor=unconfined \
+  --entrypoint /bin/sh \
   -e CONTAINERS_STORAGE_CONF=/work/reports/format-trial/storage-build.conf \
   -e SSL_CERT_FILE=/work/reports/format-trial/tls/registry.crt \
   -e BUILDAH_ISOLATION=chroot \
@@ -1099,45 +1112,83 @@ docker run --rm --network host --cap-add SYS_ADMIN --cap-add SYS_RESOURCE \
   -e CI_REGISTRY_PASSWORD="<per-job ephemeral password>" \
   -v "$PWD:/work" -w /work \
   "$(grep '^BUILDAH_IMAGE=' ci/tool-images.env | cut -d= -f2-)" \
-  sh ./ci/run-docker-build.sh
+  ./ci/run-docker-build.sh
 
 # the ground truth: the digest the registry retained for the staged image
 curl -sI --cacert reports/format-trial/tls/registry.crt \
   "https://localhost:5000/v2/trial/build/manifests/staging" \
   -H "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
-
-# the promotion: one registry-to-registry skopeo copy from the staged digest
-# to the commit tag, then the wrapper re-reads the digest the registry
-# retains for the tag and compares it against the staged digest. Hand-set
-# contract values (the preparation's audit needs the CI evidence set).
+# the same value the build script recorded (reports/image-digest.txt):
 TRIAL_DIGEST=<the Docker-Content-Digest the curl above returned>
-docker run --rm --network host --entrypoint /bin/sh \
-  -e SSL_CERT_FILE=/work/reports/format-trial/tls/registry.crt \
-  -e PROMOTE_REGISTRY=localhost:5000 \
-  -e PROMOTE_IMAGE_PATH=localhost:5000/trial/build \
-  -e PROMOTE_STAGED_REF="localhost:5000/trial/build@${TRIAL_DIGEST}" \
-  -e PROMOTE_STAGED_DIGEST="$TRIAL_DIGEST" \
-  -e PROMOTE_PUBLISHED_TAG=<a commit SHA> \
-  -e CI_REGISTRY_USER=ci-user \
-  -e CI_REGISTRY_PASSWORD="<per-job ephemeral password>" \
-  -v "$PWD:/work" -w /work \
-  "$(grep '^SKOPEO_IMAGE=' ci/tool-images.env | cut -d= -f2-)" \
-  ./ci/run-docker-promote.sh
 
-# the fail-closed sample: a staged digest the registry does not retain for
-# the promoted tag fails the promotion naming both digests
-docker run --rm --network host --entrypoint /bin/sh \
-  -e SSL_CERT_FILE=/work/reports/format-trial/tls/registry.crt \
-  -e PROMOTE_REGISTRY=localhost:5000 \
-  -e PROMOTE_IMAGE_PATH=localhost:5000/trial/build \
-  -e PROMOTE_STAGED_REF="localhost:5000/trial/build@${TRIAL_DIGEST}" \
-  -e PROMOTE_STAGED_DIGEST="sha256:0000000000000000000000000000000000000000000000000000000000000000" \
-  -e PROMOTE_PUBLISHED_TAG=<the same commit SHA> \
+# the promotion: the pinned Alpine base through the runtime fallback (the
+# promotion job's own shape) — regctl installed at job start by the
+# committed-digest installer, one registry-to-registry regctl image copy
+# from the staged digest to the commit tag, then the wrapper re-reads the
+# digest the registry retains for the tag (regctl manifest get) and compares
+# it against the staged digest. The trial registry's self-signed CA rides a
+# combined bundle (the trial CA appended to the pinned base's own CA
+# bundle, mounted over /etc/ssl/certs/ca-certificates.crt — the base's
+# busybox wget validates the release download against it, and SSL_CERT_FILE
+# carries it to regctl; in CI the registry's certificate is public and
+# neither is needed). Hand-set contract values (the audit needs the CI
+# evidence set; a GitLab job receives them injected).
+TRIAL_COMMIT=$(git rev-parse HEAD)
+mkdir -p reports .tarball-cache
+cat /etc/ssl/certs/ca-certificates.crt reports/format-trial/tls/registry.crt \
+  > reports/format-trial/tls/ca-bundle.crt
+docker run --rm --network host \
+  -v "$PWD/reports/format-trial/tls/ca-bundle.crt":/etc/ssl/certs/ca-certificates.crt:ro \
+  -e SSL_CERT_FILE=/work/reports/format-trial/tls/ca-bundle.crt \
+  -e CI_REGISTRY=localhost:5000 \
+  -e CI_REGISTRY_IMAGE=localhost:5000/trial/build \
   -e CI_REGISTRY_USER=ci-user \
   -e CI_REGISTRY_PASSWORD="<per-job ephemeral password>" \
-  -v "$PWD:/work" -w /work \
-  "$(grep '^SKOPEO_IMAGE=' ci/tool-images.env | cut -d= -f2-)" \
-  ./ci/run-docker-promote.sh   # exits non-zero, naming both digests
+  -e CI_COMMIT_SHA="$TRIAL_COMMIT" \
+  -e IMAGE_DIGEST="$TRIAL_DIGEST" \
+  -v "$PWD":/work:ro \
+  -v "$PWD/reports":/work/reports \
+  -v "$PWD/.tarball-cache":/work/.tarball-cache \
+  -w /work \
+  "$(grep '^ALPINE_IMAGE=' ci/tool-images.env | cut -d= -f2-)" \
+  sh -c 'ci/install-regctl.sh && ci/run-docker-promote.sh'
+# Measured (2026-12-09, regctl 0.12.0): the copy preserved the staged digest
+# exactly — the registry retained sha256:<the staged digest> for the commit
+# tag (re-read by the wrapper and confirmed against the registry's
+# Docker-Content-Digest), reports/pushed-image-digest.txt and
+# reports/pushed-image.env record it, and the wrapper exits 0.
+
+# the fail-closed sample: wrong credentials fail the authentication before
+# anything is addressed (an htpasswd-protected throwaway registry, so the
+# ping rejects the login); the wrapper exits non-zero, no copy runs, and no
+# pushed-digest artifact is published as evidence of success
+htpasswd -Bbn trial-user "<per-job ephemeral password>" > reports/format-trial/auth/htpasswd
+docker run -d --name trial-registry-auth -p 127.0.0.1:5001:5000 \
+  -e REGISTRY_HTTP_ADDR=0.0.0.0:5000 \
+  -e REGISTRY_HTTP_TLS_CERTIFICATE=/certs/registry.crt \
+  -e REGISTRY_HTTP_TLS_KEY=/certs/registry.key \
+  -e REGISTRY_AUTH=htpasswd \
+  -e REGISTRY_AUTH_HTPASSWD_REALM="trial" \
+  -e REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd \
+  -v "$PWD/reports/format-trial/tls:/certs:ro" \
+  -v "$PWD/reports/format-trial/auth/htpasswd:/auth/htpasswd:ro" \
+  registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+docker run --rm --network host \
+  -v "$PWD/reports/format-trial/tls/ca-bundle.crt":/etc/ssl/certs/ca-certificates.crt:ro \
+  -e SSL_CERT_FILE=/work/reports/format-trial/tls/ca-bundle.crt \
+  -e CI_REGISTRY=localhost:5001 \
+  -e CI_REGISTRY_IMAGE=localhost:5001/trial/build \
+  -e CI_REGISTRY_USER=trial-user \
+  -e CI_REGISTRY_PASSWORD="definitely-wrong-password" \
+  -e CI_COMMIT_SHA="$TRIAL_COMMIT" \
+  -e IMAGE_DIGEST="$TRIAL_DIGEST" \
+  -v "$PWD":/work:ro \
+  -v "$PWD/reports":/work/reports \
+  -v "$PWD/.tarball-cache":/work/.tarball-cache \
+  -w /work \
+  "$(grep '^ALPINE_IMAGE=' ci/tool-images.env | cut -d= -f2-)" \
+  sh -c 'ci/install-regctl.sh && ci/run-docker-promote.sh'
+# exits non-zero: "promote: registry authentication failed for 'localhost:5001'"
 ```
 
 ### Image matcher verification (real scanner)
@@ -1237,8 +1288,8 @@ by the digest guard (`PYTHONPATH=ci python3 -m gates.check_digests`, the
 2. Update the reference — the two `ARG` pins at the top of the `Dockerfile`
    (build stage, distroless runtime), the entry in `ci/tool-images.env`
    (Trivy — `aquasec/trivy` serves the `iac` job; buildah serves the
-   `docker-build` job; skopeo serves the `docker-promote` job; Alpine serves
-   the `grype-db`, `sca` and supply-chain jobs; `python:3.13-slim` is
+   `docker-build` job; Alpine serves
+   the `grype-db`, `sca`, supply-chain and promotion jobs; `python:3.13-slim` is
    `PYTHON_IMAGE`, the host of every gate preparation and the gate-logic
    tests; CBOMkit-theia (`ghcr.io/cbomkit/cbomkit-theia`) is
    `CBOMKIT_THEIA_IMAGE`, the host of the `cbom-image` job), or every job
@@ -1251,11 +1302,15 @@ by the digest guard (`PYTHONPATH=ci python3 -m gates.check_digests`, the
    and `secure.yml` (their containers and runtime invocations) — all
    four adapters' wiring suites fail until everything matches the pinned
    file. For quay.io images, measure the registry's rebuild behavior
-   first: the `skopeo/stable` stream rebuilds its tags — including the
-   versioned ones — and garbage-collects the previously pinned manifests
-   (measured twice, 2026-12-08 and 2026-12-09, the runner's pull 404ing
-   each time); re-resolving the digest is the refresh, and the recurring
-   pattern is recorded in `ci/tool-images.env`.
+   first: the `skopeo/stable` stream used to rebuild its tags — including
+   the versioned ones — and garbage-collect the previously pinned
+   manifests (measured twice, 2026-12-08 and 2026-12-09, the runner's
+   pull 404ing each time); that stream left the pipeline with the regctl
+   change (the promotion installs its tool from a GitHub release), and the
+   remaining quay.io pin (`buildah/stable`) is the one the discipline
+   still guards: re-resolving the digest is the refresh, and a recurring
+   rebuild-and-GC pattern there would re-open the install-script question
+   for that tool too.
    A supply-chain tool version bump is the same kind of reviewable change:
    bump the version in `ci/tool-versions.list` (`SYFT_VERSION`,
    `GRYPE_VERSION`, `COSIGN_VERSION` or `CDXGEN_CBOM_VERSION`; the
@@ -1269,7 +1324,13 @@ by the digest guard (`PYTHONPATH=ci python3 -m gates.check_digests`, the
    installers preinstall them from the base's own repository at job start
    (`ensure_apk_packages` in `ci/lib.sh`; measured on the first run,
    2026-12-02; no-op where no package manager exists, and the
-   checksum/digest verification stays fail-closed).
+   checksum/digest verification stays fail-closed). regctl is the same
+   kind of bump with no sidecar: bump `REGCTL_VERSION` and `REGCTL_SHA256`
+   **together** (the committed sha256 digest of the `regctl-linux-amd64`
+   release asset — the release publishes no checksums file;
+   `install-regctl.sh` verifies the download and the cached copy against
+   it before anything is installed). The binary is static: no runtime
+   libraries to preinstall.
 3. Re-run the gates it feeds: `PYTHONPATH=ci python3 -m gates.check_digests`,
    `pnpm lint`,
    `pnpm lint:py`, `pnpm typecheck`, `pnpm test`, `pnpm test:py`,
@@ -1292,10 +1353,11 @@ by the digest guard (`PYTHONPATH=ci python3 -m gates.check_digests`, the
    `Docker-Content-Digest` at both the staging push and the promotion, and
    the promotion must refuse a mismatched digest. A buildah bump always
    re-runs the whole build: the storage is ephemeral and cold, so every
-   bump re-downloads the base layers and re-runs every step. For a
-   skopeo digest bump, re-run the promotion (the trial commands above): the
-   copy must preserve the staged digest and the fail-closed sample must
-   still refuse a mismatched digest. For a supply-chain tool
+   bump re-downloads the base layers and re-runs every step. For a regctl
+   version/digest bump, re-run the promotion (the trial commands above):
+   the copy must preserve the staged digest, the authentication failure
+   must still fail the wrapper closed, and the retained-digest read must
+   still equal the staged digest. For a supply-chain tool
    version bump (`ci/tool-versions.list`), re-run the supply-chain evidence
    gate against a staged image: the install scripts verify the new release
    checksums, the SBOM (both formats), the OpenVEX, the attestations, the

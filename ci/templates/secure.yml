@@ -52,11 +52,11 @@ cbom-repo:
 # configuration — into reports/cbom.image.cdx.json. The job runs on the
 # pinned theia image; its entrypoint IS the tool (measured on the first
 # real run: the job script arrived as `cbomkit-theia sh …`), so it is
-# cleared and the committed wrapper runs in the image's shell — the same
-# category as the promotion's skopeo image. Theia logs its failure and
-# exits 0, so the wrapper never trusts the exit code: the fresh-output
-# check fails closed on a missing or empty document. The per-job registry
-# credentials stay job-local (the wrapper's DOCKER_CONFIG auth file).
+# cleared and the committed wrapper runs in the image's shell. Theia logs
+# its failure and exits 0, so the wrapper never trusts the exit code: the
+# fresh-output check fails closed on a missing or empty document. The
+# per-job registry credentials stay job-local (the wrapper's DOCKER_CONFIG
+# auth file).
 # Same position as the SBOM catalogue: `needs: [docker-build]` + the
 # dotenv handoff.
 cbom-image:
@@ -320,12 +320,29 @@ supply-chain-sign:
 # before the registry is contacted.
 docker-promote:
   stage: secure
-  # skopeo's entrypoint would swallow the job's shell — cleared so the
-  # script runs in sh (design D2: the promotion is one registry-to-registry
-  # skopeo copy, no container storage involved).
-  image:
-    name: $SKOPEO_IMAGE
-    entrypoint: [""]
+  # The promotion runs on the pinned Alpine base (the grype-db shape): the
+  # release-pinned regctl binary is installed at job start by the
+  # committed-digest installer (design D1 of the regctl change) — no tool
+  # image any more, so no registry's manifest retention can break the pull
+  # (quay's stable stream rebuilt the skopeo tags and garbage-collected the
+  # pinned manifest twice, 2026-12-08 and 2026-12-09).
+  image: $ALPINE_IMAGE
+  before_script:
+    - ci/install-regctl.sh
+  # The release tarball the installer fetches is cached across pipelines
+  # (design D3), keyed on the tool version file — a version bump changes
+  # the key. The committed digest of the cached asset is verified at every
+  # run, so the cache only removes a re-download.
+  cache:
+    key:
+      files:
+        - ci/tool-versions.list
+      prefix: regctl-release
+    paths:
+      - .tarball-cache/
+    policy: pull-push
+  variables:
+    TARBALL_CACHE_DIR: ".tarball-cache"
   # The promotion runs only when the audited evidence jobs passed
   # (`needs` edges); the wrapper audits their artifacts in-job before the
   # copy.

@@ -45,18 +45,17 @@
 # Hosting (design D3): the twins copy their standalone counterparts'
 # measured shapes exactly. The secure-stage jobs follow the same two
 # forms: the shell-less executions (cbom-repo, cbom-merge,
-# supply-chain-sbom, supply-chain-vex, supply-chain-sign) run as the
-# grype-db shape — the pinned Alpine base through the container runtime,
-# installer and wrapper chained in one invocation, only the report and
-# cache directories mounted read-write over the read-only workspace — and
-# the jobs whose image can host the job shell (cbom-image on the pinned
-# theia image, docker-promote on the pinned skopeo image) run as
-# container: jobs with the entrypoint cleared (the iac job's trivy
-# precedent). The Alpine containers run as root (the GitLab jobs' user):
-# the installers preinstall the tools into /usr/local/bin, and
-# install-cbom.sh apk-adds the C++ runtime the caxa-packaged cbom binary
-# dynamically links — both need the container's root; the runner's uid
-# form would refuse.
+# supply-chain-sbom, supply-chain-vex, supply-chain-sign, docker-promote)
+# run as the grype-db shape — the pinned Alpine base through the container
+# runtime, installer and wrapper chained in one invocation, only the
+# report and cache directories mounted read-write over the read-only
+# workspace — and the jobs whose image can host the job shell (cbom-image
+# on the pinned theia image) run as container: jobs with the entrypoint
+# cleared (the iac job's trivy precedent). The Alpine containers run as
+# root (the GitLab jobs' user): the installers preinstall the tools into
+# /usr/local/bin, and install-cbom.sh apk-adds the C++ runtime the
+# caxa-packaged cbom binary dynamically links — both need the container's
+# root; the runner's uid form would refuse.
 #
 # Measured on the first real run (2026-12-09, push event, every job green):
 #   - cbom-image's container form: the pinned theia image hosted the job
@@ -73,7 +72,9 @@
 #     copy published the immutable commit-SHA tag, the retained digest
 #     matching the staged one (the digest refreshed 2026-12-09 after
 #     quay's second rebuild-and-GC of the pinned manifest — see
-#     ci/tool-images.env).
+#     ci/tool-images.env). The promotion's tool has since become the
+#     release-pinned regctl binary (the regctl change): the skopeo pin,
+#     rebuilt-and-collected twice in two days, left the pipeline.
 #   - The blocking verdict measured earlier the same day (before the
 #     three libc6 VEX statements landed): the matcher exited its blocking
 #     code on a HIGH finding with no committed justification, the run
@@ -1162,9 +1163,9 @@ jobs:
   # scan consumed holds; a failed audit exits non-zero before the registry
   # is contacted. The job writes the immutable commit-SHA tag to the
   # registry, so it grants itself packages: write at job level (design
-  # D2). The promotion runs as a container: job on the pinned skopeo
-  # image with the entrypoint cleared (skopeo's entrypoint would swallow
-  # the job's shell — the iac twin's trivy precedent), one
+  # D2). The promotion runs in the pinned Alpine base through the runtime
+  # fallback (the grype-db shape): the release-pinned regctl binary is
+  # installed at job start by the committed-digest installer, one
   # registry-to-registry copy, no container storage involved. The pushed
   # digest is published even on failure, so a failing promotion records
   # what the registry retained.
@@ -1182,9 +1183,6 @@ jobs:
       - supply-chain-sbom
       - supply-chain-vex
       - supply-chain-sign
-    container:
-      image: quay.io/skopeo/stable:v1.25.1@sha256:6bf19d1338db4333162b89ea3506e9a58d6bc5da7a0528cbbf3191d580626e0b
-      options: --entrypoint ""
     env:
       CI_REGISTRY: ghcr.io
       CI_REGISTRY_IMAGE: ghcr.io/woyuen/demo-pipeline
@@ -1197,6 +1195,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      # The release asset the installer fetches is cached across runs
+      # (design D3), keyed on the tool version file — a version bump
+      # changes the key. The committed digest of the cached asset is
+      # verified at every run, so the cache only removes a re-download.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .tarball-cache
+          key: regctl-release-${{ hashFiles('ci/tool-versions.list') }}
       # The wrapper's complete audited evidence set, downloaded by name
       # into reports/ (design D5): the four analysis gates' SARIFs, the
       # SBOM in SPDX and CycloneDX plus the native catalogue, the matched
@@ -1301,7 +1307,32 @@ jobs:
       - name: Load the staged digest contract as data
         run: ci/load-contract.sh reports/image.env
       - name: Audit the evidence set and promote the staged image
-        run: ci/run-docker-promote.sh
+        run: |
+          # The pinned Alpine base cannot host the job shell (the grype-db
+          # shape): the image runs through the container runtime, its
+          # entrypoint cleared, in one invocation that chains the committed
+          # scripts — the installer and the promotion wrapper — with the
+          # workspace mounted read-only and only the directories the job
+          # must write mounted read-write over it. The writable directories
+          # are pre-created (docker would create a missing mount point
+          # root-owned); the job container runs as root, so the installer
+          # can write /usr/local/bin and the wrapper can read the audited
+          # evidence and write the pushed-digest artifacts.
+          mkdir -p reports .tarball-cache
+          docker run --rm \
+            --entrypoint "" \
+            --volume "$PWD":/work:ro \
+            --volume "$PWD/reports":/work/reports \
+            --volume "$PWD/.tarball-cache":/work/.tarball-cache \
+            --workdir /work \
+            --env CI_REGISTRY \
+            --env CI_REGISTRY_IMAGE \
+            --env CI_REGISTRY_USER \
+            --env CI_REGISTRY_PASSWORD \
+            --env CI_COMMIT_SHA \
+            --env TARBALL_CACHE_DIR=.tarball-cache \
+            "alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6" \
+            sh -c 'ci/install-regctl.sh && ci/run-docker-promote.sh'
       - name: Publish the pushed digest
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

@@ -1407,10 +1407,12 @@ SECURE_WORKFLOW = WorkflowDescriptor(
     node_jobs=(),
     # The pinned image each container-hosted job runs (the GitLab template's
     # image per job; design D3): the literal reference, since the platform
-    # rejects the env context in jobs.<id>.container.image. The theia and
-    # skopeo images host their jobs (the iac job's trivy precedent;
-    # measured on the first real run, 2026-12-09: theia accepted the
-    # container form).
+    # rejects the env context in jobs.<id>.container.image. The theia image
+    # hosts its job (the iac job's trivy precedent; measured on the first
+    # real run, 2026-12-09: theia accepted the container form). The
+    # promotion is no longer image-hosted: its tool is the release-pinned
+    # regctl binary, installed inside the pinned Alpine base (the fallback
+    # below).
     container_images={
         "sast-prepare": "PYTHON_IMAGE",
         "secrets-prepare": "PYTHON_IMAGE",
@@ -1421,11 +1423,10 @@ SECURE_WORKFLOW = WorkflowDescriptor(
         "supply-chain-vex-prepare": "PYTHON_IMAGE",
         "supply-chain-sign-prepare": "PYTHON_IMAGE",
         "cbom-image": "CBOMKIT_THEIA_IMAGE",
-        "docker-promote": "SKOPEO_IMAGE",
     },
     # The tool-entrypoint images hosted as container jobs clear the
     # entrypoint (the twin of the GitLab adapter's entrypoint: [""]).
-    entrypoint_jobs=("iac", "cbom-image", "docker-promote"),
+    entrypoint_jobs=("iac", "cbom-image"),
     fallbacks={
         # The in-run twins (design D1): each the measured shape its
         # standalone workflow froze, referenced from the shared constants
@@ -1518,6 +1519,31 @@ SECURE_WORKFLOW = WorkflowDescriptor(
                 "--env SC_TARGET",
             ),
             script="ci/install-cosign.sh && ci/run-sign.sh",
+            requires=("mkdir -p reports .tarball-cache",),
+        ),
+        # The promotion (design D1 of the regctl change): the pinned Alpine
+        # base through the container runtime, the committed-digest installer
+        # and the promotion wrapper chained in one invocation, the workspace
+        # read-only and only the report and tarball-cache directories
+        # mounted read-write over it. Runs as root (the GitLab jobs' user):
+        # the installer writes /usr/local/bin, the wrapper reads the audited
+        # evidence and writes the pushed-digest artifacts.
+        "docker-promote": Fallback(
+            image="ALPINE_IMAGE",
+            mounts=(
+                '--volume "$PWD":/work:ro',
+                '--volume "$PWD/reports":/work/reports',
+                '--volume "$PWD/.tarball-cache":/work/.tarball-cache',
+            ),
+            envs=(
+                "--env CI_REGISTRY",
+                "--env CI_REGISTRY_IMAGE",
+                "--env CI_REGISTRY_USER",
+                "--env CI_REGISTRY_PASSWORD",
+                "--env CI_COMMIT_SHA",
+                "--env TARBALL_CACHE_DIR=.tarball-cache",
+            ),
+            script="ci/install-regctl.sh && ci/run-docker-promote.sh",
             requires=("mkdir -p reports .tarball-cache",),
         ),
     },
@@ -2158,6 +2184,41 @@ def test_a_workspace_mounted_read_write_in_the_fallback_is_refused(
     assert any(
         defect.startswith(f"fallback ({name}):") for defect in defects
     ), descriptor.name
+
+
+def test_a_promotion_outside_the_pinned_base_is_refused() -> None:
+    """The deliberate bad sample for the promotion's hosting (design D1 of
+    the regctl change): the promotion re-hosted as a tool-image container
+    job — the removed skopeo shape — is refused by the hosting check."""
+    _enforces(_check_hosting, SECURE_WORKFLOW)
+    doc = _mutated(SECURE_WORKFLOW)
+    doc["jobs"]["docker-promote"]["container"] = {
+        "image": "quay.io/skopeo/stable:v1.25.1",
+        "options": '--entrypoint ""',
+    }
+    defects = _defects(SECURE_WORKFLOW, doc)
+    assert any(
+        defect.startswith("hosting: job 'docker-promote'") for defect in defects
+    ), "hosting: the re-hosted promotion must be refused"
+
+
+def test_a_promotion_without_the_chained_installer_is_refused() -> None:
+    """The deliberate bad sample for the promotion's fallback shape: the
+    wrapper running without the committed-digest installer chained in the
+    same invocation is refused (the release-pinned regctl would be
+    missing)."""
+    _enforces(_check_fallbacks, SECURE_WORKFLOW)
+    script = SECURE_WORKFLOW.fallbacks["docker-promote"].script
+    doc = _mutated(SECURE_WORKFLOW)
+    for step in doc["jobs"]["docker-promote"]["steps"]:
+        if "docker" in str(step.get("run", "")):
+            step["run"] = step["run"].replace(
+                f"sh -c '{script}'", "sh -c 'ci/run-docker-promote.sh'"
+            )
+    defects = _defects(SECURE_WORKFLOW, doc)
+    assert any(
+        defect.startswith("fallback (docker-promote):") for defect in defects
+    ), "fallback (docker-promote): the unchained installer must be refused"
 
 
 @pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
