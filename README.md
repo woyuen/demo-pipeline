@@ -526,7 +526,13 @@ within the run-to-run variance of the same pipeline.
   checksum verification) authors the statements of `vex/openvex.json` by
   hand. Each statement must carry a `timestamp` — the Grype matcher refuses
   timeless statements (`unable to cascade timestamp from doc to timeless
-  statement`). To justify a new finding, add a statement naming the affected
+  statement`). Measured on 2026-12-09: vexctl's in-place rewrite
+  re-serializes the whole document and **drops the `detail` fields of every
+  existing statement** — the details are the justifications and must not be
+  lost. Add the statement with vexctl, then restore the previous
+  statements' `detail` fields from the version before the rewrite, or
+  hand-author the new statement in the file's established style. To justify
+  a new finding, add a statement naming the affected
   package PURL
   exactly as the matcher reports it (`reports/grype.json`), then re-run the
   matcher locally (the trial commands below)
@@ -554,14 +560,15 @@ within the run-to-run variance of the same pipeline.
 
 ## CI pipeline (GitHub Actions)
 
-`.github/workflows/check.yml`, `.github/workflows/build.yml` and
-`.github/workflows/package.yml` are the second provider adapter: the same
-provider-agnostic machinery (the `ci/gates/` preparations, the `ci/run-*.sh`
-execution wrappers, the pinned images in `ci/tool-images.env`, the pnpm
-scripts) scheduled by GitHub Actions. The check workflow carries the `check`
-stage, the build workflow the `build` stage, and the package workflow the
-`package` stage; the `secure` stage remains GitLab-only until the adapter's
-patterns are measured on real runs.
+`.github/workflows/check.yml`, `.github/workflows/build.yml`,
+`.github/workflows/package.yml` and `.github/workflows/secure.yml` are the
+second provider adapter: the same provider-agnostic machinery (the
+`ci/gates/` preparations, the `ci/run-*.sh` execution wrappers, the pinned
+images in `ci/tool-images.env`, the pnpm scripts) scheduled by GitHub
+Actions. The check workflow carries the `check` stage, the build workflow
+the `build` stage, the package workflow the `package` stage, and the secure
+workflow the `secure` stage — the supply-chain evidence chain over the
+staged image and the promotion. Every GitLab stage is ported.
 
 - **Job-for-job parity.** Each workflow declares the same jobs as the GitLab
   stage template it mirrors: the check workflow the seven check-stage jobs
@@ -577,19 +584,26 @@ patterns are measured on real runs.
   the grype-db pair, and `ci/run-docker-build.sh`) with the same dependency
   edges. No gate flag, severity threshold, or exit-code mapping is written
   inline; the wiring suite (`test/gates/test_github_adapter_wiring.py`,
-  hermetic, run by `pnpm test:py`) is parameterized over all three
+  hermetic, run by `pnpm test:py`) is parameterized over all four
   (workflow, template, job-set) descriptors and enforces the parity, the
-  image pins, and the least-privilege frame.
+  image pins, the in-run twin set and twin parity, and the least-privilege
+  frame.
 - **Token and triggers.** `permissions: contents: read` at workflow level;
-  the one job-scoped exception is the registry-push job (`docker-build` in
-  the package workflow), which grants itself `packages: write` at job level
-  only — no other job declares a permission, no workflow carries a write
-  scope, and the wiring suite refuses any write outside that job. Triggers
+  the job-scoped exceptions are the registry-writing jobs (`docker-build`
+  in the package workflow; in the secure workflow `docker-build`,
+  `supply-chain-sign` and `docker-promote`), which grant themselves
+  `packages: write` at job level, and — secure workflow only — the two
+  image-pulling jobs (`cbom-image`, `supply-chain-sbom`), which grant
+  themselves `packages: read` at job level. No other job declares a
+  permission, no workflow carries a scope at workflow level, and the
+  wiring suite refuses any scope outside those five jobs. Triggers
   are `push` and `pull_request` only, `pull_request_target` never used, and
   no repository secret is referenced — a fork's pull request runs the checks
-  unprivileged, and on the package workflow its read-only token fails the
-  ghcr.io push closed (the documented fork-safety consequence: a red
-  `docker-build` job on the fork, no digest artifact published). The runner
+  unprivileged, and on the package and secure workflows its read-only token
+  fails the ghcr.io pushes closed (the documented fork-safety consequence: a
+  red `docker-build` twin on the fork, the digest and signing chains never
+  start, the promotion never runs, while the analysis twins still run and
+  publish their evidence). The runner
   is pinned (`runs-on: ubuntu-24.04`), and every action is pinned by full
   commit SHA: `actions/checkout` v7 (`persist-credentials: false`),
   `actions/upload-artifact` v7, `actions/download-artifact` v8,
@@ -701,13 +715,48 @@ patterns are measured on real runs.
   `reports/image.env`) is published as the named artifacts `image-digest`
   and `image-digest-contract` with `if: always()`, so a job that fails
   after the registry retained a digest still carries the handoff the
-  future `secure`-stage port will download by name and load with
-  `ci/load-contract.sh`.
+  secure workflow downloads by name and loads with `ci/load-contract.sh`
+  (measured 2026-12-09).
+- **The secure stage: in-run twins, the evidence chain, the promotion.**
+  The secure workflow mirrors the GitLab secure template's ten jobs
+  (`cbom-repo`, `cbom-image`, `cbom-merge-prepare` → `cbom-merge`,
+  `supply-chain-sbom`, `supply-chain-vex-prepare` → `supply-chain-vex`,
+  `supply-chain-sign-prepare` → `supply-chain-sign`, `docker-promote`) over
+  the identical committed commands, and redeclares the cross-stage
+  producers as in-run twins (the package workflow's documented deviation
+  generalized): `docker-build` (the byte-identical twin of the package
+  job), `grype-db` (the prefetch twin, restore-only), and the four
+  analysis pairs (`sast-prepare` + `sast`, `secrets-prepare` + `secrets`,
+  `sca-prepare` + `sca`, `iac-prepare` + `iac`) — the price of GitHub's
+  run-scoped artifact boundary, since the promotion's in-job audit needs
+  the four analysis SARIFs and the staged digest inside one run. The twins
+  are copies and the copy is enforced: the wiring suite's twin-parity
+  check compares each twin with its standalone counterpart in
+  `package.yml`/`build.yml`/`check.yml` entry for entry, so a drifted copy
+  fails `pnpm test:py`. The staged digest travels by name from the twin's
+  `image-digest`/`image-digest-contract` artifacts, loaded as data by
+  `ci/load-contract.sh` into every image-consuming job; the CBOM, SBOM,
+  matcher and signing documents upload under their own names with
+  `if: always()` — a failing gate keeps its evidence (measured live the
+  same day: the matcher's blocking exit still published its reports) —
+  and the promotion downloads the wrapper's complete audited evidence set
+  by name into `reports/` before the audit runs. The promotion runs as a
+  container job on the pinned skopeo image (entrypoint cleared) and
+  publishes the pushed digest either way. Measured on the first real run
+  (2026-12-09, push event, every job green): theia hosted its container
+  form; the same-run ghcr pull worked with the sibling jobs'
+  `packages: read` token (no one-time package setting); Cosign's four
+  attestation pushes and the digest signature succeeded with the per-job
+  workflow token; and the promotion's copy published the commit-SHA tag
+  with the retained digest matching the staged one.
 - **SARIF evidence.** `secrets` publishes `reports/kingfisher.sarif`, `iac`
   publishes `reports/trivy-iac.sarif`, `sast` publishes
   `reports/semgrep.sarif`, and `sca` publishes `reports/grype-sca.json` and
   `reports/grype-sca.sarif` as artifacts with `if: always()`, so a blocking
-  verdict still carries its evidence.
+  verdict still carries its evidence. In the secure workflow the same
+  always-publish covers the CBOM documents, the SBOM set, the matcher's
+  reports, the signing evidence (the public key and the four attestation
+  bundles) and the pushed digest, each under its own name.
 
 ### Refreshing the GitHub adapter's pins
 
@@ -726,15 +775,15 @@ patterns are measured on real runs.
   it, and let the hooks and one real run re-prove the workflow
   (`mise exec -- check-jsonschema --builtin-schema vendor.github-workflows
   .github/workflows/check.yml`, the same command for
-  `.github/workflows/build.yml` and `.github/workflows/package.yml`, then
-  `pnpm test:py`).
-- **Image digests now live in four places.** A digest refresh (see
+  `.github/workflows/build.yml`, `.github/workflows/package.yml` and
+  `.github/workflows/secure.yml`, then `pnpm test:py`).
+- **Image digests now live in five places.** A digest refresh (see
   "Refreshing a pinned image digest") updates `ci/tool-images.env` (the
   single source), the GitLab root `variables:` block, and the job image
-  references of the three GitHub workflows — `check.yml`, `build.yml` and
-  `package.yml` (their containers and runtime invocations) — in one
-  reviewable change; all three adapters' wiring suites fail until
-  everything matches the pinned file.
+  references of the four GitHub workflows — `check.yml`, `build.yml`,
+  `package.yml` and `secure.yml` (their containers and runtime
+  invocations) — in one reviewable change; all four adapters' wiring
+  suites fail until everything matches the pinned file.
 - The workflow is schema-checked in `pre-commit` (staged
   `.github/workflows/*.yml` against the vendored `vendor.github-workflows`
   builtin, the same pinned `check-jsonschema`), so a malformed workflow is
@@ -1195,12 +1244,18 @@ by the digest guard (`PYTHONPATH=ci python3 -m gates.check_digests`, the
    `CBOMKIT_THEIA_IMAGE`, the host of the `cbom-image` job), or every job
    `image:` line in `.gitlab-ci.yml`
    that reuses the Node build image — and commit the change for review.
-   Every digest is now declared in four places and they must move
+   Every digest is now declared in five places and they must move
    together: the pinned file `ci/tool-images.env` (the single source),
    the GitLab root `variables:` block, and the job image references of
-   the three GitHub workflows, `check.yml`, `build.yml` and `package.yml`
-   (their containers and runtime invocations) — all three adapters'
-   wiring suites fail until everything matches the pinned file.
+   the four GitHub workflows, `check.yml`, `build.yml`, `package.yml`
+   and `secure.yml` (their containers and runtime invocations) — all
+   four adapters' wiring suites fail until everything matches the pinned
+   file. For quay.io images, measure the registry's rebuild behavior
+   first: the `skopeo/stable` stream rebuilds its tags — including the
+   versioned ones — and garbage-collects the previously pinned manifests
+   (measured twice, 2026-12-08 and 2026-12-09, the runner's pull 404ing
+   each time); re-resolving the digest is the refresh, and the recurring
+   pattern is recorded in `ci/tool-images.env`.
    A supply-chain tool version bump is the same kind of reviewable change:
    bump the version in `ci/tool-versions.list` (`SYFT_VERSION`,
    `GRYPE_VERSION`, `COSIGN_VERSION` or `CDXGEN_CBOM_VERSION`; the

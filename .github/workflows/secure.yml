@@ -52,13 +52,34 @@
 # the jobs whose image can host the job shell (cbom-image on the pinned
 # theia image, docker-promote on the pinned skopeo image) run as
 # container: jobs with the entrypoint cleared (the iac job's trivy
-# precedent). The one platform fact the first real run must still measure
-# is whether theia hosts the container form; the runtime fallback is the
-# documented alternative if the runner refuses. The Alpine containers run
-# as root (the GitLab jobs' user): the installers preinstall the tools
-# into /usr/local/bin, and install-cbom.sh apk-adds the C++ runtime the
-# caxa-packaged cbom binary dynamically links — both need the container's
-# root; the runner's uid form would refuse.
+# precedent). The Alpine containers run as root (the GitLab jobs' user):
+# the installers preinstall the tools into /usr/local/bin, and
+# install-cbom.sh apk-adds the C++ runtime the caxa-packaged cbom binary
+# dynamically links — both need the container's root; the runner's uid
+# form would refuse.
+#
+# Measured on the first real run (2026-12-09, push event, every job green):
+#   - cbom-image's container form: the pinned theia image hosted the job
+#     container with the entrypoint cleared (the trivy precedent held) —
+#     the runtime fallback never needed.
+#   - The same-run ghcr pull: the pulling jobs (cbom-image,
+#     supply-chain-sbom) pulled the package the docker-build twin pushed
+#     seconds earlier with their sibling jobs' packages: read token — no
+#     one-time package setting was needed.
+#   - Cosign's registry writes: the sign driver's four attestation pushes
+#     and the digest signature succeeded with the per-job workflow token
+#     (packages: write at job level).
+#   - The promotion copy: docker-promote's registry-to-registry skopeo
+#     copy published the immutable commit-SHA tag, the retained digest
+#     matching the staged one (the digest refreshed 2026-12-09 after
+#     quay's second rebuild-and-GC of the pinned manifest — see
+#     ci/tool-images.env).
+#   - The blocking verdict measured earlier the same day (before the
+#     three libc6 VEX statements landed): the matcher exited its blocking
+#     code on a HIGH finding with no committed justification, the run
+#     failed, and the matcher's reports (grype.json, grype.cdx.json,
+#     grype.sarif) were still published — the evidence-even-on-failure
+#     contract observed live.
 #
 # Contracts, documents, and the digest travel as named artifacts loaded
 # as data by ci/load-contract.sh (design D5): the image chain consumes
@@ -598,17 +619,16 @@ jobs:
   # the staged image **by digest** from the registry — certificates,
   # keys/secrets, OpenSSL configuration — into reports/cbom.image.cdx.json.
   # The job runs as a container: job on the pinned theia image, entrypoint
-  # cleared (the iac twin's trivy precedent; the first real run must
-  # measure whether theia hosts this form — the runtime fallback is the
-  # documented alternative, the wrappers untouched either way). The tool
-  # path is a fact of the pinned image (the image's entrypoint, off the
-  # shell's PATH), pinned as a job variable the wrapper consumes
-  # fail-closed. The staged digest is loaded as data from the docker-build
-  # twin's contract artifact; the job pulls the staged image, so it grants
-  # itself packages: read at job level (design D2). Theia logs its failure
-  # and exits 0, so the wrapper never trusts the exit code: the
-  # fresh-output check fails closed on a missing or empty document. The
-  # document is published even on failure.
+  # cleared (the iac twin's trivy precedent; measured on the first real
+  # run, 2026-12-09: theia hosted the container form — the runtime
+  # fallback never needed). The tool path is a fact of the pinned image
+  # (the image's entrypoint, off the shell's PATH), pinned as a job
+  # variable the wrapper consumes fail-closed. The staged digest is loaded
+  # as data from the docker-build twin's contract artifact; the job pulls
+  # the staged image, so it grants itself packages: read at job level
+  # (design D2). Theia logs its failure and exits 0, so the wrapper never
+  # trusts the exit code: the fresh-output check fails closed on a missing
+  # or empty document. The document is published even on failure.
   cbom-image:
     runs-on: ubuntu-24.04
     permissions:

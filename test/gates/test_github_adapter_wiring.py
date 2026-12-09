@@ -1408,8 +1408,9 @@ SECURE_WORKFLOW = WorkflowDescriptor(
     # The pinned image each container-hosted job runs (the GitLab template's
     # image per job; design D3): the literal reference, since the platform
     # rejects the env context in jobs.<id>.container.image. The theia and
-    # skopeo images host their jobs (the iac job's trivy precedent); the
-    # first real run must still measure whether theia accepts the form.
+    # skopeo images host their jobs (the iac job's trivy precedent;
+    # measured on the first real run, 2026-12-09: theia accepted the
+    # container form).
     container_images={
         "sast-prepare": "PYTHON_IMAGE",
         "secrets-prepare": "PYTHON_IMAGE",
