@@ -158,6 +158,45 @@
       "justification": "vulnerable_code_not_in_execute_path",
       "timestamp": "2026-12-02T00:00:00Z",
       "detail": "libstdc++ issue: calling the erase_if family on a binary-heap priority queue reallocates storage without updating the library's internal entry pointer, causing a use-after-free that an attacker able to trigger the operation can turn into a crash or memory corruption. Reachable only from C++ application code calling that container operation. The product is the demo-pipeline image: its runtime executes no C++ application code — the product is TypeScript running on Node 26, and the image's only native binary is Node itself, which never invokes the libstdc++ priority-queue erase operation on attacker-controlled data, so the vulnerable entry point is never called. The listed packages ship with the Debian 13 base (gcc-14 14.2.0-19) and this statement is re-reviewed on every base-image digest bump."
+    },
+    {
+      "vulnerability": { "name": "CVE-2026-136270" },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libc6@2.41-12%2Bdeb13u5?arch=amd64&distro=debian-13.8"
+        },
+        { "@id": "pkg:deb/debian/libc6" }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "timestamp": "2026-12-09T00:00:00Z",
+      "detail": "GNU C Library setuid-environment issue: the OUTPUT_CHARSET environment variable is not sanitized and is passed to AT_SECURE (setuid/setgid) programs, so an attacker who can set that variable in the environment of a privileged program can influence its behavior up to privilege escalation. Reachable only from programs running with elevated privileges launched with an attacker-controlled environment. The product is the demo-pipeline image: its runtime is Node 26 executing JavaScript as a single non-root process; the image runs no setuid/setgid programs (no su/sudo — the entrypoint is the node process itself), and the process environment is fixed by the orchestrator, never attacker-controlled, so the vulnerable path is never executed. This statement applies to the shipped version (glibc 2.41-12+deb13u5, fixed in 2.41-12+deb13u6) and is re-reviewed on every base-image digest bump."
+    },
+    {
+      "vulnerability": { "name": "CVE-2026-146837" },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libc6@2.41-12%2Bdeb13u5?arch=amd64&distro=debian-13.8"
+        },
+        { "@id": "pkg:deb/debian/libc6" }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "timestamp": "2026-12-09T00:00:00Z",
+      "detail": "GNU C Library gettext issue: catopen() accepts LANG environment variable entries containing '/' or '..' for non-AT_SECURE programs, letting an attacker who can set LANG load a crafted message catalog (.mo file) from an arbitrary filesystem path, with undefined behavior up to arbitrary code execution under the program's privileges. Reachable only from a program that calls the catopen family with an attacker-controlled LANG. The product is the demo-pipeline image: its runtime is Node 26 executing JavaScript; the application never calls glibc's gettext/catopen functions and loads no message catalog, and nothing sets LANG — the container runs a single non-root process whose environment is fixed by the orchestrator. The mechanism is the sibling of CVE-2026-84243 (the LANGUAGE variant, already justified); no fixed glibc version is published yet. This statement applies to the shipped version (glibc 2.41-12+deb13u5) and is re-reviewed on every base-image digest bump."
+    },
+    {
+      "vulnerability": { "name": "CVE-2026-146838" },
+      "products": [
+        {
+          "@id": "pkg:deb/debian/libc6@2.41-12%2Bdeb13u5?arch=amd64&distro=debian-13.8"
+        },
+        { "@id": "pkg:deb/debian/libc6" }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "timestamp": "2026-12-09T00:00:00Z",
+      "detail": "GNU C Library wide-character conversion issue: MB_CUR_MAX is incorrectly reported as 1 for the CP1255 character set, so calling wcrtomb()/wcsrtombs() under a locale that uses CP1255 can overflow an output buffer sized with MB_CUR_MAX; CP1255 is used only by the yi_US locale (CP1258 is supported by no locale), and exploitation requires attacker control of the converted input. Reachable only from application code that performs wide-to-multibyte conversions through glibc under the affected locale. The product is the demo-pipeline image: its runtime is Node 26 executing JavaScript under the C.UTF-8 locale; the application performs no wide-character conversion through glibc and never selects CP1255/CP1258 or the yi_US locale, so the vulnerable path is never executed. No fixed glibc version is published yet. This statement applies to the shipped version (glibc 2.41-12+deb13u5) and is re-reviewed on every base-image digest bump."
     }
   ]
 }
