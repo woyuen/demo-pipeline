@@ -229,17 +229,21 @@ digest-pinned container images declared in the single repository file
 sha256 digest. The SBOM, VEX and signing tools are not images: their release
 versions SHALL be pinned in the single repository file `ci/tool-versions.list`
 and installed at job start from checksum-verified releases onto the pinned
-base image. The installers MAY take a release tarball from the pipeline's
-project cache (keyed by the tool version) to avoid re-downloading it, but
-SHALL fetch the release's published checksums file fresh on every run and
-verify the tarball against it before use: a missing or failing checksum
-fetch, or a checksum mismatch against a cached tarball, SHALL fail closed
-exactly as a failed download does, naming the tool. The Python gate jobs
-SHALL run in a digest-pinned Python image (`PYTHON_IMAGE`) declared in the
-same file; the local interpreter is pinned through mise and the project
-virtualenv holds only the pinned dev tooling. No image digest literal may
-appear in a script, hook definition or package script; the Semgrep rules
-digest lives only in the Semgrep rules configuration.
+base image. The promotion tool is not an image either: regctl's release
+version and the committed sha256 digest of its release asset SHALL be pinned
+in the same file and installed at job start by `ci/install-regctl.sh` — the
+release publishes no checksums sidecar, so the integrity pin is the
+committed digest, verified in-repo and never fetched at runtime. The
+installers MAY take a release tarball from the pipeline's project cache
+(keyed by the tool version) to avoid re-downloading it, but SHALL verify the
+tarball against its fresh checksums file or the committed digest before use:
+a missing or failing verification, or a mismatch against a cached tarball,
+SHALL fail closed exactly as a failed download does, naming the tool. The
+Python gate jobs SHALL run in a digest-pinned Python image (`PYTHON_IMAGE`)
+declared in the same file; the local interpreter is pinned through mise and
+the project virtualenv holds only the pinned dev tooling. No image digest
+literal may appear in a script, hook definition or package script; the
+Semgrep rules digest lives only in the Semgrep rules configuration.
 
 #### Scenario: Single source of image identity
 - **WHEN** CI runs a scanner
@@ -257,9 +261,13 @@ digest lives only in the Semgrep rules configuration.
 - **WHEN** the static analysis scanner scans during a hook
 - **THEN** it scans with the rule groups declared in the Semgrep rules configuration, downloaded from the official semgrep-rules repository at the recorded digest (cache at most 3 days old, shared between developer and CI), and sends no source code off the machine
 
-#### Scenario: SBOM and signing tools are pinned
+#### Scenario: SBOM, signing and promotion tools are pinned
 - **WHEN** the pinned version file is inspected
-- **THEN** it contains `SYFT_VERSION`, `GRYPE_VERSION` and `COSIGN_VERSION`, and the supply-chain jobs install the tools at job start from those releases, verified against each release's published checksums file, on the pinned base image
+- **THEN** it contains `SYFT_VERSION`, `GRYPE_VERSION`, `COSIGN_VERSION`, and `REGCTL_VERSION` with `REGCTL_SHA256`, the supply-chain jobs install their tools at job start from those releases (the checksum-verified ones against each release's published checksums file, regctl against the committed asset digest), on the pinned base image
+
+#### Scenario: The regctl release asset is verified before use
+- **WHEN** `ci/install-regctl.sh` finds the release asset in the project cache or downloads it
+- **THEN** it verifies the asset against the committed `REGCTL_SHA256` digest before anything is installed, and a missing asset, a failed verification or a mismatch exits non-zero naming the tool and installs nothing
 
 #### Scenario: A cached tarball is verified before use
 - **WHEN** an installer finds a release tarball in the project cache and fetches the release's published checksums file
@@ -448,19 +456,23 @@ floating tag SHALL fail the gate.
 
 ### Requirement: Images referenced through variables
 
-Every `image:` the pipeline pulls SHALL come from a variable defined once in
-the root `variables:` block, whose value is the digest-pinned reference in
-`ci/tool-images.env` (`NODE_IMAGE`, `SEMGREP_IMAGE`, `KINGFISHER_IMAGE`,
-`SKOPEO_IMAGE`, `PYTHON_IMAGE`). Defining the reference once avoids
-repeating the digest across job modules.
+The pipeline YAML files SHALL reference tool images only through the root
+variables block, whose values `ci/tool-images.env` pins as tag plus
+sha256 digest (`SEMGREP_IMAGE`, `KINGFISHER_IMAGE`, `TRIVY_IMAGE`,
+`BUILDAH_IMAGE`,
+`SKOPEO_IMAGE`-less since the promotion tool became a release binary,
+`PYTHON_IMAGE`). Defining the reference once avoids
+drift between the workflow files and the pinned identities; the promotion
+job's hosting image is the pinned `ALPINE_IMAGE`, the same base the
+supply-chain jobs run their tools on.
 
 #### Scenario: Module references the root variable
 - **WHEN** a module declares `image: $NODE_IMAGE` and the root defines it
 - **THEN** the job runs with the pinned reference
 
-#### Scenario: The promotion's image is a root variable
-- **WHEN** the promotion job runs
-- **THEN** its image comes from the root `SKOPEO_IMAGE` variable, whose value `ci/tool-images.env` pins as tag plus sha256 digest
+#### Scenario: Promotion hosting uses the supply-chain base
+- **WHEN** the promotion job's image configuration is inspected in either adapter
+- **THEN** it references the pinned `ALPINE_IMAGE` base — through the runtime fallback invocation chained with the installer and the wrapper — and no `SKOPEO_IMAGE` variable exists in the root variables block or the pinned image file
 
 ### Requirement: Modular pipeline includes
 The pipeline SHALL be split into a root `.gitlab-ci.yml` (stages, image
@@ -869,9 +881,11 @@ that same digest, and promote it to `<registry image path>:<commit SHA>` only
 when the supply-chain step passed. The promotion job SHALL audit the
 complete evidence set in the same job — before the copy — and SHALL copy
 the staged manifest **by digest** to the commit tag in a single
-registry-to-registry transfer, publishing the same manifest, and SHALL
-fail closed, naming both digests, when the digest the registry retains for
-the promoted tag differs from the staged digest.
+registry-to-registry transfer performed by the release-pinned regctl binary
+(installed at job start from `ci/install-regctl.sh`, the version and the
+committed asset digest pinned in `ci/tool-versions.list`), publishing the
+same manifest, and SHALL fail closed, naming both digests, when the digest
+the registry retains for the promoted tag differs from the staged digest.
 
 #### Scenario: Clean scan allows the promotion
 - **WHEN** the supply-chain matcher finds nothing at or above the blocking severity for the staged digest and the supply-chain step succeeded
@@ -892,6 +906,10 @@ the promoted tag differs from the staged digest.
 #### Scenario: The promoted image is the scanned image
 - **WHEN** the promotion job copies the image
 - **THEN** the copy source is the staged manifest addressed **by digest**, so a staging tag moved by a concurrent pipeline cannot change which manifest is promoted
+
+#### Scenario: The promotion tool is pinned by release, not by image
+- **WHEN** the promotion job's tool installation is inspected
+- **THEN** regctl comes from `ci/install-regctl.sh` at the version and the committed asset digest pinned in `ci/tool-versions.list`, the cached release asset is verified against that committed digest before installation, and no skopeo image pin exists anywhere in the repository
 
 #### Scenario: Nothing is published from a failed build
 - **WHEN** the build or staging push fails
