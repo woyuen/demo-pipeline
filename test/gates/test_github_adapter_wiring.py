@@ -1541,6 +1541,7 @@ SECURE_WORKFLOW = WorkflowDescriptor(
                 "--env CI_REGISTRY_USER",
                 "--env CI_REGISTRY_PASSWORD",
                 "--env CI_COMMIT_SHA",
+                "--env IMAGE_DIGEST",
                 "--env TARBALL_CACHE_DIR=.tarball-cache",
             ),
             script="ci/install-regctl.sh && ci/run-docker-promote.sh",
