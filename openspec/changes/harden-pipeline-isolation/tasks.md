@@ -27,8 +27,8 @@
 
 ## 5. Integration verification
 
-- [ ] 5.1 Run the full local emulation over the hardened adapters, including the new governance job and the network declarations. Verify with `pnpm ci:local` exiting 0.
-- [ ] 5.2 Run the whole command surface on the final tree. Verify with `pnpm lint && pnpm lint:py && pnpm typecheck && pnpm test && pnpm test:py && pnpm build` all green.
+- [x] 5.1 Run the full local emulation over the hardened adapters, including the new governance job and the network declarations. Verify with `pnpm ci:local` exiting 0.
+- [x] 5.2 Run the whole command surface on the final tree. Verify with `pnpm lint && pnpm lint:py && pnpm typecheck && pnpm test && pnpm test:py && pnpm build` all green.
 
 ## Workflow follow-up
 
