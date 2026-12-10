@@ -56,7 +56,12 @@ fi
 
 # The in-job evidence audit (the merged promotion pair): before the copy,
 # every expected report must exist and be non-empty, and the digest the
-# build recorded must equal the digest the scan consumed.
+# build recorded must equal the digest the scan consumed. The key's bundle
+# evidence is audited like every document: the key's publication moved into
+# the sign driver (a fifth attestation, signed by the key itself — the
+# proven cosign path; the GitLab registry's media-type allowlist rejected
+# the regctl artifact route twice, measured 2026-12-10), and the registry
+# holds it before this job starts (the needs: edge).
 evidence_reports="\
 reports/semgrep.sarif \
 reports/kingfisher.sarif \
@@ -71,6 +76,7 @@ reports/grype.sarif \
 reports/vex.openvex.json \
 reports/cbom.cdx.json \
 reports/cosign.pub \
+reports/cosign-key.bundle.json \
 reports/cosign-sbom-spdx.bundle.json \
 reports/cosign-sbom-cdx.bundle.json \
 reports/cosign-vex.bundle.json \
@@ -91,12 +97,12 @@ fi
 
 published="$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA"
 staged="$CI_REGISTRY_IMAGE@$IMAGE_DIGEST"
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
 
 # Authenticate with the ephemeral per-job credentials: the password reaches
 # regctl on standard input and lands only in this job's local regctl
-# configuration (the ephemeral temp directory, removed on exit).
+# configuration (an ephemeral temp directory, removed on exit).
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
 # The TLS mode of the endpoint is the local emulation's declared
 # accommodation (the buildah insecure-registries conf's regctl twin,
 # measured 2026-12-10: regctl refuses a plain-HTTP loopback registry with
@@ -116,65 +122,6 @@ if ! printf '%s' "$CI_REGISTRY_PASSWORD" | regctl registry login "$CI_REGISTRY" 
   echo "promote: registry authentication failed for '$CI_REGISTRY'" >&2
   exit 1
 fi
-
-# The verification key publication (prune-transient-artifacts, design
-# D4): the promotion — the pipeline's only publisher — pushes the audited
-# public key into the same registry as an OCI artifact whose subject is
-# the staged digest, before the copy, so no `<commit SHA>` tag is ever
-# published without its verification key in the registry. The verification
-# of the registry's signature and attestations then depends on no CI
-# artifact: the key is retrievable with registry credentials alone, for as
-# long as the registry holds the image.
-# Source-level verification, recorded (regctl 0.12.0,
-# cmd/regctl/artifact.go of the pinned release):
-#   - `artifact put` (alias `push`) takes `--artifact-type`, `--file` and
-#     `--subject`; with no positional reference the artifact manifest is
-#     pushed by digest into the subject's repository, and the subject
-#     descriptor is resolved through a manifest head (require-digest) on
-#     the staged digest reference;
-#   - `artifact get --subject <ref> --filter-artifact-type <type>`
-#     resolves the referrer by artifact type and writes the artifact's
-#     layer content to standard output.
-# The subject linkage is the durable proof of identity: the key artifact
-# attaches to the digest the scan consumed, not to a mutable tag.
-# The layer's media type is a registry-allowlisted standard type (measured
-# 2026-12-10: the GitLab Container Registry validates every media type in a
-# manifest against its list and rejected the custom artifact type carried
-# on the layer — MANIFEST_INVALID, unknown media type — while the
-# manifest's artifactType field is not the blocker: the CBOM attestation's
-# custom URI type passed the same registry). The key's identity stays the
-# artifact type; the layer's label is transport — the fetched-back bytes
-# are the key, byte for byte, whatever the label.
-KEY_ARTIFACT_TYPE="application/vnd.demo-pipeline.cosign.pub"
-KEY_LAYER_MEDIA_TYPE="application/vnd.oci.image.layer.v1.tar+gzip"
-if ! regctl artifact put \
-  --artifact-type "$KEY_ARTIFACT_TYPE" \
-  --file-media-type "$KEY_LAYER_MEDIA_TYPE" \
-  --file reports/cosign.pub \
-  --subject "$staged"; then
-  echo "promote: pushing the verification key (reports/cosign.pub, subject $staged) failed" >&2
-  exit 1
-fi
-
-# The fresh-output check the promotion already applies to the retained
-# digest, applied to the key: fetch the key artifact back and compare it
-# byte for byte with the audited key; a missing, empty, or differing fetch
-# exits non-zero before the copy.
-if ! regctl artifact get \
-  --subject "$staged" \
-  --filter-artifact-type "$KEY_ARTIFACT_TYPE" >"$tmp/key-fetched"; then
-  echo "promote: fetching the verification key back from '$staged' failed" >&2
-  exit 1
-fi
-if [ ! -s "$tmp/key-fetched" ]; then
-  echo "promote: the fetched verification key is empty" >&2
-  exit 1
-fi
-if ! cmp -s reports/cosign.pub "$tmp/key-fetched"; then
-  echo "promote: the fetched verification key differs from the audited reports/cosign.pub" >&2
-  exit 1
-fi
-echo "promote: verification key published and verified (subject $staged)"
 
 # One registry-to-registry copy: the source is the staged digest, so a
 # staging tag moved by a concurrent pipeline cannot change what is promoted.
