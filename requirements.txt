@@ -4,6 +4,6 @@
 # gate development" bootstrap (mise python + a project .venv).
 pytest==9.2.0
 ruff==0.17.6
-# The Semgrep rule-set filter (ci/gates/semgrep_rules.py) parses the upstream
+# The Semgrep rule-set filter (ci/common/gates/semgrep_rules.py) parses the upstream
 # YAML rules; exact-pinned like pytest and ruff, scanned by the SCA gate.
 PyYAML==6.0.3

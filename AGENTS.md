@@ -23,12 +23,14 @@ the pipeline, its gates, and the security behaviors they prove are the deliverab
   `ruff`, or other tools directly, locally, in hooks, or in CI.
 - Never bypass hooks (`--no-verify`), disable a rule, or skip a scan to get green.
 - Gate logic (input validation, report parsing, verdicts, cross-checks) lives
-  in the stdlib-only Python package `ci/gates/`; every gate preparation fails
+  in the stdlib-only Python package `ci/common/gates/`; every gate preparation fails
   closed, naming what is missing, and writes its contract as a dotenv
   artifact consumed by the execution job. Shell survives only as thin,
-  uniform execution wrappers under `ci/` (`run-*.sh`, the installers, the
-  database prefetches); provider YAML only wires them together. Gate tests
-  are hermetic under pytest (`test/gates/`); the Python is linted by ruff
+  uniform execution wrappers under `ci/common/wrappers/` (the `run-*.sh`
+  family, the Python-tooling helpers) with the installers under
+  `ci/common/tools/` and the database prefetch beside them; provider YAML
+  only wires them together. Gate tests
+  are hermetic under pytest (`ci/common/gates/tests/`); the Python is linted by ruff
   chained into `pnpm lint:py`.
 - Documented exception (user decision 2026-12-02, second measure; the
   trivial image-flow pairs merged in the pipeline-duration-optimization
@@ -41,6 +43,12 @@ the pipeline, its gates, and the security behaviors they prove are the deliverab
   pytest, and every non-trivial preparation (parsing, argv computation,
   cross-checks) stays Python on `PYTHON_IMAGE`.
 - All code, comments, commits, and OpenSpec artifacts are written in English.
+- Commits follow the Conventional Commits specification: `type(scope):
+  summary in the imperative mood`. Types: `feat`, `fix`, `docs`, `test`,
+  `refactor`, `chore`, `ci`, `build`, `perf`; the scope names the touched
+  area (`promotion`, `sast`, `gates`, `gitlab`, `github`, `cache`, …);
+  a breaking change carries `!`; the body explains the why and, when a
+  platform fact motivated the change, names its measurement and date.
 
 ## Communication
 

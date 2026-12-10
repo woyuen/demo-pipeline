@@ -82,12 +82,12 @@
     { "action": "tool.use", "resource": "edit:*.env.template", "effect": "allow" },
     { "action": "tool.use", "resource": "read:*test*/fixtures/*", "effect": "allow" },
     { "action": "tool.use", "resource": "read:*/*.env.test", "effect": "allow" },
-    // ci/tool-images.env is the single source of scanner image identity: it
+    // ci/common/tools/tool-images.env is the single source of scanner image identity: it
     // holds public image digests (tag@sha256:...), never credential material.
-    { "action": "tool.use", "resource": "read:ci/tool-images.env", "effect": "allow" },
-    { "action": "tool.use", "resource": "edit:ci/tool-images.env", "effect": "allow" },
-    { "action": "tool.use", "resource": "shell:cat ci/tool-images.env", "effect": "allow" },
-    { "action": "tool.use", "resource": "shell:* ci/tool-images.env", "effect": "allow" },
+    { "action": "tool.use", "resource": "read:ci/common/tools/tool-images.env", "effect": "allow" },
+    { "action": "tool.use", "resource": "edit:ci/common/tools/tool-images.env", "effect": "allow" },
+    { "action": "tool.use", "resource": "shell:cat ci/common/tools/tool-images.env", "effect": "allow" },
+    { "action": "tool.use", "resource": "shell:* ci/common/tools/tool-images.env", "effect": "allow" },
 
     // --- Outside the workspace: only the usual working areas are reachable ------
     { "action": "tool.use", "resource": "external_directory:*", "effect": "deny" },
@@ -208,8 +208,8 @@
     { "action": "shell", "resource": "printf *", "effect": "allow" },
     { "action": "shell", "resource": "kill *", "effect": "allow" },
     { "action": "shell", "resource": "mise *", "effect": "allow" },
-    { "action": "shell", "resource": "ci/*.sh", "effect": "allow" },
-    { "action": "shell", "resource": "ci/*.sh *", "effect": "allow" },
+    { "action": "shell", "resource": "ci/**/*.sh", "effect": "allow" },
+    { "action": "shell", "resource": "ci/**/*.sh *", "effect": "allow" },
     { "action": "shell", "resource": "xargs *", "effect": "allow" },
     { "action": "shell", "resource": "bash -c *", "effect": "allow" },
     { "action": "shell", "resource": "sh -c *", "effect": "allow" },

@@ -25,26 +25,28 @@
 # producer wrote no contract, and its consumers never run); the consumers
 # restore the exact key with no restore-keys fallback; a restore miss
 # fails closed through the preparations' own contract validation. The
-# cross-run shared caches (the 18-hour database window, the release
+# cross-run shared caches (the 24-hour database window, the release
 # tarballs) keep their semantic keys.
 #
-# Least privilege: contents: read at workflow level; the job-level
-# exceptions are the registry writes (docker-build, supply-chain-sign) and
-# the image pulls (cbom-image, supply-chain-sbom). No repository secret:
-# the registry password is the per-job workflow token, minted for the job
-# and revoked at job end. Every action is pinned by full commit SHA.
+# Least privilege: the workflow-level default is the empty map (nothing
+# inherited — every job declares its exact grant from the committed grants
+# map, ci/common/gates/job-grants.map, enforced by the governance gate); the
+# registry writes (docker-build, supply-chain-sign) and the image pulls
+# (cbom-image, supply-chain-sbom) declare their packages scopes at job level.
+# No repository secret: the registry password is the per-job workflow token,
+# minted for the job and revoked at job end. Every action is a committed
+# allowlist entry at its pinned identity (ci/common/gates/action-allowlist.list).
 name: supply-chain
 
 on:
   workflow_call:
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   # Grype vulnerability-database prefetch (the GitLab check template's
-  # design D6): downloads the database once per 18-hour window into
-  # .grypedb/ and shares it across runs through the shared cache; the
+  # design D6): downloads the database once per 24-hour window into
+  # ci/cache/grypedb/ and shares it across runs through the shared cache; the
   # database it produced — with the GRYPE_DB_OK verification contract it
   # writes beside the same verification — travels to this run's consumers
   # as the per-run handoff entry (design D5). The pinned Alpine base is
@@ -59,42 +61,44 @@ jobs:
   # publishes no contract, and the handoff save only runs on success.
   grype-db:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       # The cross-run shared caches: the grype release tarball keyed on the
-      # tool version file, and the database under the shared 18-hour key
+      # tool version file, and the database under the shared 24-hour key
       # (the prefix fallback is the shared window's own semantics — a stale
       # shared entry is refreshed by the committed script).
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: .tarball-cache
-          key: grype-release-${{ hashFiles('ci/tool-versions.list') }}
+          path: ci/cache/tarball-cache
+          key: grype-release-${{ hashFiles('ci/common/tools/tool-versions.list') }}
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: .grypedb
+          path: ci/cache/grypedb
           key: grype-db
           restore-keys: grype-db
       - name: Prefetch the Grype vulnerability database in the pinned image
         uses: ./.github/actions/image-run
         with:
           image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
-          script: ci/install-grype.sh && ci/grype-db.sh
-          mounts: reports .grypedb .tarball-cache
-          writable-bin: .grype-bin
+          script: ci/common/tools/install-grype.sh && ci/common/wrappers/grype-db.sh
+          mounts: reports ci/cache/grypedb ci/cache/tarball-cache
+          writable-bin: ci/cache/grype-bin
           user: runner
-          envs: GRYPE_DB_CACHE_DIR=.grypedb TARBALL_CACHE_DIR=.tarball-cache
+          envs: GRYPE_DB_CACHE_DIR=ci/cache/grypedb TARBALL_CACHE_DIR=ci/cache/tarball-cache
       # The run's handoff artifacts (design D5): the database and its
       # verification contract travel as run-scoped artifacts — the
       # transport measured green (2026-12-09); the platform's cache
       # service carries a saved entry only to the next run, so it is used
-      # only between runs (the shared 18-hour entry above).
+      # only between runs (the shared 24-hour entry above).
       - name: Publish the prefetched database for this run's consumers
         uses: ./.github/actions/publish
         with:
           name: grype-db
-          path: .grypedb
+          path: ci/cache/grypedb
           if-no-files-found: error
           retention: "1"
           include-hidden: "true"
@@ -140,7 +144,7 @@ jobs:
         uses: ./.github/actions/image-run
         with:
           image: quay.io/buildah/stable:v1.41.5@sha256:37fa3027bd4b1d76a0001c6bb7349b63c48ebbaee8fa5f47e6097f5e88f6447c
-          script: ci/run-docker-build.sh
+          script: ci/common/wrappers/run-docker-build.sh
           mounts: reports
           security: unconfined
           envs: >-
@@ -164,10 +168,12 @@ jobs:
   # Python image; failure prevents the sca job from running.
   sca-prepare:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     container: python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
     needs: [grype-db]
     env:
-      GRYPE_DB_CACHE_DIR: .grypedb
+      GRYPE_DB_CACHE_DIR: ci/cache/grypedb
       # The justification for dependency findings that block unless a VEX
       # statement covers them: the committed statements name the affected
       # package PURLs. The preparation validates the file and bakes the
@@ -182,13 +188,13 @@ jobs:
         uses: ./.github/actions/fetch
         with:
           name: grype-db
-          path: .grypedb
+          path: ci/cache/grypedb
       - name: Download the prefetch's verification contract
         uses: ./.github/actions/fetch
         with:
           name: grype-db-ok
       - name: Validate the gate's inputs and write its contract
-        run: PYTHONPATH=ci python3 -m gates.sca
+        run: PYTHONPATH=ci/common python3 -m gates.sca
       - name: Publish the contract for this run's consumers
         uses: ./.github/actions/publish
         with:
@@ -211,6 +217,8 @@ jobs:
   # workspace, and the contract variables are passed in by name.
   sca:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     needs: [grype-db, sca-prepare]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -220,24 +228,39 @@ jobs:
         uses: ./.github/actions/fetch
         with:
           name: grype-db
-          path: .grypedb
+          path: ci/cache/grypedb
       - name: Download the preparation's contract
         uses: ./.github/actions/fetch
         with:
           name: sca-contract
       - name: Load the preparation's contract as data
-        run: ci/load-contract.sh reports/sca.env
+        run: .github/scripts/load-contract.sh reports/sca.env
+      # The provision step (design D1 of harden-pipeline-isolation): the
+      # Grype installer — the fetch the scan must not carry — runs
+      # networked, installing the release binary into the mounted bin
+      # directory (warm after the first run of a version).
+      - name: Provision Grype in the pinned image
+        uses: ./.github/actions/image-run
+        with:
+          image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+          script: ci/common/tools/install-grype.sh
+          mounts: ci/cache/tarball-cache
+          writable-bin: ci/cache/grype-bin
+          user: runner
+          envs: TARBALL_CACHE_DIR=ci/cache/tarball-cache
+      # The isolated scan (design D1 of harden-pipeline-isolation): the
+      # scan consumes the checkout and the run's database artifact — no
+      # network — with `--network none`.
       - name: Grype SCA in the pinned image
         uses: ./.github/actions/image-run
         with:
           image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
-          script: ci/install-grype.sh && ci/run-sca.sh
-          mounts: reports .grypedb .tarball-cache
-          writable-bin: .grype-bin
+          script: ci/common/wrappers/run-sca.sh
+          mounts: reports ci/cache/grypedb
+          writable-bin: ci/cache/grype-bin
           user: runner
-          envs: >-
-            GRYPE_DB_CACHE_DIR=.grypedb TARBALL_CACHE_DIR=.tarball-cache
-            SCA_ARGS SCA_SELECT_CATALOGERS
+          network: none
+          envs: GRYPE_DB_CACHE_DIR=ci/cache/grypedb SCA_ARGS SCA_SELECT_CATALOGERS
       - name: Publish the SCA evidence
         if: always()
         uses: ./.github/actions/publish
@@ -251,23 +274,42 @@ jobs:
   # `cbom` alias catalogues the cryptographic assets of the repository
   # source into reports/cbom.repo.cdx.json. It consumes nothing but the
   # checkout, so it starts at run start. The pinned Alpine base cannot
-  # host the job shell: the image runs through the container runtime,
-  # installer and wrapper chained in one invocation, the workspace mounted
-  # read-only and only the report and tarball-cache directories mounted
-  # read-write over it. The document is published even on failure.
+  # host the job shell: the image runs through the container runtime, the
+  # workspace mounted read-only and only the report and tarball-cache
+  # directories mounted read-write over it. The document is published even
+  # on failure.
+  #
+  # The invocation is split in two (design D1 of harden-pipeline-isolation):
+  # a networked provision step — the cdxgen installer (with its C++ runtime
+  # staging, which lands beside the binary in the mounted bin directory) —
+  # and the isolated scan step, whose `--network none` leaves the scan with
+  # no egress; the scan container carries the runtime libraries by
+  # LD_LIBRARY_PATH (the staged libs in the same mounted bin directory).
   cbom-repo:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Provision cdxgen in the pinned image
+        uses: ./.github/actions/image-run
+        with:
+          image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+          script: ci/common/tools/install-cbom.sh
+          mounts: ci/cache/tarball-cache
+          writable-bin: ci/cache/cbom-bin
+          envs: TARBALL_CACHE_DIR=ci/cache/tarball-cache
       - name: Repository CBOM pass in the pinned image
         uses: ./.github/actions/image-run
         with:
           image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
-          script: ci/install-cbom.sh && ci/run-cbom-repo.sh
-          mounts: reports .tarball-cache
-          envs: TARBALL_CACHE_DIR=.tarball-cache
+          script: ci/common/wrappers/run-cbom-repo.sh
+          mounts: reports
+          writable-bin: ci/cache/cbom-bin
+          network: none
+          envs: LD_LIBRARY_PATH=/usr/local/bin
       - name: Publish the repository CBOM
         if: always()
         uses: ./.github/actions/publish
@@ -315,9 +357,9 @@ jobs:
         with:
           name: image-digest
       - name: Load the staged digest contract as data
-        run: ci/load-contract.sh reports/image.env
+        run: .github/scripts/load-contract.sh reports/image.env
       - name: Image CBOM pass
-        run: ci/run-cbom-image.sh
+        run: ci/common/wrappers/run-cbom-image.sh
       - name: Publish the image CBOM
         if: always()
         uses: ./.github/actions/publish
@@ -336,6 +378,8 @@ jobs:
   # cache.
   cbom-merge-prepare:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     container: python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
     needs: [cbom-repo, cbom-image]
     steps:
@@ -351,7 +395,7 @@ jobs:
         with:
           name: cbom-image
       - name: Validate and merge the CBOM documents, write the contract
-        run: PYTHONPATH=ci python3 -m gates.supply_chain cbom
+        run: PYTHONPATH=ci/common python3 -m gates.supply_chain cbom
       - name: Publish the merged CBOM for this run's consumers
         if: always()
         uses: ./.github/actions/publish
@@ -376,6 +420,8 @@ jobs:
   # the GitHub-only re-upload under a second name is gone.
   cbom-merge:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     needs: [cbom-merge-prepare]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -390,14 +436,38 @@ jobs:
         with:
           name: cbom-contract
       - name: Load the preparation's contract as data
-        run: ci/load-contract.sh reports/supply-chain-cbom.env
+        run: .github/scripts/load-contract.sh reports/supply-chain-cbom.env
+      # The provision step (design D1 of harden-pipeline-isolation): the
+      # cyclonedx-cli installer — the fetch the validation must not carry —
+      # runs networked, installing the binary and its staged runtime
+      # libraries into the mounted bin directory.
+      - name: Provision cyclonedx-cli in the pinned image
+        uses: ./.github/actions/image-run
+        with:
+          image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+          script: ci/common/tools/install-cyclonedx-cli.sh
+          mounts: ci/cache/tarball-cache
+          writable-bin: ci/cache/cbom-bin
+          envs: TARBALL_CACHE_DIR=ci/cache/tarball-cache
+      # The isolated validation (design D1 of harden-pipeline-isolation):
+      # the validation consumes the merged document — no network — with
+      # `--network none`; the staged runtime libraries and the staged ICU
+      # data file ride the bin directory (LD_LIBRARY_PATH and ICU_DATA —
+      # measured on the first hardened run, 2026-12-10: without the data
+      # file the .NET runtime aborts with "Could not load ICU data.
+      # UErrorCode: 2").
       - name: Validate the merged CBOM in the pinned image
         uses: ./.github/actions/image-run
         with:
           image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
-          script: ci/install-cyclonedx-cli.sh && ci/run-cbom-merge.sh
-          mounts: reports .tarball-cache
-          envs: CBOM_VALIDATE_ARGS TARBALL_CACHE_DIR=.tarball-cache
+          script: ci/common/wrappers/run-cbom-merge.sh
+          mounts: reports
+          writable-bin: ci/cache/cbom-bin
+          network: none
+          envs: >-
+            CBOM_VALIDATE_ARGS
+            LD_LIBRARY_PATH=/usr/local/bin
+            ICU_DATA=/usr/local/bin
       - name: Publish the merged CBOM evidence
         if: always()
         uses: ./.github/actions/publish
@@ -437,16 +507,16 @@ jobs:
         with:
           name: image-digest
       - name: Load the staged digest contract as data
-        run: ci/load-contract.sh reports/image.env
+        run: .github/scripts/load-contract.sh reports/image.env
       - name: Syft catalogue of the staged image in the pinned image
         uses: ./.github/actions/image-run
         with:
           image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
-          script: ci/install-syft.sh && ci/run-sbom.sh
-          mounts: reports .tarball-cache
+          script: ci/common/tools/install-syft.sh && ci/common/wrappers/run-sbom.sh
+          mounts: reports ci/cache/tarball-cache
           envs: >-
             IMAGE_DIGEST CI_REGISTRY CI_REGISTRY_IMAGE CI_REGISTRY_USER
-            CI_REGISTRY_PASSWORD TARBALL_CACHE_DIR=.tarball-cache
+            CI_REGISTRY_PASSWORD TARBALL_CACHE_DIR=ci/cache/tarball-cache
       - name: Publish the SBOM evidence
         if: always()
         uses: ./.github/actions/publish
@@ -468,6 +538,8 @@ jobs:
   # restored or downloaded by this preparation's own bytes.
   supply-chain-vex-prepare:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     container: python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
     needs: [docker-build, grype-db, supply-chain-sbom]
     env:
@@ -475,7 +547,7 @@ jobs:
       CI_REGISTRY_IMAGE: ghcr.io/woyuen/demo-pipeline
       CI_REGISTRY_USER: ${{ github.actor }}
       CI_REGISTRY_PASSWORD: ${{ github.token }}
-      GRYPE_DB_CACHE_DIR: .grypedb
+      GRYPE_DB_CACHE_DIR: ci/cache/grypedb
       VEX_FILE: vex/openvex.json
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -485,7 +557,7 @@ jobs:
         uses: ./.github/actions/fetch
         with:
           name: grype-db
-          path: .grypedb
+          path: ci/cache/grypedb
       - name: Download the prefetch's verification contract
         uses: ./.github/actions/fetch
         with:
@@ -495,13 +567,13 @@ jobs:
         with:
           name: image-digest
       - name: Load the staged digest contract as data
-        run: ci/load-contract.sh reports/image.env
+        run: .github/scripts/load-contract.sh reports/image.env
       - name: Download the SBOM evidence
         uses: ./.github/actions/fetch
         with:
           name: sbom
       - name: Validate the gate's inputs and write its contract
-        run: PYTHONPATH=ci python3 -m gates.supply_chain vex
+        run: PYTHONPATH=ci/common python3 -m gates.supply_chain vex
       - name: Publish the contract for this run's consumers
         uses: ./.github/actions/publish
         with:
@@ -520,6 +592,8 @@ jobs:
   # D4), so a blocking verdict keeps its evidence.
   supply-chain-vex:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     needs: [docker-build, grype-db, supply-chain-sbom, supply-chain-vex-prepare]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -529,13 +603,13 @@ jobs:
         uses: ./.github/actions/fetch
         with:
           name: grype-db
-          path: .grypedb
+          path: ci/cache/grypedb
       - name: Download the preparation's contract
         uses: ./.github/actions/fetch
         with:
           name: vex-contract
       - name: Load the preparation's contract as data
-        run: ci/load-contract.sh reports/supply-chain-vex.env
+        run: .github/scripts/load-contract.sh reports/supply-chain-vex.env
       # The matcher consumes the catalogue the sbom job produced, named in
       # the contract's argv: the document must be downloaded by name into
       # this job's workspace too (measured on the first real run,
@@ -545,17 +619,33 @@ jobs:
         uses: ./.github/actions/fetch
         with:
           name: sbom
+      # The provision step (design D1 of harden-pipeline-isolation): the
+      # Grype installer — the fetch the matcher must not carry — runs
+      # networked, installing the release binary into the mounted bin
+      # directory.
+      - name: Provision Grype in the pinned image
+        uses: ./.github/actions/image-run
+        with:
+          image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+          script: ci/common/tools/install-grype.sh
+          mounts: ci/cache/tarball-cache
+          writable-bin: ci/cache/grype-bin
+          user: runner
+          envs: TARBALL_CACHE_DIR=ci/cache/tarball-cache
+      # The isolated matcher (design D1 of harden-pipeline-isolation): the
+      # matcher never contacts the registry — it consumes the catalogue the
+      # sbom job produced and the run's database artifact — so its
+      # invocation runs with `--network none`.
       - name: Grype matcher pass in the pinned image
         uses: ./.github/actions/image-run
         with:
           image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
-          script: ci/install-grype.sh && ci/run-vex.sh
-          mounts: reports .grypedb .tarball-cache
-          writable-bin: .grype-bin
+          script: ci/common/wrappers/run-vex.sh
+          mounts: reports ci/cache/grypedb
+          writable-bin: ci/cache/grype-bin
           user: runner
-          envs: >-
-            GRYPE_DB_CACHE_DIR=.grypedb TARBALL_CACHE_DIR=.tarball-cache
-            SC_VEX_ARGS SC_VEX_FILE
+          network: none
+          envs: GRYPE_DB_CACHE_DIR=ci/cache/grypedb SC_VEX_ARGS SC_VEX_FILE
       - name: Publish the matcher evidence
         if: always()
         uses: ./.github/actions/publish
@@ -577,6 +667,8 @@ jobs:
   # from this run's producers.
   supply-chain-sign-prepare:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     container: python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
     needs: [docker-build, supply-chain-sbom, supply-chain-vex, cbom-merge]
     env:
@@ -594,7 +686,7 @@ jobs:
         with:
           name: image-digest
       - name: Load the staged digest contract as data
-        run: ci/load-contract.sh reports/image.env
+        run: .github/scripts/load-contract.sh reports/image.env
       - name: Download the SBOM evidence
         uses: ./.github/actions/fetch
         with:
@@ -608,7 +700,7 @@ jobs:
         with:
           name: cbom-merged
       - name: Validate every document and write the contract
-        run: PYTHONPATH=ci python3 -m gates.supply_chain sign
+        run: PYTHONPATH=ci/common python3 -m gates.supply_chain sign
       - name: Publish the contract for this run's consumers
         uses: ./.github/actions/publish
         with:
@@ -646,7 +738,7 @@ jobs:
         with:
           name: sign-contract
       - name: Load the preparation's contract as data
-        run: ci/load-contract.sh reports/supply-chain-sign.env
+        run: .github/scripts/load-contract.sh reports/supply-chain-sign.env
       - name: Download the SBOM evidence
         uses: ./.github/actions/fetch
         with:
@@ -663,11 +755,11 @@ jobs:
         uses: ./.github/actions/image-run
         with:
           image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
-          script: ci/install-cosign.sh && ci/run-sign.sh
-          mounts: reports .tarball-cache
+          script: ci/common/tools/install-cosign.sh && ci/common/wrappers/run-sign.sh
+          mounts: reports ci/cache/tarball-cache
           envs: >-
             CI_REGISTRY_USER CI_REGISTRY_PASSWORD
-            TARBALL_CACHE_DIR=.tarball-cache SC_REGISTRY SC_TARGET
+            TARBALL_CACHE_DIR=ci/cache/tarball-cache SC_REGISTRY SC_TARGET
       - name: Publish the public signing key
         if: always()
         uses: ./.github/actions/publish

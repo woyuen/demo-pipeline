@@ -2,7 +2,7 @@
 # artifact compiled in a pinned Node build stage; the runtime is a pinned
 # distroless Node 26 image — no shell, no package manager, non-root.
 #
-# The two ARG pins below are the only image digests outside ci/tool-images.env.
+# The two ARG pins below are the only image digests outside ci/common/tools/tool-images.env.
 # They are operator-supplied and validated by the check-digests gate
 # (gates.check_digests). Refresh procedure: README, "Refreshing a pinned
 # image digest".

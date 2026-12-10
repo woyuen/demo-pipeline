@@ -7,7 +7,12 @@ description: >-
   name. Policy-free: the image, the env list and the chained script are
   inputs — no gate flag, threshold, or exit-code mapping lives here. The
   image input value is the identical pinned entry of ci/tool-images.env,
-  enforced by the repository-owned Semgrep rule and the wiring suite.
+  enforced by the repository-owned Semgrep rule and the wiring suite. The
+  network input is the offline-capable gates' isolation mechanism (design
+  D1 of harden-pipeline-isolation): "none" reaches the inner container as
+  --network none, so an isolated scanner cannot reach any host; the
+  networked invocations (the provision steps, the registry chains) leave
+  the input blank.
 inputs:
   image:
     description: The digest-pinned image reference (a ci/tool-images.env entry).
@@ -28,7 +33,7 @@ inputs:
     required: false
     default: ""
   writable-bin:
-    description: A workspace directory mounted over /usr/local/bin (the grype installers' writable bin mount).
+    description: A workspace directory mounted over /usr/local/bin (the installers' writable bin mount).
     required: false
     default: ""
   user:
@@ -37,6 +42,10 @@ inputs:
     default: ""
   security:
     description: '"unconfined" adds the two measured security options (buildah''s user-namespace).'
+    required: false
+    default: ""
+  network:
+    description: '"none" disables the invocation''s network (the isolated scans'' flag).'
     required: false
     default: ""
 runs:
@@ -49,6 +58,10 @@ runs:
         RUN_ENVS: ${{ inputs.envs }}
         RUN_MOUNTS: ${{ inputs.mounts }}
         RUN_OPEN_MOUNTS: ${{ inputs.open-mounts }}
+        WRITABLE_BIN: ${{ inputs.writable-bin }}
+        RUN_USER: ${{ inputs.user }}
+        RUN_SECURITY: ${{ inputs.security }}
+        RUN_NETWORK: ${{ inputs.network }}
       run: |
         args=(--rm --entrypoint "" --volume "$PWD":/work:ro)
         for dir in $RUN_MOUNTS; do
@@ -62,15 +75,20 @@ runs:
           # accommodation of the secrets and sast jobs).
           chmod 0777 "$dir"
         done
-        if [ -n "${{ inputs.writable-bin }}" ]; then
-          mkdir -p "${{ inputs.writable-bin }}"
-          args+=(--volume "$PWD/${{ inputs.writable-bin }}":/usr/local/bin)
+        if [ -n "$WRITABLE_BIN" ]; then
+          mkdir -p "$WRITABLE_BIN"
+          args+=(--volume "$PWD/$WRITABLE_BIN":/usr/local/bin)
         fi
-        if [ "${{ inputs.user }}" = "runner" ]; then
+        if [ "$RUN_USER" = "runner" ]; then
           args+=(--user "$(id -u):$(id -g)")
         fi
-        if [ "${{ inputs.security }}" = "unconfined" ]; then
+        if [ "$RUN_SECURITY" = "unconfined" ]; then
           args+=(--security-opt seccomp=unconfined --security-opt apparmor=unconfined)
+        fi
+        if [ -n "$RUN_NETWORK" ]; then
+          # The offline-capable scans' isolation (design D1 of
+          # harden-pipeline-isolation): the inner container has no network.
+          args+=(--network "$RUN_NETWORK")
         fi
         for token in $RUN_ENVS; do
           args+=(--env "$token")

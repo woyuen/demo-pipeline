@@ -1,16 +1,16 @@
 # GitLab CI adapter (thin provider layer), root file.
 #
-# Every job body lives in an included module under ci/templates/ and is a
+# Every job body lives in an included module under ci/gitlab/ and is a
 # single call to a pnpm script or a provider-agnostic script under ci/, so
 # local and CI run the same commands. This root file only declares the stages
 # (grouping only — scheduling is driven by the explicit `needs:` every job
 # declares), the image variables, and the includes — no scan or gate logic.
 #
 # Images are defined once here and referenced as $VAR in the modules (DRY).
-# The values are the digest-pinned references from ci/tool-images.env.
-# `PYTHONPATH=ci python3 -m gates.check_digests` (the check-digests job)
+# The values are the digest-pinned references from ci/common/tools/tool-images.env.
+# `PYTHONPATH=ci/common python3 -m gates.check_digests` (the check-digests job)
 # validates the pinned file and the Dockerfile base images; the
-# repository-owned Semgrep rule (ci/semgrep/pipeline-images.yml) refuses any
+# repository-owned Semgrep rule (ci/common/semgrep/pipeline-images.yml) refuses any
 # pipeline `image:` that is neither a $VAR nor a tag@sha256 identity.
 
 stages:
@@ -46,6 +46,18 @@ workflow:
   auto_cancel:
     on_job_failure: all
     on_new_commit: interruptible
+  # The trigger policy (design D3 of harden-pipeline-isolation): one
+  # pipeline per commit state — merge-request pipelines for change
+  # requests, branch pipelines only for the default branch, and an open
+  # merge request suppressing the branch pipeline, so a push to a branch
+  # with an open merge request starts exactly one pipeline (the
+  # merge-request run) and a push to a branch without an open change
+  # request starts none: the feedback moves to the change request. The
+  # merge-request pipeline also makes the diff base resolve, so the
+  # diff-scoped gates get real baselines.
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 
 # Shared setup for every Node.js job, pulled in with `extends: .node`.
 # Node 26 ships without Corepack (the Dockerfile says the same): install the
@@ -69,7 +81,7 @@ workflow:
     policy: pull-push
 
 include:
-  - local: ci/templates/check.yml
-  - local: ci/templates/build.yml
-  - local: ci/templates/package.yml
-  - local: ci/templates/secure.yml
+  - local: ci/gitlab/check.yml
+  - local: ci/gitlab/build.yml
+  - local: ci/gitlab/package.yml
+  - local: ci/gitlab/secure.yml

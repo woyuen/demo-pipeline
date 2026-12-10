@@ -4,27 +4,26 @@ node_modules
 .venv/
 __pycache__/
 
+# The pnpm store the Node jobs create under PNPM_STORE_DIR — declared in the
+# .node template and produced locally by every emulated Node job; shared
+# with the developer's local installs, so it stays at the repository root.
+.pnpm-store/
+
 # Build and test outputs
 dist/
 coverage/
 
-# Scanner reports and caches
+# The gates' evidence directory: every gate writes its reports and contract
+# dotenvs here (the wrappers' output paths, the adapters' artifact blocks,
+# the promotion's audited evidence set — the paths the archived specs pin).
 reports/
-.semgrep-cache*/
 
-# Gate-logic tool caches (pytest, ruff) — the tools also self-ignore these,
-# but the explicit entry documents the intent
-.pytest_cache/
-.ruff_cache/
-
-# CI image artifact: the OCI layout the docker-build job exports and the
-# later jobs load (design D2); produced by every pipeline and locally by the
-# build script.
-.image-artifact/
-
-# CI job caches, produced locally by the wrappers and installers too: the
-# release tarballs the installers fetch.
-.tarball-cache/
+# The CI state home: every cache and state directory the gates, wrappers,
+# emulators and tools produce lives here (the adapter cache blocks, the
+# workflows' mounts and actions/cache paths, the gates' cache roots and
+# skip lists, and the tools' own cache_dir settings all point here), so
+# the repository root carries no tool state.
+ci/cache/
 
 # Local runtime artifacts
 *.log
@@ -32,8 +31,3 @@ reports/
 *.db-journal
 *.db-wal
 *.db-shm
-
-# Local pipeline emulation state (the local-emulation change): the synced
-# build and artifact directories gitlab-ci-local keeps under this state
-# directory in the repository root.
-.gitlab-ci-local/

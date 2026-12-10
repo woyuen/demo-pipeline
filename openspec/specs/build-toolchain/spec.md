@@ -173,12 +173,12 @@ The git push hook (lefthook) SHALL run in parallel `pnpm lint`,
 `pnpm typecheck`, `pnpm test`, the secret scan limited to the changes made
 since the baseline commit, and the static application security analysis
 likewise, both invoked through the committed local gate entry. The baseline is
-resolved by `ci/baseline-commit.sh` (the merge-base of the trunk and HEAD;
-CI platforms inject theirs, e.g. `CI_MERGE_REQUEST_DIFF_BASE_SHA`). When no
-baseline resolves, the secret scan covers the full git history and the static
-analysis the whole tree. Any reported finding MUST block the push; findings
-on code untouched since the baseline are not reported at all, so
-pre-existing findings on old code pass.
+resolved by `ci/common/wrappers/baseline-commit.sh` (the merge-base of the
+trunk and HEAD; CI platforms inject theirs, e.g.
+`CI_MERGE_REQUEST_DIFF_BASE_SHA`). When no baseline resolves, the secret scan
+covers the full git history and the static analysis the whole tree. Any
+reported finding MUST block the push; findings on code untouched since the
+baseline are not reported at all, so pre-existing findings on old code pass.
 
 #### Scenario: Green push proceeds
 - **WHEN** a developer pushes with every pre-push check passing
@@ -208,7 +208,7 @@ message naming the prerequisite; the gate MUST NOT skip a check and continue.
 - **THEN** the hook exits non-zero and names the missing tool
 
 #### Scenario: Malformed pinned reference blocks
-- **WHEN** `ci/tool-images.env` contains a reference without `@sha256:` (validated by the digest guard, `PYTHONPATH=ci python3 -m gates.check_digests`), or the Semgrep rules configuration carries a malformed digest
+- **WHEN** `ci/common/tools/tool-images.env` contains a reference without `@sha256:` (validated by the digest guard, `PYTHONPATH=ci/common python3 -m gates.check_digests`), or the Semgrep rules configuration carries a malformed digest
 - **THEN** the gate exits non-zero and names the offending entry
 
 #### Scenario: Unresolvable rules source blocks
@@ -225,26 +225,26 @@ The secret scanner and the static analysis scanner used by the hooks SHALL run
 as local binaries pinned through mise (`mise.toml`) with a version and, where
 the installation backend supports it, a digest. The same scanners run in CI as
 digest-pinned container images declared in the single repository file
-`ci/tool-images.env`. Every CI tool image SHALL be pinned there as tag plus
-sha256 digest. The SBOM, VEX and signing tools are not images: their release
-versions SHALL be pinned in the single repository file `ci/tool-versions.list`
-and installed at job start from checksum-verified releases onto the pinned
-base image. The promotion tool is not an image either: regctl's release
-version and the committed sha256 digest of its release asset SHALL be pinned
-in the same file and installed at job start by `ci/install-regctl.sh` — the
-release publishes no checksums sidecar, so the integrity pin is the
-committed digest, verified in-repo and never fetched at runtime. The
-installers MAY take a release tarball from the pipeline's project cache
-(keyed by the tool version) to avoid re-downloading it, but SHALL verify the
-tarball against its fresh checksums file or the committed digest before use:
-a missing or failing verification, or a mismatch against a cached tarball,
-SHALL fail closed exactly as a failed download does, naming the tool. The
-Python gate jobs SHALL run in a digest-pinned Python image (`PYTHON_IMAGE`)
-declared in the same file; the local interpreter is pinned through mise and
-the project virtualenv holds only the pinned dev tooling. No image digest
-literal may appear in a script, hook definition or package script; the
-Semgrep rules digest lives only in the Semgrep rules configuration, whose
-recorded digest is the only revision mechanism — a rules configuration
+`ci/common/tools/tool-images.env`. Every CI tool image SHALL be pinned there as
+tag plus sha256 digest. The SBOM, VEX and signing tools are not images: their
+release versions SHALL be pinned in the single repository file
+`ci/common/tools/tool-versions.list` and installed at job start from
+checksum-verified releases onto the pinned base image. The promotion tool is not
+an image either: regctl's release version and the committed sha256 digest of
+its release asset SHALL be pinned in the same file and installed at job start
+by `ci/common/tools/install-regctl.sh` — the release publishes no checksums
+sidecar, so the integrity pin is the committed digest, verified in-repo and
+never fetched at runtime. The installers MAY take a release tarball from the
+pipeline's project cache (keyed by the tool version) to avoid re-downloading
+it, but SHALL verify the tarball against its fresh checksums file or the
+committed digest before use: a missing or failing verification, or a mismatch
+against a cached tarball, SHALL fail closed exactly as a failed download does,
+naming the tool. The Python gate jobs SHALL run in a digest-pinned Python image
+(`PYTHON_IMAGE`) declared in the same file; the local interpreter is pinned
+through mise and the project virtualenv holds only the pinned dev tooling. No
+image digest literal may appear in a script, hook definition or package
+script; the Semgrep rules digest lives only in the Semgrep rules configuration,
+whose recorded digest is the only revision mechanism — a rules configuration
 without a recorded digest fails the preparation instead of resolving one.
 
 #### Scenario: Single source of image identity
@@ -276,7 +276,7 @@ without a recorded digest fails the preparation instead of resolving one.
 - **THEN** it contains `SYFT_VERSION`, `GRYPE_VERSION`, `COSIGN_VERSION`, and `REGCTL_VERSION` with `REGCTL_SHA256`, the supply-chain jobs install their tools at job start from those releases (the checksum-verified ones against each release's published checksums file, regctl against the committed asset digest), on the pinned base image
 
 #### Scenario: The regctl release asset is verified before use
-- **WHEN** `ci/install-regctl.sh` finds the release asset in the project cache or downloads it
+- **WHEN** `ci/common/tools/install-regctl.sh` finds the release asset in the project cache or downloads it
 - **THEN** it verifies the asset against the committed `REGCTL_SHA256` digest before anything is installed, and a missing asset, a failed verification or a mismatch exits non-zero naming the tool and installs nothing
 
 #### Scenario: A cached tarball is verified before use
@@ -379,42 +379,49 @@ checkout unfiltered; the gate's tool is never invoked.
 - **THEN** the preparation exits non-zero naming the file and writes no contract
 
 ### Requirement: Provider adapter boundary
-The pipeline configuration SHALL be a thin provider adapter per CI
-provider — GitLab (`.gitlab-ci.yml` plus job modules under
-`ci/templates/`), GitHub (workflow files under `.github/workflows/`) —
-that wires jobs to the provider-agnostic scripts under `ci/` and to the
-pnpm scripts and carries no scan, gate, or threshold logic of its own.
-Wiring a new provider SHALL require adding that provider's adapter
-files; it MAY extend the shared guards' coverage of adapter files (the
-image-pinning rule's patterns, the schema check's globs, the wiring
-tests) and MAY add policy-free provider-plumbing helpers under `ci/`.
-It SHALL NOT change the gate modules, execution wrappers, installers, or
-the pnpm command surface.
+The pipeline configuration SHALL be a thin provider adapter per CI provider —
+GitLab (`.gitlab-ci.yml` plus job modules under `ci/gitlab/`), GitHub (workflow
+files under `.github/workflows/` plus its provider plumbing under
+`.github/scripts/`) — that wires jobs to the provider-agnostic scripts under
+`ci/common/` and to the pnpm scripts and carries no scan, gate, or threshold
+logic of its own. The shared tree under `ci/common/` SHALL hold no
+provider-specific script: a script that speaks a provider mechanism — the
+GitHub runner's environment file, the `gh` CLI, a provider's emulator — lives
+in that provider's adapter home, never in the shared tree. Wiring a new
+provider SHALL require adding that provider's adapter files; it MAY extend the
+shared guards' coverage of adapter files (the image-pinning rule's patterns,
+the schema check's globs, the wiring tests) and MAY add policy-free
+provider-plumbing helpers under its own adapter home. It SHALL NOT change the
+gate modules, execution wrappers, installers, or the pnpm command surface.
 
 #### Scenario: YAML holds no gate logic
 - **WHEN** `.gitlab-ci.yml` is inspected
-- **THEN** every scanning or gating step it runs is a call to a script under `ci/` or a pnpm script, and no severity threshold, exit-code mapping, or scanner invocation is written inline in the YAML
+- **THEN** every scanning or gating step it runs is a call to a script under `ci/common/` or a pnpm script, and no severity threshold, exit-code mapping, or scanner invocation is written inline in the YAML
 
 #### Scenario: Gates are the same commands used locally
 - **WHEN** the pipeline runs the lint, test, secret, or analysis gate
-- **THEN** it invokes the same `pnpm` script or `ci/` script the local hooks invoke, with no provider-specific variant
+- **THEN** it invokes the same `pnpm` script or `ci/common/` script the local hooks invoke, with no provider-specific variant
 
 #### Scenario: The second adapter reuses the same files unchanged
 - **WHEN** the GitHub workflow is inspected
-- **THEN** every gate step is the identical command the GitLab adapter and the local hooks run, and no `ci/` gate module, wrapper, or installer was modified or duplicated for GitHub
+- **THEN** every gate step is the identical command the GitLab adapter and the local hooks run, and no `ci/common/` gate module, wrapper, or installer was modified or duplicated for GitHub
 
 #### Scenario: Wiring a provider extends the guards, never the gates
 - **WHEN** a change wires a new CI provider
 - **THEN** the shared guards' coverage extends to that provider's adapter files, and no gate module, execution wrapper, installer, or pnpm script changes in the same change
 
+#### Scenario: The shared tree holds no provider plumbing
+- **WHEN** the guard suites inspect the repository tree
+- **THEN** every script under `ci/common/` references no provider mechanism — no GitHub runner environment file, no `gh` CLI, no provider emulator — the GitLab job modules and the local emulation entry live under `ci/gitlab/`, and the GitHub contract loader and the transient-artifact prune live under `.github/scripts/`
+
 ### Requirement: Adapter schema is validated before commit
-Every provider adapter SHALL be validated against its platform's schema
-in the pre-commit hook: a staged file matching `*gitlab-ci*.yml` or
-`ci/templates/*.yml` against the pinned `check-jsonschema` builtin
-`vendor.gitlab-ci` schema, and a staged file under `.github/workflows/`
-against the same pinned `check-jsonschema` builtin `vendor.github-workflows`
-schema. The checks SHALL run offline and SHALL block the commit on any
-schema error, naming the offending keys.
+Every provider adapter SHALL be validated against its platform's schema in the
+pre-commit hook: a staged file matching `*gitlab-ci*.yml` or `ci/gitlab/*.yml`
+against the pinned `check-jsonschema` builtin `vendor.gitlab-ci` schema, and a
+staged file under `.github/workflows/` against the same pinned
+`check-jsonschema` builtin `vendor.github-workflows` schema. The checks SHALL
+run offline and SHALL block the commit on any schema error, naming the
+offending keys.
 
 #### Scenario: Valid adapter commits
 - **WHEN** a staged `*gitlab-ci*.yml` file conforms to the GitLab CI schema
@@ -437,16 +444,15 @@ schema error, naming the offending keys.
 - **THEN** no schema check runs
 
 ### Requirement: Adapter images are digest-checked
-Every image reference the pipelines pull SHALL be an immutable
-`tag@sha256` identity, in every form either adapter declares: GitLab
-`image:` lines (inline and `name:` mapping) and GitHub job container or
-runtime-invoked image references. The check is a repository-owned
-Semgrep rule (`ci/semgrep/pipeline-images.yml`) added as a second config
-to the existing SAST gate, so the hook and CI enforce it identically.
-A variable reference (`$VAR` on GitLab, a workflow env reference on
-GitHub) is accepted because the root `variables:` block / the
-workflow-level `env:` block carries the pinned digest. A bare or
-floating tag SHALL fail the gate.
+Every image reference the pipelines pull SHALL be an immutable `tag@sha256`
+identity, in every form either adapter declares: GitLab `image:` lines (inline
+and `name:` mapping) and GitHub job container or runtime-invoked image
+references. The check is a repository-owned Semgrep rule
+(`ci/common/semgrep/pipeline-images.yml`) added as a second config to the
+existing SAST gate, so the hook and CI enforce it identically. A variable
+reference (`$VAR` on GitLab, a workflow env reference on GitHub) is accepted
+because the root `variables:` block / the workflow-level `env:` block carries
+the pinned digest. A bare or floating tag SHALL fail the gate.
 
 #### Scenario: Bare pipeline image is rejected
 - **WHEN** the pipeline or an include declares an `image:` (inline or `name:` form) with a bare or floating tag
@@ -467,12 +473,12 @@ floating tag SHALL fail the gate.
 ### Requirement: Images referenced through variables
 
 The pipeline YAML files SHALL reference tool images only through the root
-variables block, whose values `ci/tool-images.env` pins as tag plus
-sha256 digest (`SEMGREP_IMAGE`, `KINGFISHER_IMAGE`, `TRIVY_IMAGE`,
-`BUILDAH_IMAGE`, `PYTHON_IMAGE`). Defining the reference once avoids
-drift between the workflow files and the pinned identities; the promotion
-job's hosting image is the pinned `ALPINE_IMAGE`, the same base the
-supply-chain jobs run their tools on.
+variables block, whose values `ci/common/tools/tool-images.env` pins as tag
+plus sha256 digest (`SEMGREP_IMAGE`, `KINGFISHER_IMAGE`, `TRIVY_IMAGE`,
+`BUILDAH_IMAGE`, `PYTHON_IMAGE`). Defining the reference once avoids drift
+between the workflow files and the pinned identities; the promotion job's
+hosting image is the pinned `ALPINE_IMAGE`, the same base the supply-chain
+jobs run their tools on.
 
 #### Scenario: Module references the root variable
 - **WHEN** a module declares `image: $NODE_IMAGE` and the root defines it
@@ -484,14 +490,14 @@ supply-chain jobs run their tools on.
 
 ### Requirement: Modular pipeline includes
 The pipeline SHALL be split into a root `.gitlab-ci.yml` (stages, image
-variables, includes) and job modules under `ci/templates/` pulled in through
+variables, includes) and job modules under `ci/gitlab/` pulled in through
 `include: local:`. Every module SHALL be schema-valid on its own and SHALL be
 covered by the image-pinning rule, so a bare tag in any include fails exactly
 as in the root.
 
 #### Scenario: Root wires modules by include
 - **WHEN** the root pipeline is inspected
-- **THEN** it declares the stages and image variables and includes the modules under `ci/templates/`, with no job body of its own
+- **THEN** it declares the stages and image variables and includes the modules under `ci/gitlab/`, with no job body of its own
 
 #### Scenario: Rule covers included modules
 - **WHEN** an included module declares a bare tag
@@ -773,11 +779,11 @@ even when the job fails, so a failing gate leaves its evidence behind.
 
 ### Requirement: Image build tooling is pinned
 The image build SHALL run inside a digest-pinned buildah image recorded in the
-single pinned image source `ci/tool-images.env`, exposed to the pipeline as a
-root variable defined once in the root `variables:` block. The digest guard
-SHALL require that entry and SHALL fail, naming it, when it is missing, a bare
-tag, or otherwise malformed. No image digest literal MAY appear in the build
-script or in the job definition.
+single pinned image source `ci/common/tools/tool-images.env`, exposed to the
+pipeline as a root variable defined once in the root `variables:` block. The
+digest guard SHALL require that entry and SHALL fail, naming it, when it is
+missing, a bare tag, or otherwise malformed. No image digest literal MAY appear
+in the build script or in the job definition.
 
 #### Scenario: Pinned build image
 - **WHEN** the pinned image file is inspected
@@ -851,14 +857,14 @@ The workflow SHALL be: build and stage the image, publish the digest as an
 artifact, catalogue the staged image by digest and match the catalogue with
 the image blocking verdict, produce and sign the SBOM and VEX evidence for
 that same digest, and promote it to `<registry image path>:<commit SHA>` only
-when the supply-chain step passed. The promotion job SHALL audit the
-complete evidence set in the same job — before the copy — and SHALL copy
-the staged manifest **by digest** to the commit tag in a single
-registry-to-registry transfer performed by the release-pinned regctl binary
-(installed at job start from `ci/install-regctl.sh`, the version and the
-committed asset digest pinned in `ci/tool-versions.list`), publishing the
-same manifest, and SHALL fail closed, naming both digests, when the digest
-the registry retains for the promoted tag differs from the staged digest.
+when the supply-chain step passed. The promotion job SHALL audit the complete
+evidence set in the same job — before the copy — and SHALL copy the staged
+manifest **by digest** to the commit tag in a single registry-to-registry
+transfer performed by the release-pinned regctl binary (installed at job start
+from `ci/common/tools/install-regctl.sh`, the version and the committed asset
+digest pinned in `ci/common/tools/tool-versions.list`), publishing the same
+manifest, and SHALL fail closed, naming both digests, when the digest the
+registry retains for the promoted tag differs from the staged digest.
 
 #### Scenario: Clean scan allows the promotion
 - **WHEN** the supply-chain matcher finds nothing at or above the blocking severity for the staged digest and the supply-chain step succeeded
@@ -882,7 +888,7 @@ the registry retains for the promoted tag differs from the staged digest.
 
 #### Scenario: The promotion tool is pinned by release, not by image
 - **WHEN** the promotion job's tool installation is inspected
-- **THEN** regctl comes from `ci/install-regctl.sh` at the version and the committed asset digest pinned in `ci/tool-versions.list`, the cached release asset is verified against that committed digest before installation, and no skopeo image pin exists anywhere in the repository
+- **THEN** regctl comes from `ci/common/tools/install-regctl.sh` at the version and the committed asset digest pinned in `ci/common/tools/tool-versions.list`, the cached release asset is verified against that committed digest before installation, and no skopeo image pin exists anywhere in the repository
 
 #### Scenario: Nothing is published from a failed build
 - **WHEN** the build or staging push fails
@@ -972,26 +978,38 @@ with missing evidence.
 - **THEN** `reports/image-digest.txt`, `reports/image.env`, `reports/pushed-image-digest.txt` and `reports/pushed-image.env` are available to later stages of the same pipeline
 
 ### Requirement: The workflow token is least-privilege and fork-safe
-Every GitHub workflow SHALL grant its run token least privilege:
-workflow-level `contents: read` and no other scope at workflow level. The
-exceptions SHALL be job-scoped only: a job that writes to the platform
-registry — the image build, the signing driver, the promotion — MAY grant
-itself `packages: write` at job level, a job that pulls the staged image from
-it — the image CBOM scan, the SBOM catalogue — MAY grant itself `packages:
-read` at job level, and no other job SHALL declare any permission of its
-own. Workflows SHALL trigger only on push and pull_request events, SHALL NOT
-use `pull_request_target`, and SHALL reference no repository secret — the
-registry password is the per-job platform token, not a stored secret — so a
-fork's pull request runs unprivileged: its read-only token fails the
+Every GitHub workflow SHALL grant its run token least privilege by defaulting
+to nothing: workflow-level permissions SHALL be empty, and every job SHALL
+declare its exact grant set — nothing is inherited. The committed grants map
+is the single source: a job that only checks out declares `contents: read`;
+a job that writes to the platform registry — the image build, the signing
+driver, the promotion — declares `contents: read` plus `packages: write`; a
+job that pulls the staged image — the image CBOM scan, the SBOM catalogue —
+declares `contents: read` plus `packages: read`; the transient-artifact
+prune declares `contents: read` plus `actions: write`; no other scope
+exists. A job with no permissions block, or a grant outside the map, SHALL
+fail the adapter governance gate naming the job. Workflows SHALL trigger on
+push events restricted to the default branch plus pull_request events, SHALL
+NOT use `pull_request_target`, and SHALL reference no repository secret —
+the registry password is the per-job platform token, not a stored secret —
+so a fork's pull request runs unprivileged: its read-only token fails the
 registry-writing jobs closed.
 
 #### Scenario: Read-only token everywhere
-- **WHEN** the workflow files are parsed
-- **THEN** workflow-level permissions are exactly `contents: read`, every job outside the registry-writing and image-pulling exceptions declares no permission of its own, each registry-writing job declares exactly `contents: read` plus `packages: write` at job level, and each image-pulling job declares exactly `contents: read` plus `packages: read` at job level
+- **WHEN** the governance gate parses the committed workflow files
+- **THEN** workflow-level permissions are empty, every job declares exactly the grants the committed map names for it, and the gate exits 0
+
+#### Scenario: A job without a permissions block fails closed
+- **WHEN** a workflow job declares no permissions block
+- **THEN** the governance gate exits non-zero naming the job — an added job starts from a zero-scope token, never from an inherited one
+
+#### Scenario: A grant outside the map fails closed
+- **WHEN** a job declares a scope the committed map does not name for it
+- **THEN** the governance gate exits non-zero naming the job and the scope
 
 #### Scenario: No pwn-request trigger
 - **WHEN** the workflow files are parsed
-- **THEN** the triggers are push and pull_request only, and no trigger, job, or step uses `pull_request_target`
+- **THEN** the triggers are the default-branch push filter and pull_request only, and no trigger, job, or step uses `pull_request_target`
 
 #### Scenario: No secret is referenced
 - **WHEN** the workflow files are parsed
@@ -1022,20 +1040,19 @@ or exit-code mapping of its own.
 - **THEN** it names no tool flag, severity threshold, or blocking mode, and references contract values only as quoted variables
 
 ### Requirement: Every job runs in its pinned image
-Every workflow job SHALL run its gates inside the same digest-pinned
-image its GitLab counterpart uses, declared as the literal identical
-entry of `ci/tool-images.env` — for the container-hosted jobs (the
+Every workflow job SHALL run its gates inside the same digest-pinned image
+its GitLab counterpart uses, declared as the literal identical entry of
+`ci/common/tools/tool-images.env` — for the container-hosted jobs (the
 platform rejects the `env` context in `container.image`), for the images
 invoked through the container runtime, and for the image inputs the
-invocation composites receive alike. The wiring suite SHALL enforce the
-parity entry-for-entry.
-Where GitHub's runner cannot host that image as a job container (a musl
-base or a shell the runner cannot drive), the job SHALL execute the same
-image through the container runtime on the runner, with the committed
-scripts running inside it unchanged.
+invocation composites receive alike. The wiring suite SHALL enforce the parity
+entry-for-entry. Where GitHub's runner cannot host that image as a job
+container (a musl base or a shell the runner cannot drive), the job SHALL
+execute the same image through the container runtime on the runner, with the
+committed scripts running inside it unchanged.
 
 #### Scenario: Single source of image identity
-- **WHEN** the workflow's image declarations are compared with `ci/tool-images.env`
+- **WHEN** the workflow's image declarations are compared with `ci/common/tools/tool-images.env`
 - **THEN** every image reference — each job container, each runtime invocation, and each invocation composite's image input — is the identical pinned entry of the variable its job maps to, and the workflow declares no workflow-level image `env` block
 
 #### Scenario: Gates execute inside the pinned image
@@ -1059,14 +1076,15 @@ decision.
 ### Requirement: GitHub adapter wiring is enforced by hermetic tests
 A hermetic test suite SHALL parse the caller and the reusable workflow
 files and enforce the adapter contract: the union of the reusable files'
-jobs is job-for-job the union of the four GitLab stage templates (same
+jobs is job-for-job the union of the GitLab job modules (same
 names, identical commands, same dependency edges to the transitive
 equivalent, each job declared once), single-command gate steps, the
 policy-freedom of every composite action and the in-repo path whitelist
 for their references, env-image parity with the pinned file including the
-invocation composites' image inputs, least-privilege permissions including
-the job-scoped registry writes, the image-pulling jobs' scoped read, and
-the caller-level promotion's scoped write, the declared baseline variable
+invocation composites' image inputs, the empty workflow-level permission
+default with every job's exact map grants, the action references confined
+to the committed allowlist, the network-isolation flags of the committed
+isolated set's invocations, the declared baseline variable
 on the diff-scoped preparations, the prefetch needs of the database
 consumers, the handoff artifacts (producers publish with the one-day
 retention, consumers download by name, and no same-run cache entry
@@ -1079,8 +1097,80 @@ evidence published even on failure.
 - **THEN** it passes while the workflow files conform to the adapter contract
 
 #### Scenario: A non-conforming workflow fails the suite
-- **WHEN** the suite's checks run against a deliberately non-conforming sample (a template job missing from the union or declared twice, a job that inlines a tool flag, a bare-tag container or composite input reference, a permission outside the job-scoped registry exceptions, a preparation missing its declared baseline variable, a database consumer missing its prefetch need, a handoff left as an artifact upload or saved under a key that omits the run identity, a promotion evidence download left out, a composite step carrying a gate flag or threshold)
+- **WHEN** the suite's checks run against a deliberately non-conforming sample (a module job missing from the union or declared twice, a job that inlines a tool flag, a bare-tag container or composite input reference, a job declaring no permissions block or a scope outside the committed map, an action reference outside the committed allowlist, an isolated-set invocation missing its network flag, a preparation missing its declared baseline variable, a database consumer missing its prefetch need, a handoff left as an artifact upload or saved under a key that omits the run identity, a promotion evidence download left out, a composite step carrying a gate flag or threshold)
 - **THEN** the suite fails naming the defect
+
+### Requirement: GitHub adapter actions are allowlisted
+The GitHub workflows SHALL reference actions only from a committed allowlist
+data file: the SHA-pinned platform actions (checkout, cache) and the
+repository's local composite actions. Adding an action is an explicit,
+reviewable change to that file. Any other reference — an external action never
+listed, or a listed action referenced by something other than its pinned
+commit — SHALL fail the adapter governance gate, which names the offending
+file and reference. The gate has no reporting-only outcome: every failure
+blocks, both in the pipeline (a check-stage job on both adapters) and in the
+commit (the local gate entry chains the same validation).
+
+#### Scenario: Allowlisted workflows pass
+- **WHEN** the governance gate runs against the committed workflow files
+- **THEN** every action reference is a committed allowlist entry at its pinned identity and the gate exits 0
+
+#### Scenario: Unauthorized action fails closed
+- **WHEN** a fixture workflow references an action outside the allowlist, even pinned by a full commit SHA
+- **THEN** the gate exits non-zero naming the file and the reference — pinned is not authorized
+
+#### Scenario: The local entry chains the same verdict
+- **WHEN** the hooks run the governance gate locally
+- **THEN** it performs the same validation against the same committed data and fails with the same messages as the pipeline job
+
+### Requirement: One pipeline run per commit state
+Each provider SHALL start at most one pipeline for a commit state. GitHub
+SHALL restrict push triggers to the default branch and SHALL run
+pull_request for change requests: a push to a branch with an open pull
+request starts only the pull_request run. GitLab SHALL declare workflow
+rules with the same effect: merge-request pipelines for change requests,
+branch pipelines only for the default branch, and an open merge request
+suppresses the branch pipeline — never both for one state. A push to a
+branch without an open change request starts no pipeline on either
+provider; the feedback moves to the change request. The trigger policy
+SHALL be asserted offline by the wiring suites, and the one-run-per-state
+behavior is verified on the platforms' next runs.
+
+#### Scenario: Trigger policy asserted offline
+- **WHEN** the wiring suites parse the adapters
+- **THEN** the GitHub caller declares its push filter to the default branch plus pull_request, the GitLab root declares the dedup workflow rules, and a sample missing either fails the suite naming the file
+
+#### Scenario: One run per state on the platforms
+- **WHEN** a commit is pushed to a branch with an open change request
+- **THEN** exactly one pipeline starts for that state — the change-request run — and it alone builds, scans, and promotes that state
+
+#### Scenario: Merge-request pipelines carry the diff base
+- **WHEN** the GitLab merge-request pipeline runs
+- **THEN** the diff-scoped gates' preparations receive the merge request diff base, so their scans are limited to the changes since it
+
+### Requirement: Pipeline-critical paths are owner-governed
+The repository SHALL commit a CODEOWNERS file at `.github/CODEOWNERS` (the
+location both platforms read) assigning owners to the pipeline-critical
+paths: both adapters' definitions, the provider-agnostic core, and the
+guard and gate tests. The README SHALL document the operator actions that
+make the ownership enforce on each platform — required owner review on
+those paths (GitHub ruleset or branch protection; GitLab protected-branch
+merge checks), GitLab protected runners assigned to the registry-writing
+jobs, and GitLab's Token Access limited to this project. The coverage SHALL
+be asserted offline: a pipeline-critical path with no owner entry fails the
+check naming the path.
+
+#### Scenario: Coverage passes offline
+- **WHEN** the coverage check runs against the committed CODEOWNERS file
+- **THEN** every pipeline-critical path has an owner entry and the check exits 0
+
+#### Scenario: Uncovered critical path fails
+- **WHEN** the coverage check runs against a fixture whose pipeline-critical path lacks an owner entry
+- **THEN** it exits non-zero naming the path
+
+#### Scenario: Operator actions are documented
+- **WHEN** the README is inspected
+- **THEN** it names the owner-review enforcement, the protected runners for the registry-writing jobs, and the Token Access restriction, each with its platform settings path
 
 ### Requirement: Local emulation images are pinned in the single source
 Every image the local emulation pulls — the throwaway local registry —
@@ -1206,9 +1296,9 @@ deleted.
 
 ### Requirement: The artifact classification is one committed source
 The transient/evidence classification SHALL live in one committed data file
-under `ci/`, naming every transient artifact on both providers. It SHALL be
-the cleanup's only deletion list, and the hermetic wiring suites of both
-adapters SHALL assert that every artifact declaration in the GitLab stage
+under `ci/common/`, naming every transient artifact on both providers. It
+SHALL be the cleanup's only deletion list, and the hermetic wiring suites of
+both adapters SHALL assert that every artifact declaration in the GitLab job
 modules and every named upload in the GitHub workflows is classified and
 matches it.
 
@@ -1217,7 +1307,7 @@ matches it.
 - **THEN** every transient declaration carries its window, every evidence declaration carries none, and both match the committed classification
 
 #### Scenario: An unclassified artifact fails the suites
-- **WHEN** a stage module gains an artifact declaration with no classification entry
+- **WHEN** a job module gains an artifact declaration with no classification entry
 - **THEN** the wiring suites fail naming the unclassified declaration
 
 #### Scenario: The conformance check is verified against a bad sample
@@ -1344,10 +1434,10 @@ only between runs and the job-to-job handoff rides artifacts.
 
 ### Requirement: The GitLab adapter runs locally through a pinned emulator
 The repository SHALL provide a committed local entry that runs the GitLab
-adapter's own pipeline files with a pinned emulator — `gitlab-ci-local`
-over `.gitlab-ci.yml` with its includes — invoked through a pnpm script
-with optional job-name selection. The entry SHALL be a thin policy-free
-wrapper under `ci/` that composes the invocation and holds no gate flag,
+adapter's own pipeline files with a pinned emulator — `gitlab-ci-local` over
+`.gitlab-ci.yml` with its includes — invoked through a pnpm script with
+optional job-name selection. The entry SHALL be a thin policy-free wrapper
+under `ci/gitlab/` that composes the invocation and holds no gate flag,
 threshold, or exit-code mapping of its own; no adapter file, gate module,
 execution wrapper, or installer MAY change for the emulation. The GitHub
 adapter has no local emulator: its structure is enforced by the hermetic

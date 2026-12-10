@@ -1,0 +1,177 @@
+# Stage: build — production artifact, tests, and static analysis.
+
+# Production artifact into dist/, through the pinned command surface.
+build:
+  extends: .node
+  stage: build
+  needs: []
+  script:
+    - pnpm build
+
+# Hermetic test suite, through the pinned command surface.
+test:
+  extends: .node
+  stage: build
+  needs: []
+  script:
+    - pnpm test
+
+# The gate-logic tests: ruff and pytest over the Python gate code, through
+# the same committed wrappers the local pnpm scripts (lint:py, test:py) call
+# (design D7). Runs on the pinned Python image; it does not extend .node and
+# installs no Node dependencies — the wrappers bootstrap the project
+# virtualenv from the pinned requirements.txt.
+gate-logic:
+  stage: build
+  image: $PYTHON_IMAGE
+  needs: []
+  script:
+    - ci/common/wrappers/lint-py.sh
+    - ci/common/wrappers/test-py.sh
+
+# SAST preparation (design D1): validates the gate's inputs (blocking flag,
+# baseline format, repository rule files, the Semgrep rules configuration)
+# and computes the complete tool argv (SAST_SCAN_ARGS) into the contract
+# dotenv consumed by the sast job. Runs on the pinned Python image; failure
+# prevents the sast job from running. The baseline is the platform's diff
+# base, declared here: empty outside merge requests, so the whole tree is
+# scanned; an all-zero value is treated as no baseline as well.
+sast-prepare:
+  stage: build
+  image: $PYTHON_IMAGE
+  needs: []
+  variables:
+    BASELINE_COMMIT: $CI_MERGE_REQUEST_DIFF_BASE_SHA
+  script:
+    - PYTHONPATH=ci/common python3 -m gates.sast
+  # The contract is transient (prune-transient-artifacts, design D2): it
+  # crosses one job boundary and expires one hour after upload.
+  artifacts:
+    expire_in: 1 hour
+    reports:
+      dotenv: reports/sast.env
+
+# Semgrep over the changes since the baseline, through the execution wrapper
+# (design D2, D4): the wrapper consumes the argv the preparation computed
+# (SAST_SCAN_ARGS, the SAST_BLOCKING dotenv above injected as a variable)
+# and holds no validation of its own. Runs after the preparation job
+# (`needs` guarantees ordering). Produces reports/semgrep.sarif, kept even
+# on failure.
+#
+# The official image ships Python without PyYAML, which the rule-set filter in
+# ci/common/semgrep/semgrep-rules.sh needs. It is installed with the image's own package
+# manager at run time: the image is Alpine-based, so pip is blocked by PEP 668
+# (externally managed environment) and apk is the intended path. The version is
+# the one the image's repositories currently carry - apk refuses any other - so
+# it is a tracking pin, not an integrity pin: a package is not an image and
+# carries no digest. This is a documented exception to the local/CI image
+# parity, not a change to the pinned image itself.
+sast:
+  stage: build
+  image: $SEMGREP_IMAGE
+  needs: [sast-prepare]
+  dependencies: [sast-prepare]
+  variables:
+    PYYAML_VERSION: "6.0.3-r0"
+    # The full history is the diff base's home (the shallow default's depth
+    # window cut a long-lived branch's diff base out of the object store —
+    # the 2026-12-10 measurement naming the missing sha; the GitHub twin's
+    # fetch-depth: "0" of 2026-12-04).
+    GIT_DEPTH: "0"
+  before_script:
+    - apk add --no-cache "py3-yaml=${PYYAML_VERSION}"
+  script:
+    - ci/common/wrappers/run-sast.sh
+  # The rule-set cache (design D3 of the degrease change): keyed on the
+  # committed rules configuration — an unchanged pin skips the rules
+  # download and the ~4k-rule re-filter; a sha bump changes the key and
+  # rebuilds. The builder already short-circuits on a complete entry
+  # (.ok plus rules.json).
+  cache:
+    key:
+      files:
+        - ci/common/semgrep/semgrep-rules.list
+      prefix: semgrep-rules
+    paths:
+      - ci/cache/semgrep-cache/
+    policy: pull-push
+  artifacts:
+    when: always
+    paths:
+      - reports/semgrep.sarif
+
+# SCA preparation (design D1): validates the grype-db prefetch's published
+# contract (the verified-database attestation — design D2 of the degrease
+# change), the committed VEX input and the blocking severities, and
+# computes the complete matcher argv into the contract dotenv consumed by
+# the sca job. Runs on the pinned Python image; failure prevents the sca
+# job from running. The contract artifact from the declared grype-db need
+# is downloaded explicitly (`dependencies`); the database bytes are not —
+# the sca execution job restores the cache itself.
+sca-prepare:
+  stage: build
+  image: $PYTHON_IMAGE
+  needs: [grype-db]
+  dependencies: [grype-db]
+  variables:
+    GRYPE_DB_CACHE_DIR: "ci/cache/grypedb"
+    # The justification for dependency findings that block unless a VEX
+    # statement covers them: the committed statements name the affected
+    # package PURLs. The preparation validates the file and bakes the
+    # --vex pair into the computed argv; a missing or unreadable file
+    # fails the preparation closed.
+    VEX_FILE: "vex/openvex.json"
+  script:
+    - PYTHONPATH=ci/common python3 -m gates.sca
+  # The contract is transient (prune-transient-artifacts, design D2): it
+  # crosses one job boundary and expires one hour after upload.
+  artifacts:
+    expire_in: 1 hour
+    reports:
+      dotenv: reports/sca.env
+
+# Grype scan of the repository source — the committed dependency graph
+# (pnpm-lock.yaml, package.json, requirements.txt) — through the execution
+# wrapper (design D1, D2): one invocation carries the blocking verdict
+# (--fail-on from the shared threshold) and both reports. Runs after the
+# preparation job (`needs` guarantees ordering) and blocks on CRITICAL/HIGH
+# findings that no VEX statement justifies. Produces reports/grype-sca.json
+# and reports/grype-sca.sarif, kept even on failure. Runs on the pinned
+# Alpine base with Grype installed at job start from its checksum-verified
+# release (design D8); the pass scans the checkout, never the registry.
+sca:
+  stage: build
+  image: $ALPINE_IMAGE
+  before_script:
+    - ci/common/tools/install-grype.sh
+  needs: [grype-db, sca-prepare]
+  dependencies: [sca-prepare]
+  variables:
+    GRYPE_DB_CACHE_DIR: "ci/cache/grypedb"
+    # The helper only caches when the variable names the directory (the
+    # cache declaration and the variable are one contract — design D3).
+    TARBALL_CACHE_DIR: "ci/cache/tarball-cache"
+  # Two cache entries (design D3 + the grype-db prefetch): the grype release
+  # tarball (version-keyed, pull-push — see supply-chain-sbom) and the
+  # prefetched database, pulled only.
+  cache:
+    - key:
+        files:
+          - ci/common/tools/tool-versions.list
+        prefix: grype-release
+      paths:
+        - ci/cache/tarball-cache/
+      policy: pull-push
+    - key: grype-db
+      # The paths are what make the entry restorable: a pull-only cache without
+      # them is silently dropped by the runner (no "Restoring cache" step).
+      paths:
+        - ci/cache/grypedb/
+      policy: pull
+  script:
+    - ci/common/wrappers/run-sca.sh
+  artifacts:
+    when: always
+    paths:
+      - reports/grype-sca.json
+      - reports/grype-sca.sarif
