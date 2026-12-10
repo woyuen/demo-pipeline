@@ -856,6 +856,20 @@ promotion as a caller-level job needing both units.
   without an open pull request starts no pipeline; a `pull_request` run
   promotes under the merge-commit SHA the event carries). The runner is
   pinned (`runs-on: ubuntu-24.04`).
+- **Failure propagation: a documented platform difference.** When a
+  blocking gate fails, GitHub skips the jobs that depend on it
+  (`needs`): the promotion never runs — a failed run publishes no image.
+  But the platform has no run-wide fail-fast: `concurrency` cancels only
+  superseded runs and the matrix `fail-fast` only matrix siblings, so the
+  **independent** jobs of the failed run keep going to conclusion until
+  the caller's units conclude and the promotion skips. GitLab's twin is
+  the committed `workflow: auto_cancel: on_job_failure: all` (a failing
+  job stops the whole pipeline immediately); the GitHub residual — a
+  condemned run's independent jobs burning to the end — is recorded here
+  as the platform difference, with the canceler-job pattern (poll the
+  run's jobs, cancel on first failure) as the considered alternative and
+  its cost (a runner billed for the run's length, `actions: write` on the
+  watcher) as the reason it stays unwired.
 - **Every job runs in its pinned image.** Every image reference in the
   clusters is the literal digest-pinned reference of `ci/common/tools/tool-images.env`
   — GitHub rejects the `env` context in `container.image` (measured at
