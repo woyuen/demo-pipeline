@@ -78,13 +78,14 @@ def _prune_job() -> dict:
     return (_caller().get("jobs") or {})["prune-transients"]
 
 
-def test_the_prune_job_needs_both_units_and_runs_always() -> None:
-    """Least-privilege placement: the prune waits for both clusters and
-    fires whatever their conclusion — a failed gate's handoffs are pruned
-    too."""
+def test_the_prune_job_needs_both_units_and_runs_on_success() -> None:
+    """Placement: the prune waits for both clusters and fires on a green
+    conclusion only — on a failed run the handoffs stay (bounded by the
+    one-day retention) so a partial re-run of that run still finds its
+    producers' artifacts."""
     job = _prune_job()
     assert sorted(job.get("needs") or []) == ["analysis", "supply-chain"]
-    assert job.get("if") == "always()"
+    assert job.get("if") == "success()"
 
 
 def test_the_prune_job_grants_only_the_artifact_management_scope() -> None:

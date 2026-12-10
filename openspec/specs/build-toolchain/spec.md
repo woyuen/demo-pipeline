@@ -1166,10 +1166,11 @@ contracts, the CBOM transport bundle, and the database transport with its
 `GRYPE_DB_OK` contract — ride run-scoped artifacts declared with
 `retention-days: 1` (the platform's measured refusal of the within-run
 cache), the evidence uploads keep the platform default, and the caller's
-`prune-transients` job deletes the run's classified transients once both
-units complete — whatever the conclusion, never altering it — so the
-heavy transport's residency is the run's length; the separate cleanup
-workflow stays deleted.
+`prune-transients` job deletes the run's classified transients on a
+green conclusion — on a failed run the job is skipped, so a partial
+re-run still finds its producers' artifacts and the one-day retention
+bounds the handoffs' residency; the separate cleanup workflow stays
+deleted.
 
 #### Scenario: The GitLab transient set carries the one-hour expiration
 - **WHEN** the GitLab stage modules are inspected
@@ -1192,8 +1193,12 @@ workflow stays deleted.
 - **THEN** every evidence upload is a classified evidence identity carrying no retention override, and the only uploads besides them are the classified transient handoffs with the one-day retention
 
 #### Scenario: The run prunes its transients
-- **WHEN** both workflow units complete, with either conclusion
+- **WHEN** both workflow units complete successfully
 - **THEN** the caller's prune-transients job deletes exactly the artifacts the committed classification calls transient — the handoffs, not the evidence — and its failure is visible on the job's step without altering the run's recorded conclusion
+
+#### Scenario: A failed run keeps its handoffs for the re-run
+- **WHEN** a run fails and a partial re-run of that run is started ("Re-run failed jobs")
+- **THEN** the prune is skipped, the run's handoff artifacts remain within the one-day retention, and the re-run's consumers download them — the prune never makes a re-run unable to start
 
 #### Scenario: Expiry changes no verdict
 - **WHEN** a transient artifact expires after every declared consumer already ran

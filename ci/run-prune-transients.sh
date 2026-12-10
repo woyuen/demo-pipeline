@@ -1,16 +1,17 @@
 #!/bin/sh
 # Transient pruning execution wrapper (prune-transient-artifacts design
 # D3, amended by the single-run adapter): a POSIX-sh member of the
-# run-*.sh family, run by the caller's prune-transients job once both
-# workflow units complete — whatever their conclusion. It deletes exactly
+# run-*.sh family, run by the caller's prune-transients job on a green
+# conclusion — both units complete successfully. It deletes exactly
 # the run's artifacts whose names the committed classification
 # (ci/transient-artifacts.list) calls transient — no other name, no other
-# run — and leaves the evidence artifacts untouched, whatever the
-# units' conclusion. A failed prune is visible on the job's step and
-# never alters the run's recorded conclusion (the step carries
-# continue-on-error: a fork's read-only token cannot delete, and there
-# the one-day retention remains the residency bound — the prune is
-# storage hygiene, never a gate).
+# run — and leaves the evidence artifacts untouched. On a failed run the
+# job is skipped: the handoffs stay for the one-day retention, so a
+# partial re-run of that run still finds its producers' artifacts. A
+# failed prune is visible on the job's step and never alters the run's
+# recorded conclusion (the step carries continue-on-error: a fork's
+# read-only token cannot delete, and there the one-day retention remains
+# the residency bound — the prune is storage hygiene, never a gate).
 # The client is the hosted runner's own `gh` CLI (a tracking dependency,
 # the PyYAML apk precedent: runner-provided, not digest-pinnable), listing
 # and deleting through the Actions REST API with the token in the

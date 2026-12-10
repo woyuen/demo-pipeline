@@ -706,9 +706,10 @@ promotion as a caller-level job needing both units.
   missing handoff. The storage-quota relief rests on the single-run
   restructure itself: one run instead of four, one prefetch instead of
   three, evidence one artifact per producer — and the caller's
-  `prune-transients` job deletes the run's transients once both units
-  complete, so the heavy database transport's residency is the run's
-  length, not a day. GitLab
+  `prune-transients` job deletes the run's transients on a green
+  conclusion, so the heavy database transport's residency is the run's
+  length (on a failed run the handoffs stay for the one-day retention,
+  keeping partial re-runs possible). GitLab
   needs no counterpart: its heavy transport already rides the runner
   cache, its contracts expire in one hour by themselves, and its
   evidence is measured small (the runs of 2026-12-10: ~5 MB per
@@ -852,11 +853,13 @@ promotion as a caller-level job needing both units.
   (`secrets-contract`, `iac-contract`, `sast-contract`, `sca-contract`,
   `cbom-transport`, `cbom-contract`, `vex-contract`, `sign-contract`,
   `grype-db`, `grype-db-ok`), the evidence keeps the platform default.
-  The caller's `prune-transients` job deletes the run's transients once
-  both units complete — whatever the conclusion, its step carries
-  `continue-on-error` so a fork's read-only token never fails the run —
-  which is what bounds the heavy database transport's residency to the
-  run's length.
+  The caller's `prune-transients` job deletes the run's transients on a
+  green conclusion (its step carries `continue-on-error` so a fork's
+  read-only token never fails the run); on a failed run the prune is
+  skipped — the handoffs stay for the one-day retention, so a partial
+  re-run ("Re-run failed jobs") still finds its producers' artifacts —
+  which is what bounds the heavy database transport's residency on the
+  common (green) path to the run's length.
 
 ### The verification key in the registry
 
