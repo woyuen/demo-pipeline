@@ -165,8 +165,10 @@ wiring suites (`pnpm test:py`) enforce entry for entry on both providers —
 an artifact declaration that is classified nowhere fails the suite. On
 GitHub the same two classes hold with the one-day floor as the transient
 retention: the handoffs ride run-scoped artifacts (the platform's
-measured refusal of the within-run cache) and the cleanup workflow is
-gone — the retention bounds their residency by itself:
+measured refusal of the within-run cache), and the caller's
+`prune-transients` job deletes the run's transients once both units
+complete — the heavy database transport's residency is the run's length,
+not a day:
 
 - **Transient** — exists only to cross a job boundary: the four gate
   contract dotenvs (`secrets-prepare`, `iac-prepare`, `sast-prepare`,
@@ -393,7 +395,7 @@ within the run-to-run variance of the same pipeline.
   is its only report file.
 - `grype-db` prefetches the Grype vulnerability database into `.grypedb/`
   (`ci/grype-db.sh`: a stamp beside the database marks the last download;
-  older or missing — beyond the 18-hour window — means download), shared
+  older or missing — beyond the 24-hour window — means download), shared
   with the `sca` and `supply-chain-vex` jobs through the `grype-db` cache
   (pulled only, never pushed by a gate). Having verified the database it
   produced, the prefetch also publishes the dotenv contract
@@ -703,8 +705,10 @@ promotion as a caller-level job needing both units.
   the consuming preparation's own contract validation, naming the
   missing handoff. The storage-quota relief rests on the single-run
   restructure itself: one run instead of four, one prefetch instead of
-  three, evidence one artifact per producer, and no cleanup — the
-  one-day retention bounds the handoffs' residency by itself. GitLab
+  three, evidence one artifact per producer — and the caller's
+  `prune-transients` job deletes the run's transients once both units
+  complete, so the heavy database transport's residency is the run's
+  length, not a day. GitLab
   needs no counterpart: its heavy transport already rides the runner
   cache, its contracts expire in one hour by themselves, and its
   evidence is measured small (the runs of 2026-12-10: ~5 MB per
@@ -790,7 +794,7 @@ promotion as a caller-level job needing both units.
 - **The prefetch and its handoff.** The single `grype-db` job (in the
   supply-chain cluster, needed by the SCA and VEX chains exactly as the
   GitLab `needs:` graph declares) downloads the database once per
-  18-hour window: it restores the shared `grype-db` cache entry (the
+  24-hour window: it restores the shared `grype-db` cache entry (the
   prefix fallback is the shared window's own semantics — a stale entry is
   refreshed by the committed script) and saves it back, so a fresh entry
   is a restore-plus-early-exit. The database it produced — with the
@@ -848,8 +852,11 @@ promotion as a caller-level job needing both units.
   (`secrets-contract`, `iac-contract`, `sast-contract`, `sca-contract`,
   `cbom-transport`, `cbom-contract`, `vex-contract`, `sign-contract`,
   `grype-db`, `grype-db-ok`), the evidence keeps the platform default.
-  There is no cleanup workflow: the one-day retention bounds the
-  handoffs' residency by itself.
+  The caller's `prune-transients` job deletes the run's transients once
+  both units complete — whatever the conclusion, its step carries
+  `continue-on-error` so a fork's read-only token never fails the run —
+  which is what bounds the heavy database transport's residency to the
+  run's length.
 
 ### The verification key in the registry
 

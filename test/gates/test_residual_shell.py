@@ -19,7 +19,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 _NOW = 1_700_000_000
-_MAX_AGE = 64_800  # 18 hours, in seconds — the window both prefetches enforce
+_MAX_AGE = 86_400  # 24 hours, in seconds — the window both prefetches enforce
 
 _WGET_STUB = """\
 #!/bin/sh

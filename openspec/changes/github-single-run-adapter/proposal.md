@@ -80,7 +80,7 @@ measured small (the runs of 2026-12-10: ~5 MB per pipeline).
   exact key naming the run: the producer's save is ordered ahead of the
   consumers' restores by `needs:`, a restore miss fails closed through the
   preparations' existing contract validation, and the cross-run shared
-  caches (the 18-hour database window, the release tarballs, the sast rule
+  caches (the 24-hour database window, the release tarballs, the sast rule
   set, the pnpm store) keep their semantic keys unchanged. Zero transient
   artifacts remain on GitHub, which is what the storage quota measures.
 - **The CBOM is published once.** The merge job's validated document is

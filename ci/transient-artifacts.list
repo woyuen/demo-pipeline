@@ -13,7 +13,7 @@
 # pushed-image pairs). <gitlab-job> names the GitLab job whose artifact
 # block publishes the identity; `-` where a provider has no counterpart
 # (the grype-db transport and its verification contract travel by cache
-# on both providers — GitLab's shared 18-hour entry, GitHub's per-run
+# on both providers — GitLab's shared 24-hour entry, GitHub's per-run
 # handoff entry).
 # <class> is:
 #   transient — exists only to cross a job boundary: expires one hour

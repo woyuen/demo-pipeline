@@ -154,3 +154,40 @@ jobs:
           path: |
             reports/pushed-image-digest.txt
             reports/pushed-image.env
+
+  # The transient-artifact prune (design D5, amended by the measurement):
+  # once both units complete — whatever their conclusion — the run's
+  # artifacts whose names the committed classification
+  # (ci/transient-artifacts.list) calls transient are deleted: the
+  # handoffs have crossed their job boundaries, so the heavy database
+  # transport's residency is the run's length instead of the one-day
+  # floor. The wrapper is the committed run-*.sh member whose only
+  # deletion list is the classification; the client is the hosted
+  # runner's own gh (the tracking dependency, the PyYAML apk precedent:
+  # runner-provided, not digest-pinnable), listing and deleting through
+  # the Actions REST API with the token in the environment only. The job
+  # grants itself actions: write at job level — the artifact-management
+  # scope. The step carries continue-on-error: a fork's read-only token
+  # cannot delete (the one-day retention remains the residency bound
+  # there), and a failed prune must never alter the run's conclusion —
+  # the prune is storage hygiene, never a gate.
+  prune-transients:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write
+    needs: [analysis, supply-chain]
+    if: always()
+    env:
+      WORKFLOW_RUN_ID: ${{ github.run_id }}
+      GITHUB_API_URL: ${{ github.api_url }}
+      GITHUB_REPOSITORY: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      TRANSIENT_ARTIFACTS_LIST: ci/transient-artifacts.list
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Prune the run's transient artifacts
+        continue-on-error: true
+        run: ci/run-prune-transients.sh

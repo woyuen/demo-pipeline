@@ -2,11 +2,11 @@
 
 ## MODIFIED Requirements
 
-### Requirement: Grype database is prefetched once and cached for 18 hours
+### Requirement: Grype database is prefetched once and cached for 24 hours
 The pipeline SHALL run one Grype database prefetch job ahead of the
 vulnerability gates — the dependency scan and the supply-chain matcher
 alike — that downloads the Grype vulnerability database and caches the
-result for at most 18 hours, so the database is downloaded only when the
+result for at most 24 hours, so the database is downloaded only when the
 cache entry is older than that window or missing. The prefetch SHALL write
 a stamp recording when it downloaded and SHALL remove or rewrite that
 stamp only after a successful download. Having verified the database it
@@ -17,11 +17,11 @@ database. The job SHALL apply no severity threshold of its own: it only
 makes the database available.
 
 #### Scenario: Fresh cache skips the download
-- **WHEN** the prefetch job runs and a cache entry younger than 18 hours exists
+- **WHEN** the prefetch job runs and a cache entry younger than 24 hours exists
 - **THEN** it reuses the cached database and performs no download
 
 #### Scenario: Stale or missing cache downloads
-- **WHEN** the prefetch job runs with no cache entry, or an entry older than 18 hours
+- **WHEN** the prefetch job runs with no cache entry, or an entry older than 24 hours
 - **THEN** it downloads the database and refreshes the cache and its stamp
 
 #### Scenario: Download failure leaves no fresh stamp

@@ -69,7 +69,7 @@ On GitHub Actions a job's dependencies SHALL be declared within its own
 workflow. The run's single prefetch job SHALL live in the workflow file
 whose jobs consume the vulnerability database, so the prefetch precedes
 its consumers exactly as the single-pipeline graph does on GitLab. The
-prefetch SHALL restore the shared 18-hour cache entry and SHALL publish
+prefetch SHALL restore the shared 24-hour cache entry and SHALL publish
 the database it produced — with the `GRYPE_DB_OK` verification contract
 it writes beside the same verification — as named, run-scoped artifacts,
 failing closed when it produced none. Its consuming jobs SHALL download
@@ -98,7 +98,7 @@ only between runs and the job-to-job handoff rides artifacts.
 
 #### Scenario: The cache carries only the next run
 - **WHEN** a job saves a cache entry and a job of the same run restores it
-- **THEN** the restore misses — the platform's measured fact (the runs of 2026-12-04, and this change's first run: every same-run handoff restore missed) — so no same-run handoff is wired through the cache, and the cache carries only the cross-run shared entries (the 18-hour database window, the release tarballs, the rule set, the pnpm store)
+- **THEN** the restore misses — the platform's measured fact (the runs of 2026-12-04, and this change's first run: every same-run handoff restore missed) — so no same-run handoff is wired through the cache, and the cache carries only the cross-run shared entries (the 24-hour database window, the release tarballs, the rule set, the pnpm store)
 
 #### Scenario: A handoff restore miss fails closed
 - **WHEN** a consuming preparation finds no handoff artifact (a failed upload, a wrong name, or a producer that never ran)
@@ -117,7 +117,7 @@ only between runs and the job-to-job handoff rides artifacts.
 - **THEN** the prefetch fails naming the empty cache, writes no stamp and no contract, and reports success only when the database is verifiably there
 
 #### Scenario: A fresh shared entry still skips the download
-- **WHEN** the prefetch's restore finds a shared cache entry younger than 18 hours
+- **WHEN** the prefetch's restore finds a shared cache entry younger than 24 hours
 - **THEN** the prefetch performs no download and publishes the shared cached database as its run's handoff entry, and its consuming gates read it
 
 ### Requirement: The GitLab adapter runs locally through a pinned emulator
@@ -223,9 +223,11 @@ one-day floor as the transient retention: the handoffs — the gate
 contracts, the CBOM transport bundle, and the database transport with its
 `GRYPE_DB_OK` contract — ride run-scoped artifacts declared with
 `retention-days: 1` (the platform's measured refusal of the within-run
-cache), the evidence uploads keep the platform default, and the cleanup
-workflow stays deleted — the one-day retention bounds the transients'
-residency by itself.
+cache), the evidence uploads keep the platform default, and the caller's
+`prune-transients` job deletes the run's classified transients once both
+units complete — whatever the conclusion, never altering it — so the
+heavy transport's residency is the run's length; the separate cleanup
+workflow stays deleted.
 
 #### Scenario: The GitLab transient set carries the one-hour expiration
 - **WHEN** the GitLab stage modules are inspected
@@ -246,6 +248,10 @@ residency by itself.
 #### Scenario: GitHub uploads evidence only
 - **WHEN** the GitHub workflow files' evidence uploads are inspected
 - **THEN** every evidence upload is a classified evidence identity carrying no retention override, and the only uploads besides them are the classified transient handoffs with the one-day retention
+
+#### Scenario: The run prunes its transients
+- **WHEN** both workflow units complete, with either conclusion
+- **THEN** the caller's prune-transients job deletes exactly the artifacts the committed classification calls transient — the handoffs, not the evidence — and its failure is visible on the job's step without altering the run's recorded conclusion
 
 #### Scenario: Expiry changes no verdict
 - **WHEN** a transient artifact expires after every declared consumer already ran

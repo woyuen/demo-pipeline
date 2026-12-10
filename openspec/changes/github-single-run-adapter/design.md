@@ -135,18 +135,26 @@ artifacts, the transport measured green on 2026-12-09:
   the missing handoff.
 - The quota relief rests on the single-run restructure itself: one run
   instead of four, one prefetch instead of three, evidence one artifact
-  per producer, and no cleanup — the one-day retention bounds the
-  transients' residency, and the evidence set is measured small.
-- The shared cross-run caches keep their semantic keys — the 18-hour
+  per producer — and the caller's `prune-transients` job (the gh client's
+  one tracking dependency, the PyYAML apk precedent) deletes the
+  run's classified transients once both units complete, whatever their
+  conclusion, so the heavy database transport's residency is the run's
+  length, not the one-day floor. The evidence set is measured small.
+  The prune's step carries `continue-on-error`: a fork's read-only token
+  cannot delete (the one-day retention remains the bound there), and a
+  failed prune never alters the run's conclusion — storage hygiene,
+  never a gate.
+- The shared cross-run caches keep their semantic keys — the 24-hour
   database window, the release tarballs, the rule set, the pnpm store.
   The cache is used only where it works: between runs.
 - *Alternatives rejected*: keeping the per-run cache handoff (refuted by
-  the platform twice); the consumers reading the shared 18-hour entry
+  the platform twice); the consumers reading the shared 24-hour entry
   directly (a cold start fails the gates closed and weakens the
   prefetch-before-consumers determinism — a supply-chain-database spec
-  re-arbitration for no measured need); the cleanup workflow's return
-  (the one-day retention already bounds the residency; the gh client
-  stays out).
+  re-arbitration for no measured need); leaving the handoffs to the
+  one-day retention alone (the heavy database transport resident for a
+  day per push was the quota's last strain — the user's arbitration
+  after the first real run).
 
 **D6 — `act` is removed; the GitLab emulation remains the structural
 proof.** Deleted: `ci/local-github.sh` (201 lines, most of them

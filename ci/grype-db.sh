@@ -3,12 +3,12 @@
 # vulnerability database available to the supply-chain gate, so the matcher
 # never downloads one itself. The database is downloaded into
 # $GRYPE_DB_CACHE_DIR only when the cache holds no stamp or the stamp is
-# older than 18 hours; a successful download writes the stamp
+# older than 24 hours; a successful download writes the stamp
 # (.grype-db-fetched, epoch seconds) beside the database. A failed download
 # leaves no stamp and fails the job, so the next run retries.
 # The job applies no severity threshold of its own: it only makes the
 # database available.
-# The 18-hour window is evaluated with the `date` command found on PATH,
+# The 24-hour window is evaluated with the `date` command found on PATH,
 # which keeps the window hermetically testable. Grype reads its cache
 # location from the same GRYPE_DB_CACHE_DIR variable, so the download is the
 # bare `grype db update`.
@@ -27,7 +27,7 @@ if ! command -v grype >/dev/null 2>&1; then
 fi
 
 stamp=$cache_dir/.grype-db-fetched
-max_age=64800  # 18 hours, in seconds: a daily pipeline downloads once.
+max_age=86400  # 24 hours, in seconds: a daily pipeline downloads once.
 
 # The verified fact travels as a dotenv contract (design D2 of the
 # degrease change): written by this script, beside the verification that
@@ -65,7 +65,7 @@ if [ -f "$stamp" ] && db_present; then
 fi
 age=$((now - fetched))
 if [ "$age" -lt "$max_age" ]; then
-  echo "grype-db: cached vulnerability database is fresh (age ${age}s < 18h); no download"
+  echo "grype-db: cached vulnerability database is fresh (age ${age}s < 24h); no download"
   publish_contract
   exit 0
 fi

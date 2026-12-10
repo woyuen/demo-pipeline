@@ -144,8 +144,14 @@ _JOB_PERMISSION_EXCEPTIONS = {
     "supply-chain-sbom": {"packages": "read"},
     "supply-chain-sign": {"packages": "write"},
     "docker-promote": {"packages": "write"},
+    "prune-transients": {"actions": "write"},
     "supply-chain": {"packages": "write"},  # the call job's grant
 }
+
+# The caller's GitHub-only plumbing job: GitLab bounds its transients'
+# residency by expire_in, so no template job prunes them — the parity
+# union skips this one identity.
+GITHUB_ONLY_JOBS = frozenset({"prune-transients"})
 
 
 def _doc(path: Path) -> dict:
@@ -335,6 +341,8 @@ def _union_defects(caller: dict, clusters: list[dict]) -> list[str]:
     for name in sorted(set(gitlab_jobs) - set(cluster_jobs)):
         defects.append(f"template job '{name}' is missing from the cluster union")
     for name in sorted(set(cluster_jobs) - set(gitlab_jobs)):
+        if name in GITHUB_ONLY_JOBS:
+            continue
         defects.append(f"cluster job '{name}' exists in no GitLab template")
     # Job-for-job parity: the identical commands (the image-run composite's
     # chained script is the before_script/script pair), and the same needs
