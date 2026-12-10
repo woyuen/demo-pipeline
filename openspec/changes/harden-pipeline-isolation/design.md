@@ -97,13 +97,21 @@ Unchanged. The documented platform facts stand: the registry token endpoint auth
 
 - **The promotion's `regctl artifact put` with a custom artifact type**
   (the amended D4 of the prune-transient-artifacts change): measured
-  twice on the GitLab Container Registry (2026-12-10) —
+  three times on the GitLab Container Registry (2026-12-10) —
   `MANIFEST_INVALID: unknown media type`, first with the custom type as
   the layer's label, then with a standard layer label (the registry's
   `artifactType` field itself is validated against its allowlist; the
-  falco/flux/fleet issues are the same class). The kept shape: the key
-  under a digest-named tag with only standard media types and no
-  artifactType; the fresh-output check reads the blob back byte for byte.
+  falco/flux/fleet issues are the same class), and third with the field
+  left unset: with the default manifest media type, regctl builds a
+  config and fills `artifactType` with its default
+  `application/vnd.unknown.config+json` ("using default value for
+  artifact-type is not recommended"), a type outside GitLab's allowlist
+  (which carries `application/vnd.unknown.config.v1+json`, not this
+  one). The kept shape: the key under a digest-named tag with only
+  standard media types, the config's media type declared explicitly as
+  the cosign artifact's `application/vnd.oci.image.config.v1+json`
+  (registry-allowlisted), which keeps `artifactType` unset; the
+  fresh-output check reads the blob back byte for byte.
 - **The key as a cosign attestation**: `cosign attest` validates its
   `--type` against cosign's own fixed predicate vocabulary and rejects
   custom URIs ("invalid predicate type", measured 2026-12-10) — the two

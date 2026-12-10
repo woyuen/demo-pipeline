@@ -117,18 +117,27 @@ if ! printf '%s' "$CI_REGISTRY_PASSWORD" | regctl registry login "$CI_REGISTRY" 
   exit 1
 fi
 
-# The verification key publication (design D4, amended 2026-12-10): the
-# audited key goes to the registry under a tag naming the staged digest —
+# The verification key publication (design D4, amended twice 2026-12-10):
+# the audited key goes to the registry under a tag naming the staged digest —
 # the tag scheme, not the referrers route: the GitLab Container Registry
 # validates every media type in a manifest against its allowlist and
 # rejected the custom artifact type twice (as the layer's label, then as
 # the manifest's artifactType field — the falco/flux/fleet issues are the
-# same class), so the artifact carries only standard media types and no
-# artifactType at all. The identity is the tag: it embeds the digest the
-# key binds to.
+# same class). The third rejection came from the unset field itself:
+# with the default manifest media type, regctl builds a config and, when
+# both artifactType and the config media type are unset, fills artifactType
+# with its default `application/vnd.unknown.config+json` ("using default
+# value for artifact-type is not recommended") — a type outside GitLab's
+# allowlist, measured MANIFEST_INVALID on the platform run of 2026-12-10.
+# Declaring the config's media type — the cosign artifact's shape,
+# `application/vnd.oci.image.config.v1+json`, registry-allowlisted — keeps
+# artifactType unset and leaves both validated fields absent or
+# allowlisted. The identity is the tag: it embeds the digest the key binds
+# to.
 KEY_TAG="sha256-${IMAGE_DIGEST#sha256:}.cosign-pub"
 if ! regctl artifact put \
   --file-media-type application/vnd.oci.image.layer.v1.tar+gzip \
+  --config-type application/vnd.oci.image.config.v1+json \
   --file reports/cosign.pub \
   "$CI_REGISTRY_IMAGE:$KEY_TAG"; then
   echo "promote: pushing the verification key ($CI_REGISTRY_IMAGE:$KEY_TAG) failed" >&2

@@ -411,6 +411,15 @@ def test_wrapper_publishes_the_key_under_the_digest_named_tag_before_the_copy(
     # the type field is validated by the same allowlist.
     assert "--file-media-type application/vnd.oci.image.layer.v1.tar+gzip" in put, put
     assert "--artifact-type" not in put, put
+    # The config's media type is declared explicitly (the third measured
+    # MANIFEST_INVALID rejection, 2026-12-10, the platform run): left unset,
+    # regctl fills the manifest's artifactType with its default
+    # application/vnd.unknown.config+json (the "using default value for
+    # artifact-type" WARN), which GitLab's media-type allowlist rejects. A
+    # declared non-empty config media type — the cosign artifact's shape,
+    # registry-allowlisted — leaves artifactType unset and both validated
+    # fields (config.mediaType, artifactType) absent or allowlisted.
+    assert "--config-type application/vnd.oci.image.config.v1+json" in put, put
     raw_lines = [line for line in lines if line.startswith("manifest get ")]
     assert len(raw_lines) == 2, lines  # the key's raw body, then the promoted tag's digest
     assert any(f"{IMAGE_PATH}:{tag}" in line and "raw-body" in line for line in raw_lines), raw_lines
