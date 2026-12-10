@@ -130,12 +130,14 @@ def _argv_log(sandbox: Path) -> list[str]:
 
 def test_prepare_writes_the_contract_from_the_real_repository(tmp_path: Path) -> None:
     values = iac.prepare(REPO_ROOT, {}, tmp_path / "iac.env")
-    ignore = str(REPO_ROOT / ".trivyignore")
     shared = (
         "config --skip-files *.md"
         " --skip-dirs .git,node_modules,.pnpm-store,.trivycache,.semgrep-cache*,"
         "dist,coverage,reports"
-        f" --ignorefile {ignore}"
+        # The ignore file is validated at preparation time and carried
+        # repo-relative — valid in every hosting form (see the
+        # no-absolute-path test below).
+        " --ignorefile .trivyignore"
     )
     assert values == {
         "IAC_VERDICT_ARGS": f"{shared} --severity CRITICAL,HIGH --exit-code 1 .",
@@ -149,6 +151,23 @@ def test_prepare_carries_no_vex_input(sandbox: Path, tmp_path: Path) -> None:
     set by the adapter."""
     values = iac.prepare(sandbox, {"VEX_FILE": "vex.json"}, tmp_path / "iac.env")
     assert "--vex" not in " | ".join(values.values())
+
+
+def test_prepare_bakes_no_absolute_path_into_the_argv(sandbox: Path) -> None:
+    """Measured on the first hardened GitHub run (2026-12-10): the
+    configuration-scan job converted to the runtime-invocation form mounts
+    the workspace at a different root inside the tool container
+    (`/work`), so an ignorefile path absolute at preparation time
+    (`/__w/...` — where the preparation's container happens to mount it)
+    is invalid at execution: Trivy died with 'ignore file not found'. The
+    contract's argv is therefore shape-agnostic — the ignorefile is the
+    repo-relative name, valid in every hosting form (the container job,
+    the runtime invocation, the GitLab job container, the local wrapper):
+    every shape runs the tool from the repository root."""
+    values = iac.prepare(sandbox, {}, sandbox / "reports" / "iac.env")
+    tokens = values["IAC_VERDICT_ARGS"].split()
+    assert tokens[tokens.index("--ignorefile") + 1] == ".trivyignore"
+    assert not Path(tokens[tokens.index("--ignorefile") + 1]).is_absolute()
 
 
 def test_prepare_fails_closed_when_the_ignore_file_is_missing(
@@ -282,10 +301,13 @@ def test_wrapper_declares_no_vulnerability_database(sandbox: Path) -> None:
 def test_wrapper_passes_the_ignore_file_to_every_invocation(
     sandbox: Path,
 ) -> None:
+    """Every invocation receives the ignore file — as the repo-relative
+    name the contract carries, resolved from the repository root the
+    wrapper cds to (the shape-agnostic form; the stub's own ignore-file
+    read below proves the file actually reaches the tool)."""
     result = _run_wrapper(sandbox, STUB_SEVERITY="CRITICAL")
     assert result.returncode == 1
-    ignore = str(sandbox / ".trivyignore")
-    assert all(f"--ignorefile {ignore}" in line for line in _argv_log(sandbox))
+    assert all("--ignorefile .trivyignore" in line for line in _argv_log(sandbox))
 
 
 def test_wrapper_runs_only_two_passes(sandbox: Path) -> None:

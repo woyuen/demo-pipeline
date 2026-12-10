@@ -59,7 +59,9 @@ def prepare(
     ignore file is missing or unreadable, or the blocking severity list
     carries an unknown severity.
     """
-    ignore = _require_ignore_file(repo_root)
+    # The validation stays fail-closed: the preparation names the missing
+    # ignore file before anything runs.
+    _require_ignore_file(repo_root)
     severity = _blocking_severity(env)
     shared = (
         "config",
@@ -69,8 +71,14 @@ def prepare(
         "*.md",
         "--skip-dirs",
         ",".join(_SKIP_DIRS),
+        # The ignore file is validated absolute at preparation time but
+        # carried repo-relative: the runtime-invocation shape mounts the
+        # workspace at a different root inside the tool container
+        # (measured 2026-12-10 — an absolute preparation-time path died
+        # with 'ignore file not found'), and every hosting form runs the
+        # tool from the repository root.
         "--ignorefile",
-        str(ignore),
+        _IGNORE_FILE.name,
     )
     values = {
         # The verdict pass carries the severity filter and the blocking

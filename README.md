@@ -199,7 +199,11 @@ networked-by-design sets per provider, asserted by both wiring suites:
   the data file was staged beside the binary). The staging lives in the
   installers (fail-closed, a search that matches nothing fails the
   provision step); the local reproduction confirmed the libraries alone
-  fail and the libraries plus the data file pass.
+  fail and the libraries plus the data file pass. The same first run
+  measured the contract rule the split rides on: the preparations' argv
+  carries repo-relative paths only (the tool container's workspace root
+  differs from the preparation's — the ignorefile absolute at
+  preparation time died with "ignore file not found").
 - **Local fidelity**: `gitlab-ci-local` has no per-job network mode (its
   `--network` is global, and the local entry runs `--network host` for the
   loopback registry), so the local emulation runs every job **with**
