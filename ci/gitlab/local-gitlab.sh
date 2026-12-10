@@ -63,6 +63,10 @@ stop_registry() {
 LOCAL_REGISTRY_USER=local-ci
 LOCAL_REGISTRY_PASSWORD=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 
+# The emulator's state (the synced build and artifact directories) lives in
+# the CI state home, not at the repository root.
+STATE_DIR=ci/cache/gitlab-ci-local
+
 # The emulated jobs receive the same registry variables the pipeline
 # provides per job (design D4); ci/common/wrappers/run-docker-build.sh consumes them
 # unchanged. --privileged is a measured local accommodation (first run
@@ -101,6 +105,7 @@ rc=0
 gitlab-ci-local \
   --privileged \
   --network host \
+  --state-dir "$STATE_DIR" \
   --volume "$REGISTRIES_CONF_PATH:/etc/containers/registries.conf:ro" \
   --variable "CI_REGISTRY=127.0.0.1:5000" \
   --variable "CI_REGISTRY_IMAGE=127.0.0.1:5000/$REPO_NAME" \

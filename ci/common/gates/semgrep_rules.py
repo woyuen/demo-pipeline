@@ -205,7 +205,7 @@ def main() -> int:
     """The wrapper's entry: stdout is the rules.json path, exit codes are
     the verdict; progress and failures go to stderr."""
     repo_root = Path(__file__).resolve().parents[3]
-    cache_root = repo_root / ".semgrep-cache" / "semgrep-rules"
+    cache_root = repo_root / "ci/cache/semgrep-cache" / "semgrep-rules"
     try:
         config = RulesConfig.load(repo_root / "ci" / "common" / "semgrep" / "semgrep-rules.list")
         rules_json = build_rule_set(config, cache_root, _urllib_fetch)

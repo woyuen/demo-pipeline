@@ -64,7 +64,7 @@ HANDOFF_UPLOADS = {
     "cbom-contract": ("reports/supply-chain-cbom.env",),
     "vex-contract": ("reports/supply-chain-vex.env",),
     "sign-contract": ("reports/supply-chain-sign.env",),
-    "grype-db": (".grypedb",),
+    "grype-db": ("ci/cache/grypedb",),
     "grype-db-ok": ("reports/grype-db-ok.env",),
 }
 
@@ -807,7 +807,7 @@ def _sast_cache_defects(workflows: list[dict]) -> list[str]:
         defects.append("the sast job declares no rule-set cache keyed on the pin")
         return defects
     paths = _paths((entries[0].get("with") or {}).get("path"))
-    if sorted(paths) != [".semgrep-cache"]:
+    if sorted(paths) != ["ci/cache/semgrep-cache"]:
         defects.append(f"the rule-set cache carries {sorted(paths)}")
     return defects
 

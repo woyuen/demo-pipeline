@@ -46,7 +46,7 @@ jobs:
           persist-credentials: false
       - uses: actions/cache@{CACHE_SHA}
         with:
-          path: .tarball-cache
+          path: ci/cache/tarball-cache
 """
 
 

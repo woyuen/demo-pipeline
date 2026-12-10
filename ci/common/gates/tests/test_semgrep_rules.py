@@ -491,7 +491,7 @@ def test_wrapper_prints_the_rules_json_path_and_exits_zero(
     wrapper_sandbox: Path,
 ) -> None:
     """The stdout contract ci/common/wrappers/run-sast.sh consumes: the printed rules.json path."""
-    entry = wrapper_sandbox / ".semgrep-cache" / "semgrep-rules" / _PINNED_SHA
+    entry = wrapper_sandbox / "ci/cache/semgrep-cache" / "semgrep-rules" / _PINNED_SHA
     entry.mkdir(parents=True)
     (entry / ".ok").write_text("sha=stale-content\n", encoding="utf-8")
     rules_json = entry / "rules.json"
@@ -523,8 +523,8 @@ def test_wrapper_fails_closed_on_a_missing_sha_without_fetching(
     assert result.returncode != 0
     assert "SEMGREP_RULES_SHA" in result.stderr
     assert "unreachable" not in result.stderr
-    assert not (wrapper_sandbox / ".semgrep-cache").exists() or not any(
-        (wrapper_sandbox / ".semgrep-cache").rglob("*.ok")
+    assert not (wrapper_sandbox / "ci/cache/semgrep-cache").exists() or not any(
+        (wrapper_sandbox / "ci/cache/semgrep-cache").rglob("*.ok")
     )
 
 
@@ -667,7 +667,7 @@ jobs:
         run: |
           docker run --rm \\
             --volume "$PWD":/work:ro \\
-            --volume "$PWD/.grypedb":/work/.grypedb \\
+            --volume "$PWD/ci/cache/grypedb":/work/ci/cache/grypedb \\
             --workdir /work \\
             alpine:3.24.2 \\
             sh -c 'ci/common/tools/install-grype.sh && ci/common/wrappers/grype-db.sh'
@@ -694,7 +694,7 @@ jobs:
         run: |
           docker run --rm \\
             --volume "$PWD":/work:ro \\
-            --volume "$PWD/.grypedb":/work/.grypedb \\
+            --volume "$PWD/ci/cache/grypedb":/work/ci/cache/grypedb \\
             --workdir /work \\
             "$ALPINE_IMAGE" \\
             sh -c 'ci/common/tools/install-grype.sh && ci/common/wrappers/grype-db.sh'

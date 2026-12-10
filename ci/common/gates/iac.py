@@ -31,7 +31,7 @@ _SKIP_DIRS = (
     "node_modules",
     ".pnpm-store",
     ".trivycache",
-    ".semgrep-cache*",
+    "ci/cache/semgrep-cache*",
     "dist",
     "coverage",
     "reports",

@@ -102,7 +102,7 @@ The scanners are local binaries pinned through `mise.toml` (`semgrep`,
 cloning. The secret scanner makes no
 outbound call (live validation disabled); the Semgrep rules are downloaded
 once from the official semgrep-rules repository at the digest recorded in
-`ci/common/semgrep/semgrep-rules.list` and cached in `.semgrep-cache/` (shared with CI;
+`ci/common/semgrep/semgrep-rules.list` and cached in `ci/cache/semgrep-cache/` (shared with CI;
 the cache entry is keyed on the committed rules configuration). The rule
 set is built by the committed
 Python gate module (`ci/common/gates/semgrep_rules.py`, behind the thin
@@ -390,7 +390,7 @@ gates. The build itself is cold by measurement (no layer cache — see the
 build-storage note). Two warm runs are recorded: **4 min 56 s** with the
 `TARBALL_CACHE_DIR` fix just landed (the installer tarball cache was
 declared but not yet named to the helper — the
-`.tarball-cache/: no matching files` warning was the symptom) and
+`ci/cache/tarball-cache/: no matching files` warning was the symptom) and
 **5 min 06 s** with the tarball cache active (checksums fetched fresh, the
 tarballs served from the cache): the tarball saving — release downloads of
 a few MB against the registry and runner transfers that dominate — is
@@ -507,7 +507,7 @@ within the run-to-run variance of the same pipeline.
   full-severity JSON (`reports/grype-sca.json`) plus the published SARIF
   — the configuration scan's published SARIF (`reports/trivy-iac.sarif`)
   is its only report file.
-- `grype-db` prefetches the Grype vulnerability database into `.grypedb/`
+- `grype-db` prefetches the Grype vulnerability database into `ci/cache/grypedb/`
   (`ci/common/wrappers/grype-db.sh`: a stamp beside the database marks the last download;
   older or missing — beyond the 24-hour window — means download), shared
   with the `sca` and `supply-chain-vex` jobs through the `grype-db` cache
@@ -1144,7 +1144,9 @@ at run time, committed nowhere) into the emulated job environment, stops the
 container when the run ends, and fails closed naming port 5000 if it is
 already in use. The committed `ci/common/wrappers/run-docker-build.sh` runs unchanged: the
 image is built and staged into the local registry exactly as the job does it
-in CI.
+in CI. The emulator's state (the synced build and artifact directories)
+lives in the CI state home (`ci/cache/gitlab-ci-local`, the `--state-dir`
+the entry passes) — the repository root carries no tool state.
 
 Measured on the first local run (2026-12-08, gitlab-ci-local 4.77.1,
 pinned images as committed):
@@ -1337,7 +1339,7 @@ TRIAL_DIGEST=<the Docker-Content-Digest the curl above returned>
 # neither is needed). Hand-set contract values (the audit needs the CI
 # evidence set; a GitLab job receives them injected).
 TRIAL_COMMIT=$(git rev-parse HEAD)
-mkdir -p reports .tarball-cache
+mkdir -p reports ci/cache/tarball-cache
 cat /etc/ssl/certs/ca-certificates.crt reports/format-trial/tls/registry.crt \
   > reports/format-trial/tls/ca-bundle.crt
 docker run --rm --network host \
@@ -1351,7 +1353,7 @@ docker run --rm --network host \
   -e IMAGE_DIGEST="$TRIAL_DIGEST" \
   -v "$PWD":/work:ro \
   -v "$PWD/reports":/work/reports \
-  -v "$PWD/.tarball-cache":/work/.tarball-cache \
+  -v "$PWD/ci/cache/tarball-cache":/work/ci/cache/tarball-cache \
   -w /work \
   "$(grep '^ALPINE_IMAGE=' ci/common/tools/tool-images.env | cut -d= -f2-)" \
   sh -c 'ci/common/tools/install-regctl.sh && ci/common/wrappers/run-docker-promote.sh'
@@ -1387,7 +1389,7 @@ docker run --rm --network host \
   -e IMAGE_DIGEST="$TRIAL_DIGEST" \
   -v "$PWD":/work:ro \
   -v "$PWD/reports":/work/reports \
-  -v "$PWD/.tarball-cache":/work/.tarball-cache \
+  -v "$PWD/ci/cache/tarball-cache":/work/ci/cache/tarball-cache \
   -w /work \
   "$(grep '^ALPINE_IMAGE=' ci/common/tools/tool-images.env | cut -d= -f2-)" \
   sh -c 'ci/common/tools/install-regctl.sh && ci/common/wrappers/run-docker-promote.sh'
@@ -1447,8 +1449,8 @@ directory cataloger is lockfile-only on syft 1.57.2). Measured on the first
 run after the `grype-db` artifact handoff landed (2026-12-08): within the
 `dir:.` target the go-module binary cataloger also reads the modules linked
 into the scanner's own binary, so the scan scope excludes the job scratch
-directories the `sca` container itself creates — `.grype-bin/` (the writable
-bin mount), `.grypedb/` (the prefetched database) and `.tarball-cache/` (the
+directories the `sca` container itself creates — `ci/cache/grype-bin/` (the writable
+bin mount), `ci/cache/grypedb/` (the prefetched database) and `ci/cache/tarball-cache/` (the
 release tarballs); without it the gate blocked on its own grype binary (a
 HIGH advisory with no fix version published). These are scan-scope
 exclusions only: vulnerability exclusions remain the committed VEX

@@ -28,7 +28,7 @@ cbom-repo:
   stage: secure
   image: $ALPINE_IMAGE
   variables:
-    TARBALL_CACHE_DIR: ".tarball-cache"
+    TARBALL_CACHE_DIR: "ci/cache/tarball-cache"
   before_script:
     - ci/common/tools/install-cbom.sh
   needs: []
@@ -38,7 +38,7 @@ cbom-repo:
         - ci/common/tools/tool-versions.list
       prefix: cdxgen-release
     paths:
-      - .tarball-cache/
+      - ci/cache/tarball-cache/
     policy: pull-push
   script:
     - ci/common/wrappers/run-cbom-repo.sh
@@ -123,7 +123,7 @@ cbom-merge:
   stage: secure
   image: $ALPINE_IMAGE
   variables:
-    TARBALL_CACHE_DIR: ".tarball-cache"
+    TARBALL_CACHE_DIR: "ci/cache/tarball-cache"
   before_script:
     - ci/common/tools/install-cyclonedx-cli.sh
   needs: [cbom-merge-prepare]
@@ -134,7 +134,7 @@ cbom-merge:
         - ci/common/tools/tool-versions.list
       prefix: cyclonedx-release
     paths:
-      - .tarball-cache/
+      - ci/cache/tarball-cache/
     policy: pull-push
   script:
     - ci/common/wrappers/run-cbom-merge.sh
@@ -154,7 +154,7 @@ supply-chain-sbom:
   # The helper only caches when the variable names the directory (the
   # cache declaration and the variable are one contract — design D3).
   variables:
-    TARBALL_CACHE_DIR: ".tarball-cache"
+    TARBALL_CACHE_DIR: "ci/cache/tarball-cache"
   before_script:
     - ci/common/tools/install-syft.sh
   # The merged trivial pair (design D5): the wrapper guards the trivial
@@ -174,7 +174,7 @@ supply-chain-sbom:
         - ci/common/tools/tool-versions.list
       prefix: syft-release
     paths:
-      - .tarball-cache/
+      - ci/cache/tarball-cache/
     policy: pull-push
   script:
     - ci/common/wrappers/run-sbom.sh
@@ -200,7 +200,7 @@ supply-chain-vex-prepare:
   image: $PYTHON_IMAGE
   needs: [docker-build, grype-db, supply-chain-sbom]
   variables:
-    GRYPE_DB_CACHE_DIR: ".grypedb"
+    GRYPE_DB_CACHE_DIR: "ci/cache/grypedb"
     VEX_FILE: "vex/openvex.json"
   script:
     - PYTHONPATH=ci/common python3 -m gates.supply_chain vex
@@ -224,8 +224,8 @@ supply-chain-vex:
   needs: [docker-build, grype-db, supply-chain-sbom, supply-chain-vex-prepare]
   dependencies: [docker-build, supply-chain-sbom, supply-chain-vex-prepare]
   variables:
-    GRYPE_DB_CACHE_DIR: ".grypedb"
-    TARBALL_CACHE_DIR: ".tarball-cache"
+    GRYPE_DB_CACHE_DIR: "ci/cache/grypedb"
+    TARBALL_CACHE_DIR: "ci/cache/tarball-cache"
   # Two cache entries (design D3 + the grype-db prefetch): the matcher's
   # prefetched database, pulled only, and the grype release tarball
   # (version-keyed, pull-push — see supply-chain-sbom).
@@ -234,14 +234,14 @@ supply-chain-vex:
       # The paths are what make the entry restorable: a pull-only cache without
       # them is silently dropped by the runner (no "Restoring cache" step).
       paths:
-        - .grypedb/
+        - ci/cache/grypedb/
       policy: pull
     - key:
         files:
           - ci/common/tools/tool-versions.list
         prefix: grype-release
       paths:
-        - .tarball-cache/
+        - ci/cache/tarball-cache/
       policy: pull-push
   script:
     - ci/common/wrappers/run-vex.sh
@@ -290,7 +290,7 @@ supply-chain-sign:
   stage: secure
   image: $ALPINE_IMAGE
   variables:
-    TARBALL_CACHE_DIR: ".tarball-cache"
+    TARBALL_CACHE_DIR: "ci/cache/tarball-cache"
   before_script:
     - ci/common/tools/install-cosign.sh
   # The ephemeral private key must never cross a job boundary (artifact,
@@ -309,7 +309,7 @@ supply-chain-sign:
         - ci/common/tools/tool-versions.list
       prefix: cosign-release
     paths:
-      - .tarball-cache/
+      - ci/cache/tarball-cache/
     policy: pull-push
   script:
     - ci/common/wrappers/run-sign.sh
@@ -351,10 +351,10 @@ docker-promote:
         - ci/common/tools/tool-versions.list
       prefix: regctl-release
     paths:
-      - .tarball-cache/
+      - ci/cache/tarball-cache/
     policy: pull-push
   variables:
-    TARBALL_CACHE_DIR: ".tarball-cache"
+    TARBALL_CACHE_DIR: "ci/cache/tarball-cache"
   # The promotion runs only when the audited evidence jobs passed
   # (`needs` edges); the wrapper audits their artifacts in-job before the
   # copy.

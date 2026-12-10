@@ -22,7 +22,7 @@ inputs:
     required: false
     default: ""
   include-hidden:
-    description: '"true" publishes hidden files (the grype-db transport carries the .grypedb stamp).'
+    description: '"true" publishes hidden files (the grype-db transport carries the ci/cache/grypedb stamp).'
     required: false
     default: "false"
 runs:

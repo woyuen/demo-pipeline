@@ -88,7 +88,7 @@ sast:
         - ci/common/semgrep/semgrep-rules.list
       prefix: semgrep-rules
     paths:
-      - .semgrep-cache/
+      - ci/cache/semgrep-cache/
     policy: pull-push
   artifacts:
     when: always
@@ -109,7 +109,7 @@ sca-prepare:
   needs: [grype-db]
   dependencies: [grype-db]
   variables:
-    GRYPE_DB_CACHE_DIR: ".grypedb"
+    GRYPE_DB_CACHE_DIR: "ci/cache/grypedb"
     # The justification for dependency findings that block unless a VEX
     # statement covers them: the committed statements name the affected
     # package PURLs. The preparation validates the file and bakes the
@@ -142,10 +142,10 @@ sca:
   needs: [grype-db, sca-prepare]
   dependencies: [sca-prepare]
   variables:
-    GRYPE_DB_CACHE_DIR: ".grypedb"
+    GRYPE_DB_CACHE_DIR: "ci/cache/grypedb"
     # The helper only caches when the variable names the directory (the
     # cache declaration and the variable are one contract — design D3).
-    TARBALL_CACHE_DIR: ".tarball-cache"
+    TARBALL_CACHE_DIR: "ci/cache/tarball-cache"
   # Two cache entries (design D3 + the grype-db prefetch): the grype release
   # tarball (version-keyed, pull-push — see supply-chain-sbom) and the
   # prefetched database, pulled only.
@@ -155,13 +155,13 @@ sca:
           - ci/common/tools/tool-versions.list
         prefix: grype-release
       paths:
-        - .tarball-cache/
+        - ci/cache/tarball-cache/
       policy: pull-push
     - key: grype-db
       # The paths are what make the entry restorable: a pull-only cache without
       # them is silently dropped by the runner (no "Restoring cache" step).
       paths:
-        - .grypedb/
+        - ci/cache/grypedb/
       policy: pull
   script:
     - ci/common/wrappers/run-sca.sh

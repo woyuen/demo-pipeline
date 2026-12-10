@@ -93,13 +93,17 @@ def layout_violations(root: Path) -> list[str]:
                 violations.append(f"missing home: .github/scripts/{name}")
 
     # The shared tree's root carries nothing itself: every entry under ci/
-    # belongs to one of the two homes.
+    # belongs to one of the three homes — the two code homes (the
+    # provider-agnostic core and the GitLab adapter) and the state home
+    # (ci/cache, the gitignored runtime state the adapters' cache blocks,
+    # the workflows' mounts and the tools' cache_dir settings point into;
+    # it carries no committed code, so nothing is scanned inside it).
     if ci.is_dir():
         for path in sorted(ci.iterdir()):
             rel = path.relative_to(root).as_posix()
             if path.is_file():
                 violations.append(f"loose file under ci/: {rel}")
-            elif path.name not in ("common", "gitlab"):
+            elif path.name not in ("common", "gitlab", "cache"):
                 violations.append(f"stray directory under ci/: {rel}")
     return violations
 

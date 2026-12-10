@@ -348,7 +348,7 @@ jobs:
   #
   # Measured amendment (first real run, 2026-12-04): the full-history
   # checkout is what makes semgrep's own baseline handling work; and
-  # ci/common/semgrep/semgrep-rules.sh builds the rule set into .semgrep-cache/ inside the
+  # ci/common/semgrep/semgrep-rules.sh builds the rule set into ci/cache/semgrep-cache/ inside the
   # workspace, which the read-only workspace mount must not swallow — the
   # directory is gitignored and excluded from the SCA scan, so only it
   # rides read-write over the read-only workspace.
@@ -377,7 +377,7 @@ jobs:
           persist-credentials: false
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: .semgrep-cache
+          path: ci/cache/semgrep-cache
           key: semgrep-rules-${{ hashFiles('ci/common/semgrep/semgrep-rules.list') }}
       - name: Download the preparation's contract
         uses: ./.github/actions/fetch
@@ -394,7 +394,7 @@ jobs:
         with:
           image: semgrep/semgrep:1.187.0@sha256:0c8dfa7aa1ca8c50233ec9110e8cd88d139dedd603d56507493f74c6f4b3e062
           script: apk add --no-cache "py3-yaml=${PYYAML_VERSION}" && ci/common/semgrep/semgrep-rules.sh
-          mounts: .semgrep-cache
+          mounts: ci/cache/semgrep-cache
           envs: PYYAML_VERSION
       # The isolated scan (design D1 of harden-pipeline-isolation): the
       # rule set is complete (the builder short-circuits on the entry the
@@ -405,7 +405,7 @@ jobs:
         with:
           image: semgrep/semgrep:1.187.0@sha256:0c8dfa7aa1ca8c50233ec9110e8cd88d139dedd603d56507493f74c6f4b3e062
           script: ci/common/wrappers/run-sast.sh
-          mounts: reports .semgrep-cache
+          mounts: reports ci/cache/semgrep-cache
           open-mounts: reports
           network: none
           envs: SAST_SCAN_ARGS SAST_BLOCKING

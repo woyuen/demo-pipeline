@@ -37,23 +37,23 @@ _SELECT_CATALOGERS = "+javascript-package-cataloger"
 # Directories that are never repository source — version control internals,
 # installed dependencies and package stores, the tooling caches and generated
 # outputs, and the SCA job's own tool directories: the writable bin mount
-# (.grype-bin), the prefetched database (.grypedb) and the release tarball
-# cache (.tarball-cache). Measured on the pinned Grype 0.122.1 (run of
+# (ci/cache/grype-bin), the prefetched database (ci/cache/grypedb) and the release tarball
+# cache (ci/cache/tarball-cache). Measured on the pinned Grype 0.122.1 (run of
 # 2026-12-08): within `dir:.` the go-module binary cataloger reads the grype
-# binary's linked modules, so an unexcluded .grype-bin makes the gate block
+# binary's linked modules, so an unexcluded ci/cache/grype-bin makes the gate block
 # on its own scanner. One --exclude argument per directory, anchored to the
 # scan root (grype's --exclude takes doublestar globs, measured on 0.122.1).
 _EXCLUDED_DIRS = (
     ".git",
     "node_modules",
     ".pnpm-store",
-    ".semgrep-cache*",
+    "ci/cache/semgrep-cache*",
     "dist",
     "coverage",
     "reports",
-    ".grype-bin",
-    ".grypedb",
-    ".tarball-cache",
+    "ci/cache/grype-bin",
+    "ci/cache/grypedb",
+    "ci/cache/tarball-cache",
 )
 
 

@@ -99,7 +99,7 @@ def _gcl_tokens(sandbox: Path) -> list[list[str]]:
     return [line.split() for line in path.read_text(encoding="utf-8").splitlines()]
 
 
-_FLAGS_WITH_A_VALUE = ("--variable", "--network", "--volume")
+_FLAGS_WITH_A_VALUE = ("--variable", "--network", "--volume", "--state-dir")
 
 
 def _positional(argv: list[str]) -> list[str]:

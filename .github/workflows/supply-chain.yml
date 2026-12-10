@@ -46,7 +46,7 @@ permissions: {}
 jobs:
   # Grype vulnerability-database prefetch (the GitLab check template's
   # design D6): downloads the database once per 18-hour window into
-  # .grypedb/ and shares it across runs through the shared cache; the
+  # ci/cache/grypedb/ and shares it across runs through the shared cache; the
   # database it produced — with the GRYPE_DB_OK verification contract it
   # writes beside the same verification — travels to this run's consumers
   # as the per-run handoff entry (design D5). The pinned Alpine base is
@@ -73,11 +73,11 @@ jobs:
       # shared entry is refreshed by the committed script).
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: .tarball-cache
+          path: ci/cache/tarball-cache
           key: grype-release-${{ hashFiles('ci/common/tools/tool-versions.list') }}
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: .grypedb
+          path: ci/cache/grypedb
           key: grype-db
           restore-keys: grype-db
       - name: Prefetch the Grype vulnerability database in the pinned image
@@ -85,10 +85,10 @@ jobs:
         with:
           image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
           script: ci/common/tools/install-grype.sh && ci/common/wrappers/grype-db.sh
-          mounts: reports .grypedb .tarball-cache
-          writable-bin: .grype-bin
+          mounts: reports ci/cache/grypedb ci/cache/tarball-cache
+          writable-bin: ci/cache/grype-bin
           user: runner
-          envs: GRYPE_DB_CACHE_DIR=.grypedb TARBALL_CACHE_DIR=.tarball-cache
+          envs: GRYPE_DB_CACHE_DIR=ci/cache/grypedb TARBALL_CACHE_DIR=ci/cache/tarball-cache
       # The run's handoff artifacts (design D5): the database and its
       # verification contract travel as run-scoped artifacts — the
       # transport measured green (2026-12-09); the platform's cache
@@ -98,7 +98,7 @@ jobs:
         uses: ./.github/actions/publish
         with:
           name: grype-db
-          path: .grypedb
+          path: ci/cache/grypedb
           if-no-files-found: error
           retention: "1"
           include-hidden: "true"
@@ -173,7 +173,7 @@ jobs:
     container: python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
     needs: [grype-db]
     env:
-      GRYPE_DB_CACHE_DIR: .grypedb
+      GRYPE_DB_CACHE_DIR: ci/cache/grypedb
       # The justification for dependency findings that block unless a VEX
       # statement covers them: the committed statements name the affected
       # package PURLs. The preparation validates the file and bakes the
@@ -188,7 +188,7 @@ jobs:
         uses: ./.github/actions/fetch
         with:
           name: grype-db
-          path: .grypedb
+          path: ci/cache/grypedb
       - name: Download the prefetch's verification contract
         uses: ./.github/actions/fetch
         with:
@@ -228,7 +228,7 @@ jobs:
         uses: ./.github/actions/fetch
         with:
           name: grype-db
-          path: .grypedb
+          path: ci/cache/grypedb
       - name: Download the preparation's contract
         uses: ./.github/actions/fetch
         with:
@@ -244,10 +244,10 @@ jobs:
         with:
           image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
           script: ci/common/tools/install-grype.sh
-          mounts: .tarball-cache
-          writable-bin: .grype-bin
+          mounts: ci/cache/tarball-cache
+          writable-bin: ci/cache/grype-bin
           user: runner
-          envs: TARBALL_CACHE_DIR=.tarball-cache
+          envs: TARBALL_CACHE_DIR=ci/cache/tarball-cache
       # The isolated scan (design D1 of harden-pipeline-isolation): the
       # scan consumes the checkout and the run's database artifact — no
       # network — with `--network none`.
@@ -256,11 +256,11 @@ jobs:
         with:
           image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
           script: ci/common/wrappers/run-sca.sh
-          mounts: reports .grypedb
-          writable-bin: .grype-bin
+          mounts: reports ci/cache/grypedb
+          writable-bin: ci/cache/grype-bin
           user: runner
           network: none
-          envs: GRYPE_DB_CACHE_DIR=.grypedb SCA_ARGS SCA_SELECT_CATALOGERS
+          envs: GRYPE_DB_CACHE_DIR=ci/cache/grypedb SCA_ARGS SCA_SELECT_CATALOGERS
       - name: Publish the SCA evidence
         if: always()
         uses: ./.github/actions/publish
@@ -298,16 +298,16 @@ jobs:
         with:
           image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
           script: ci/common/tools/install-cbom.sh
-          mounts: .tarball-cache
-          writable-bin: .cbom-bin
-          envs: TARBALL_CACHE_DIR=.tarball-cache
+          mounts: ci/cache/tarball-cache
+          writable-bin: ci/cache/cbom-bin
+          envs: TARBALL_CACHE_DIR=ci/cache/tarball-cache
       - name: Repository CBOM pass in the pinned image
         uses: ./.github/actions/image-run
         with:
           image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
           script: ci/common/wrappers/run-cbom-repo.sh
           mounts: reports
-          writable-bin: .cbom-bin
+          writable-bin: ci/cache/cbom-bin
           network: none
           envs: LD_LIBRARY_PATH=/usr/local/bin
       - name: Publish the repository CBOM
@@ -446,9 +446,9 @@ jobs:
         with:
           image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
           script: ci/common/tools/install-cyclonedx-cli.sh
-          mounts: .tarball-cache
-          writable-bin: .cbom-bin
-          envs: TARBALL_CACHE_DIR=.tarball-cache
+          mounts: ci/cache/tarball-cache
+          writable-bin: ci/cache/cbom-bin
+          envs: TARBALL_CACHE_DIR=ci/cache/tarball-cache
       # The isolated validation (design D1 of harden-pipeline-isolation):
       # the validation consumes the merged document — no network — with
       # `--network none`; the staged runtime libraries and the staged ICU
@@ -462,7 +462,7 @@ jobs:
           image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
           script: ci/common/wrappers/run-cbom-merge.sh
           mounts: reports
-          writable-bin: .cbom-bin
+          writable-bin: ci/cache/cbom-bin
           network: none
           envs: >-
             CBOM_VALIDATE_ARGS
@@ -513,10 +513,10 @@ jobs:
         with:
           image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
           script: ci/common/tools/install-syft.sh && ci/common/wrappers/run-sbom.sh
-          mounts: reports .tarball-cache
+          mounts: reports ci/cache/tarball-cache
           envs: >-
             IMAGE_DIGEST CI_REGISTRY CI_REGISTRY_IMAGE CI_REGISTRY_USER
-            CI_REGISTRY_PASSWORD TARBALL_CACHE_DIR=.tarball-cache
+            CI_REGISTRY_PASSWORD TARBALL_CACHE_DIR=ci/cache/tarball-cache
       - name: Publish the SBOM evidence
         if: always()
         uses: ./.github/actions/publish
@@ -547,7 +547,7 @@ jobs:
       CI_REGISTRY_IMAGE: ghcr.io/woyuen/demo-pipeline
       CI_REGISTRY_USER: ${{ github.actor }}
       CI_REGISTRY_PASSWORD: ${{ github.token }}
-      GRYPE_DB_CACHE_DIR: .grypedb
+      GRYPE_DB_CACHE_DIR: ci/cache/grypedb
       VEX_FILE: vex/openvex.json
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -557,7 +557,7 @@ jobs:
         uses: ./.github/actions/fetch
         with:
           name: grype-db
-          path: .grypedb
+          path: ci/cache/grypedb
       - name: Download the prefetch's verification contract
         uses: ./.github/actions/fetch
         with:
@@ -603,7 +603,7 @@ jobs:
         uses: ./.github/actions/fetch
         with:
           name: grype-db
-          path: .grypedb
+          path: ci/cache/grypedb
       - name: Download the preparation's contract
         uses: ./.github/actions/fetch
         with:
@@ -628,10 +628,10 @@ jobs:
         with:
           image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
           script: ci/common/tools/install-grype.sh
-          mounts: .tarball-cache
-          writable-bin: .grype-bin
+          mounts: ci/cache/tarball-cache
+          writable-bin: ci/cache/grype-bin
           user: runner
-          envs: TARBALL_CACHE_DIR=.tarball-cache
+          envs: TARBALL_CACHE_DIR=ci/cache/tarball-cache
       # The isolated matcher (design D1 of harden-pipeline-isolation): the
       # matcher never contacts the registry — it consumes the catalogue the
       # sbom job produced and the run's database artifact — so its
@@ -641,11 +641,11 @@ jobs:
         with:
           image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
           script: ci/common/wrappers/run-vex.sh
-          mounts: reports .grypedb
-          writable-bin: .grype-bin
+          mounts: reports ci/cache/grypedb
+          writable-bin: ci/cache/grype-bin
           user: runner
           network: none
-          envs: GRYPE_DB_CACHE_DIR=.grypedb SC_VEX_ARGS SC_VEX_FILE
+          envs: GRYPE_DB_CACHE_DIR=ci/cache/grypedb SC_VEX_ARGS SC_VEX_FILE
       - name: Publish the matcher evidence
         if: always()
         uses: ./.github/actions/publish
@@ -756,10 +756,10 @@ jobs:
         with:
           image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
           script: ci/common/tools/install-cosign.sh && ci/common/wrappers/run-sign.sh
-          mounts: reports .tarball-cache
+          mounts: reports ci/cache/tarball-cache
           envs: >-
             CI_REGISTRY_USER CI_REGISTRY_PASSWORD
-            TARBALL_CACHE_DIR=.tarball-cache SC_REGISTRY SC_TARGET
+            TARBALL_CACHE_DIR=ci/cache/tarball-cache SC_REGISTRY SC_TARGET
       - name: Publish the public signing key
         if: always()
         uses: ./.github/actions/publish

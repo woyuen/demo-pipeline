@@ -133,7 +133,7 @@ def test_prepare_writes_the_contract_from_the_real_repository(tmp_path: Path) ->
     values = iac.prepare(REPO_ROOT, {}, tmp_path / "iac.env")
     shared = (
         "config --skip-files *.md"
-        " --skip-dirs .git,node_modules,.pnpm-store,.trivycache,.semgrep-cache*,"
+        " --skip-dirs .git,node_modules,.pnpm-store,.trivycache,ci/cache/semgrep-cache*,"
         "dist,coverage,reports"
         # The ignore file is validated at preparation time and carried
         # repo-relative — valid in every hosting form (see the
@@ -288,7 +288,7 @@ def test_wrapper_skips_tooling_caches_and_generated_outputs(
     assert result.returncode == 0, result.stderr
     argv = " | ".join(_argv_log(sandbox))
     assert "--skip-dirs" in argv
-    assert ".semgrep-cache*" in argv
+    assert "ci/cache/semgrep-cache*" in argv
 
 
 def test_wrapper_declares_no_vulnerability_database(sandbox: Path) -> None:

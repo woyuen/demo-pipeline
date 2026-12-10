@@ -91,7 +91,7 @@ jobs:
       # so the cache only removes a re-download.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: .tarball-cache
+          path: ci/cache/tarball-cache
           key: regctl-release-${{ hashFiles('ci/common/tools/tool-versions.list') }}
       # The wrapper's complete audited evidence set, downloaded by name
       # into reports/: the analysis gates' SARIFs, the SCA reports, the
@@ -146,10 +146,10 @@ jobs:
         with:
           image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
           script: ci/common/tools/install-regctl.sh && ci/common/wrappers/run-docker-promote.sh
-          mounts: reports .tarball-cache
+          mounts: reports ci/cache/tarball-cache
           envs: >-
             CI_REGISTRY CI_REGISTRY_IMAGE CI_REGISTRY_USER CI_REGISTRY_PASSWORD
-            CI_COMMIT_SHA IMAGE_DIGEST TARBALL_CACHE_DIR=.tarball-cache
+            CI_COMMIT_SHA IMAGE_DIGEST TARBALL_CACHE_DIR=ci/cache/tarball-cache
       - name: Publish the pushed digest evidence
         if: always()
         uses: ./.github/actions/publish

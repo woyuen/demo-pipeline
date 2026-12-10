@@ -3,4 +3,4 @@
 # Locally the pnpm script lint:py (wired into the lefthook hooks) and the CI
 # gate-logic job run this wrapper; the tooling itself lives in the project
 # virtualenv that ci/py-tool.sh bootstraps.
-exec "$(dirname -- "$0")/py-tool.sh" ruff check ci/common/gates
+exec "$(dirname -- "$0")/py-tool.sh" ruff check --cache-dir ci/cache/ruff ci/common/gates

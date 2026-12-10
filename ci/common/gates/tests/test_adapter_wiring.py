@@ -321,7 +321,7 @@ def test_the_cbom_merge_execution_runs_on_alpine_with_the_installer() -> None:
     artifacts = job["artifacts"]
     assert artifacts["when"] == "always"
     assert "reports/cbom.cdx.json" in artifacts["paths"]
-    assert (job["variables"] or {}).get("TARBALL_CACHE_DIR") == ".tarball-cache"
+    assert (job["variables"] or {}).get("TARBALL_CACHE_DIR") == "ci/cache/tarball-cache"
 
 
 def test_the_cbom_chain_is_scheduled_by_data_dependency() -> None:
@@ -357,7 +357,7 @@ def test_the_grype_prefetch_precedes_both_grype_gates() -> None:
 def _rule_set_cache_defects(jobs: dict[str, dict]) -> list[str]:
     """The rule-set cache contract (design D3 of the degrease change): the
     sast job declares a cache entry keyed on the committed rules
-    configuration, path .semgrep-cache/, pull-push. The same function
+    configuration, path ci/cache/semgrep-cache/, pull-push. The same function
     judges the committed adapter and the deliberately bad samples."""
     defects = []
     job = jobs.get("sast", {})
@@ -366,11 +366,11 @@ def _rule_set_cache_defects(jobs: dict[str, dict]) -> list[str]:
     matches = [
         entry
         for entry in entries
-        if any(str(p).rstrip("/") == ".semgrep-cache" for p in (entry.get("paths") or []))
+        if any(str(p).rstrip("/") == "ci/cache/semgrep-cache" for p in (entry.get("paths") or []))
     ]
     if not matches:
         defects.append(
-            "the sast job declares no rule-set cache entry (.semgrep-cache/)"
+            "the sast job declares no rule-set cache entry (ci/cache/semgrep-cache/)"
         )
         return defects
     entry = matches[0]
@@ -651,7 +651,7 @@ def test_the_installer_jobs_carry_the_version_scoped_tarball_cache() -> None:
     for name, prefix in expected.items():
         caches = jobs[name].get("cache") or []
         caches = caches if isinstance(caches, list) else [caches]
-        tarball = [c for c in caches if ".tarball-cache/" in (c.get("paths") or [])]
+        tarball = [c for c in caches if "ci/cache/tarball-cache/" in (c.get("paths") or [])]
         assert len(tarball) == 1, f"{name}: no tarball cache declared"
         key = tarball[0].get("key") or {}
         assert key.get("prefix") == prefix
@@ -660,7 +660,7 @@ def test_the_installer_jobs_carry_the_version_scoped_tarball_cache() -> None:
         # The helper only caches when the variable names the directory: the
         # cache declaration and the variable are one contract.
         assert (jobs[name].get("variables") or {}).get("TARBALL_CACHE_DIR") == (
-            ".tarball-cache"
+            "ci/cache/tarball-cache"
         )
 
 
