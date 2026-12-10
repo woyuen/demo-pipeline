@@ -71,21 +71,21 @@ reference, instead of reaching a tool.
 - **THEN** the preparation succeeds and the contract carries the reference unchanged
 
 ### Requirement: Tools execute through shared one-line wrappers
-Every gate's tool invocation SHALL live in a committed wrapper under `ci/`
-that every provider adapter calls identically. The adapter YAML SHALL carry
-no tool flags, severity thresholds, or exit-code mapping of its own. A
-wrapper SHALL hold no validation of its inputs: it word-splits the arguments
-its preparation computed, runs the tool, maps the exit code, and records
-evidence. A wrapper MAY verify artifacts its own job just produced (the
-signing driver's fetched attestation bundles). A committed wrapper is
-required only where logic exists: a pass-through invocation of a gate
-module is not a wrapper's job — the adapter calls the preparation (and the
-digest guard) directly as the gate module, with only the import path set
-inline (`PYTHONPATH=ci python3 -m gates.<module>`).
+Every gate's tool invocation SHALL live in a committed wrapper under
+`ci/common/wrappers/` that every provider adapter calls identically. The
+adapter YAML SHALL carry no tool flags, severity thresholds, or exit-code
+mapping of its own. A wrapper SHALL hold no validation of its inputs: it
+word-splits the arguments its preparation computed, runs the tool, maps the
+exit code, and records evidence. A wrapper MAY verify artifacts its own job
+just produced (the signing driver's fetched attestation bundles). A committed
+wrapper is required only where logic exists: a pass-through invocation of a
+gate module is not a wrapper's job — the adapter calls the preparation (and
+the digest guard) directly as the gate module, with only the import path set
+inline (`PYTHONPATH=ci/common python3 -m gates.<module>`).
 
 #### Scenario: Adapter holds no invocation logic
 - **WHEN** the provider adapter is inspected
-- **THEN** every gate job's script is a single call into a file under `ci/`, a pnpm script, or the gate module itself through the pinned interpreter with only the import path set inline (`PYTHONPATH=ci python3 -m gates.<module>`), with no inline command substitution or computed assignment, and no tool flags or thresholds appear inline
+- **THEN** every gate job's script is a single call into a file under `ci/common/`, a pnpm script, or the gate module itself through the pinned interpreter with only the import path set inline (`PYTHONPATH=ci/common python3 -m gates.<module>`), with no inline command substitution or computed assignment, and no tool flags or thresholds appear inline
 
 #### Scenario: A second adapter reuses the same wrappers
 - **WHEN** another provider is wired

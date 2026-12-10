@@ -43,6 +43,22 @@
 
 ## Workflow follow-up
 
-- The next real platform runs (GitLab and GitHub) prove the reorganized adapters end to end; record their outcome before archiving.
+- Platform runs on the moved layout (recorded 2026-12-10):
+  - GitHub, the change-request (pull_request) run: **green end to end** — the reorganized
+    adapter proven on the platform (all gates, the supply-chain chain, and the promotion
+    succeeded).
+  - GitHub, the branch-push run for the same commits: suspended on `supply-chain-vex`
+    stalling in the `grype-db` artifact download (~618 MB, re-fetched by each consumer).
+    Not a failure of the moved layout: the same-code change-request run passed. Two
+    follow-ups, both outside a move-only change's scope:
+    - the push/pull_request double run — owned by `harden-pipeline-isolation`
+      ("One pipeline per commit state", tasks 2.1/2.3);
+    - the redundant database fetch in the two preparations (`sca-prepare`,
+      `supply-chain-vex-prepare` validate only the contract, never the database bytes)
+      — not owned by `harden-pipeline-isolation`; a small transport follow-up candidate.
+  - GitLab: no run on this layout yet.
 - Archive the change only after both platform runs are green on the moved layout.
+  The GitHub change-request run is green; the branch-push suspension is recorded as a
+  pre-existing transport issue, not a layout failure (user decision 2026-12-10:
+  archive). The GitLab run remains to be proven on the moved layout.
 - The follow-up change `harden-pipeline-isolation` builds on this layout and cites its paths.
