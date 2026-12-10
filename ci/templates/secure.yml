@@ -187,11 +187,14 @@ supply-chain-sbom:
 
 # Supply-chain vex preparation (design D1, D3): validates the catalogue the
 # sbom job produced (it must name the recorded digest), the committed VEX
-# statements, the prefetched database and the shared blocking severities,
-# and writes the contract dotenv consumed by the matcher job — whose argv
-# carries the image blocking verdict (--fail-on). Runs on the pinned Python
-# image; a `needs:` edge does not transfer a cache, so the same grype-db
-# cache is declared here with a pull-only policy.
+# statements, the grype-db prefetch's published contract (the
+# verified-database attestation — design D2 of the degrease change) and the
+# shared blocking severities, and writes the contract dotenv consumed by
+# the matcher job — whose argv carries the image blocking verdict
+# (--fail-on). Runs on the pinned Python image. The contract artifact from
+# the declared grype-db need arrives with the default artifact download
+# (no `dependencies` restriction); the database bytes do not travel here —
+# the matcher job restores the cache itself.
 supply-chain-vex-prepare:
   stage: secure
   image: $PYTHON_IMAGE
@@ -199,11 +202,6 @@ supply-chain-vex-prepare:
   variables:
     GRYPE_DB_CACHE_DIR: ".grypedb"
     VEX_FILE: "vex/openvex.json"
-  cache:
-    key: grype-db
-    paths:
-      - .grypedb/
-    policy: pull
   script:
     - PYTHONPATH=ci python3 -m gates.supply_chain vex
   # The contract is transient (prune-transient-artifacts, design D2): it

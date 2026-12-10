@@ -7,24 +7,21 @@ The rule set itself is built by ci/semgrep-rules.sh where the tool runs
 preparation validates the rules configuration that drives it.
 """
 
-import os
-import re
-import sys
 from collections.abc import Mapping
 from pathlib import Path
 
 from gates.contracts import (
     ContractError,
-    require_git_sha,
     resolve_baseline,
+    run_preparation,
     write_contract,
 )
+from gates.semgrep_rules import RulesConfig, RulesError
 
 _RULES_CONFIG = Path("ci") / "semgrep-rules.list"
 _IMAGE_RULES = Path("ci") / "semgrep" / "pipeline-images.yml"
 
 _BLOCKING_VALUES = ("true", "false")
-_LIST_ENTRY = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)")
 
 # The fixed part of the Semgrep invocation that does not depend on the
 # generated rule set the wrapper inserts: the committed repository rules,
@@ -37,29 +34,17 @@ _BASE_ARGS = (
 
 
 def _require_rules_config(path: Path) -> None:
-    """Validate the Semgrep rules configuration, naming the failing entry."""
-    if not path.is_file():
-        raise ContractError(f"missing rules configuration: {path}")
-    entries: dict[str, str] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if not line or line.startswith("#"):
-            continue
-        match = _LIST_ENTRY.match(line)
-        if match is None:
-            raise ContractError(f"malformed entry in {path}: '{line}'")
-        entries[match.group(1)] = match.group(2).strip().strip('"')
-    repo = entries.get("SEMGREP_RULES_REPO", "")
-    if not repo.startswith("https://"):
-        raise ContractError(
-            f"malformed SEMGREP_RULES_REPO in {path}: '{repo}' (expected an https:// URL)"
-        )
-    sha = entries.get("SEMGREP_RULES_SHA", "")
-    if sha:
-        require_git_sha("SEMGREP_RULES_SHA", sha)
-    if not entries.get("SEMGREP_RULES_GROUPS"):
-        raise ContractError(f"missing SEMGREP_RULES_GROUPS in {path}")
-    if not entries.get("SEMGREP_RULES_TECHNOLOGIES"):
-        raise ContractError(f"missing SEMGREP_RULES_TECHNOLOGIES in {path}")
+    """Validate the Semgrep rules configuration by delegating.
+
+    One owner parses the file (design D4 of the degrease change):
+    `gates.semgrep_rules.RulesConfig.load` — whose recorded sha is
+    mandatory — is the single parser/validator; this preparation maps its
+    errors to ContractError, keeping the loader's message.
+    """
+    try:
+        RulesConfig.load(path)
+    except RulesError as error:
+        raise ContractError(str(error)) from error
 
 
 def prepare(
@@ -109,13 +94,7 @@ def prepare(
 
 def main() -> int:
     """The CI preparation entry: validate and write reports/sast.env."""
-    repo_root = Path(__file__).resolve().parents[2]
-    try:
-        prepare(repo_root, dict(os.environ), repo_root / "reports" / "sast.env")
-    except ContractError as error:
-        print(f"sast: {error}", file=sys.stderr)
-        return 1
-    return 0
+    return run_preparation("sast", prepare)
 
 
 if __name__ == "__main__":

@@ -6,59 +6,6 @@
 # Repository root, resolved from the entry script that sources this file.
 CI_REPO_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
-# Default location of the single source of image identity (design D9).
-CI_TOOL_IMAGES_FILE="${CI_TOOL_IMAGES_FILE:-$CI_REPO_ROOT/ci/tool-images.env}"
-
-# require_cmd NAME
-# Fails (returns 1) when NAME is not an available command, naming it.
-require_cmd() {
-  if ! command -v "$1" >/dev/null 2>&1; then
-    echo "missing prerequisite: command '$1' is not available" >&2
-    return 1
-  fi
-}
-
-# require_digest REFERENCE LABEL
-# Validates REFERENCE as an immutable image identity: a tag plus a sha256
-# digest (`...:tag@sha256:<64 lowercase hex>`). Fails, naming LABEL, when the
-# reference is empty, a bare tag, or otherwise malformed.
-require_digest() {
-  _ref=${1:-}
-  _label=${2:-image reference}
-  if [ -z "$_ref" ]; then
-    echo "missing pinned image: $_label" >&2
-    return 1
-  fi
-  case $_ref in
-    *'${'*)
-      echo "unresolved pinned image for $_label: '$_ref'" >&2
-      return 1
-      ;;
-  esac
-  if ! printf '%s\n' "$_ref" | grep -Eq ':[^/@[:space:]]+@sha256:[0-9a-f]{64}$'; then
-    echo "malformed pinned image for $_label: '$_ref' (expected ...:tag@sha256:<64 hex>, bare tags are rejected)" >&2
-    return 1
-  fi
-}
-
-# image_for NAME
-# Reads NAME_IMAGE (for example SEMGREP_IMAGE) from the pinned image file and
-# prints the reference. Fails, naming the entry, when the file, the entry, or
-# its digest is missing or malformed.
-image_for() {
-  _name=$1
-  _var=${_name}_IMAGE
-  if [ ! -f "$CI_TOOL_IMAGES_FILE" ]; then
-    echo "missing pinned image file: $CI_TOOL_IMAGES_FILE" >&2
-    return 1
-  fi
-  _ref=$(grep -E "^${_var}=" "$CI_TOOL_IMAGES_FILE" | tail -n 1 | cut -d= -f2-)
-  if ! require_digest "$_ref" "$_var (ci/tool-images.env)"; then
-    return 1
-  fi
-  printf '%s\n' "$_ref"
-}
-
 # require_sha256_digest NAME VALUE
 # Validates VALUE as a sha256 image digest (`sha256:` plus exactly 64
 # lowercase hexadecimal characters). Fails, naming NAME, otherwise. This is
@@ -156,6 +103,47 @@ tool_digest() {
     return 1
   fi
   printf '%s\n' "$_v"
+}
+
+# committed_release_asset TOOL ASSET_URL COMMITTED_DIGEST DIR
+# The committed-digest release path (design D4 of the degrease change):
+# one audit site for the integrity verification the regctl and cyclonedx-cli
+# installers carried byte-identically. The release asset comes from the
+# project cache when the job restored it (TARBALL_CACHE_DIR/<asset>), or is
+# downloaded; either way the bytes are verified against the committed
+# digest before anything is installed. On a failed download or a mismatch
+# the helper fails closed, naming the tool; the caller installs nothing. A
+# fetched asset is stored in the cache only after it verified. Prints the
+# verified asset's path.
+committed_release_asset() {
+  _tool=$1
+  _asset_url=$2
+  _digest=${3#sha256:}
+  _dir=$4
+  _asset=$(basename -- "$_asset_url")
+  _from=
+  if [ -n "${TARBALL_CACHE_DIR:-}" ] && [ -f "$TARBALL_CACHE_DIR/$_asset" ]; then
+    _from=$TARBALL_CACHE_DIR/$_asset
+  fi
+  if [ -z "$_from" ]; then
+    if ! wget -q -O "$_dir/$_asset" "$_asset_url"; then
+      echo "install-$_tool: downloading $_asset failed" >&2
+      return 1
+    fi
+    _from=$_dir/$_asset
+  fi
+  _actual=$(sha256sum "$_from" | cut -d' ' -f1)
+  if [ "$_actual" != "$_digest" ]; then
+    echo "install-$_tool: the checksum of $_asset does not match the committed digest (expected $_digest, got $_actual)" >&2
+    return 1
+  fi
+  if [ -n "${TARBALL_CACHE_DIR:-}" ] && [ "$_from" = "$_dir/$_asset" ]; then
+    # Best-effort: a failed cache write costs the next run its hit, not the
+    # install.
+    mkdir -p "$TARBALL_CACHE_DIR"
+    cp -f "$_from" "$TARBALL_CACHE_DIR/$_asset" 2>/dev/null || true
+  fi
+  printf '%s\n' "$_from"
 }
 
 # cached_release_asset TOOL ASSET_URL CHECKSUMS_URL DIR

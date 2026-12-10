@@ -11,11 +11,15 @@ preparation naming it.
 """
 
 import os
-import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-from gates.contracts import ContractError, resolve_baseline, write_contract
+from gates.contracts import (
+    ContractError,
+    resolve_baseline,
+    run_preparation,
+    write_contract,
+)
 
 _IGNORE_FILE = Path(".kingfisherignore")
 
@@ -97,13 +101,7 @@ def prepare(
 
 def main() -> int:
     """The CI preparation entry: validate and write reports/secrets.env."""
-    repo_root = Path(__file__).resolve().parents[2]
-    try:
-        prepare(repo_root, dict(os.environ), repo_root / "reports" / "secrets.env")
-    except ContractError as error:
-        print(f"secrets: {error}", file=sys.stderr)
-        return 1
-    return 0
+    return run_preparation("secrets", prepare)
 
 
 if __name__ == "__main__":

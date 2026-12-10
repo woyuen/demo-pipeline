@@ -17,7 +17,13 @@ from gates import contracts, sast
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-_GATE_MODULES = ("__init__.py", "contracts.py", "sast.py", "local.py")
+_GATE_MODULES = (
+    "__init__.py",
+    "contracts.py",
+    "sast.py",
+    "semgrep_rules.py",
+    "local.py",
+)
 
 _VALID_RULES_LIST = (
     "SEMGREP_RULES_REPO=https://github.com/semgrep/semgrep-rules\n"
@@ -234,6 +240,24 @@ def test_prepare_fails_closed_on_a_missing_rules_config(
     assert "semgrep-rules.list" in str(raised.value)
 
 
+def test_prepare_fails_closed_on_a_missing_rules_sha(
+    sandbox: Path, tmp_path: Path
+) -> None:
+    """The pin is mandatory (design D3 of the degrease change): the
+    preparation fails through the loader's message — one owner parses the
+    rules configuration, the preparation delegates."""
+    (sandbox / "ci" / "semgrep-rules.list").write_text(
+        "SEMGREP_RULES_REPO=https://github.com/semgrep/semgrep-rules\n"
+        'SEMGREP_RULES_GROUPS="javascript"\n'
+        'SEMGREP_RULES_TECHNOLOGIES="nodejs"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(contracts.ContractError) as raised:
+        sast.prepare(sandbox, {}, tmp_path / "sast.env")
+    assert "SEMGREP_RULES_SHA" in str(raised.value)
+    assert not (tmp_path / "sast.env").exists()
+
+
 def test_prepare_rejects_a_malformed_rules_sha_naming_the_entry(
     sandbox: Path, tmp_path: Path
 ) -> None:
@@ -373,3 +397,61 @@ def test_local_entry_rejects_an_unknown_gate(sandbox: Path) -> None:
     )
     assert result.returncode == 2
     assert "unknown gate" in result.stderr
+
+
+# --- local entry: staged prose stays out of the hook scan (design D8) ---------
+# Measured on the pinned Semgrep: exclusions apply only during target
+# discovery, so a staged path passed explicitly is scanned even when the
+# gate's argv declares it out of scope (`--exclude *.md`). The local entry
+# is the only caller that passes paths: it drops prose before the
+# preparation computes the targets.
+
+
+def test_local_entry_skips_a_fully_prose_staged_set(sandbox: Path) -> None:
+    """A staged set whose paths are all prose: nothing scannable remains —
+    the entry exits 0 naming it, and the tool never runs."""
+    (sandbox / "NOTES.md").write_text("# prose\n", encoding="utf-8")
+    result = _run_local(sandbox, "NOTES.md")
+    assert result.returncode == 0, result.stderr
+    assert "nothing scannable was staged" in result.stdout + result.stderr
+    assert not (sandbox / "semgrep-argv.log").exists()
+
+
+def test_local_entry_passes_only_the_scannable_staged_paths(sandbox: Path) -> None:
+    """A mixed staged set: the prose paths are dropped before the targets
+    are computed, so the tool receives exactly the scannable paths."""
+    (sandbox / "NOTES.md").write_text("# prose\n", encoding="utf-8")
+    result = _run_local(sandbox, "src", "NOTES.md", "extra.ts")
+    assert result.returncode == 0, result.stderr
+    contract = (sandbox / "reports" / "sast.env").read_text(encoding="utf-8")
+    assert "--error src extra.ts" in contract
+    assert "NOTES.md" not in contract
+    argv = _argv_log(sandbox)
+    assert argv[-2:] == ["src", "extra.ts"]
+    assert "NOTES.md" not in argv
+
+
+def test_local_entry_without_paths_scans_the_whole_tree(sandbox: Path) -> None:
+    """A call with no paths (the CI shape) still scans the whole tree: the
+    prose filter is the hook entry's, never the preparation's."""
+    result = _run_local(sandbox)
+    assert result.returncode == 0, result.stderr
+    contract = (sandbox / "reports" / "sast.env").read_text(encoding="utf-8")
+    assert contract.endswith(" .\n")
+    assert _argv_log(sandbox)[-1] == "."
+
+
+def test_local_entry_prose_carrying_the_bare_install_form_never_reaches_the_tool(
+    sandbox: Path,
+) -> None:
+    """The deliberately bad sample observed live: staged prose carrying the
+    lockfile rule's bare-install form blocked the commit through the hook
+    entry. The prose is filtered before the scan target is computed, so it
+    never reaches the tool."""
+    (sandbox / "NOTES.md").write_text(
+        "# captured prose\n\nInstall it with: npm install left-pad\n",
+        encoding="utf-8",
+    )
+    result = _run_local(sandbox, "NOTES.md")
+    assert result.returncode == 0, result.stderr
+    assert not (sandbox / "semgrep-argv.log").exists()

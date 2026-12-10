@@ -8,21 +8,14 @@ a stub on PATH; no registry, no network. The SBOM documents themselves are
 validated by the consuming VEX preparation.
 """
 
-import os
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+from conftest import DIGEST, IMAGE_PATH, SECRET, supply_chain_env
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-
-HEX64 = "a" * 64
-DIGEST = f"sha256:{HEX64}"
-OTHER_DIGEST = "sha256:" + "b" * 64
-SECRET = "sup3rs3cret-registry-password"
-REGISTRY = "registry.test"
-IMAGE_PATH = "registry.test/group/project"
 
 _SYFT_STUB = """\
 #!/bin/sh
@@ -58,17 +51,7 @@ def sandbox(tmp_path: Path) -> Path:
 
 
 def _gate_env(sandbox: Path, **extra: str) -> dict[str, str]:
-    env = {
-        "PATH": f"{sandbox / 'bin'}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
-        "STUB_LOG": str(sandbox / "syft.log"),
-        "IMAGE_DIGEST": DIGEST,
-        "CI_REGISTRY": REGISTRY,
-        "CI_REGISTRY_IMAGE": IMAGE_PATH,
-        "CI_REGISTRY_USER": "ci-user",
-        "CI_REGISTRY_PASSWORD": SECRET,
-    }
-    env.update(extra)
-    return env
+    return supply_chain_env(sandbox, sandbox / "syft.log", **extra)
 
 
 def _run_wrapper(sandbox: Path, **env_extra: str) -> subprocess.CompletedProcess[str]:

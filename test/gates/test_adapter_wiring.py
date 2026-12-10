@@ -354,6 +354,118 @@ def test_the_grype_prefetch_precedes_both_grype_gates() -> None:
     assert "grype-db" in _needs(jobs["supply-chain-vex-prepare"])
 
 
+def _rule_set_cache_defects(jobs: dict[str, dict]) -> list[str]:
+    """The rule-set cache contract (design D3 of the degrease change): the
+    sast job declares a cache entry keyed on the committed rules
+    configuration, path .semgrep-cache/, pull-push. The same function
+    judges the committed adapter and the deliberately bad samples."""
+    defects = []
+    job = jobs.get("sast", {})
+    caches = job.get("cache") or []
+    entries = caches if isinstance(caches, list) else [caches]
+    matches = [
+        entry
+        for entry in entries
+        if any(str(p).rstrip("/") == ".semgrep-cache" for p in (entry.get("paths") or []))
+    ]
+    if not matches:
+        defects.append(
+            "the sast job declares no rule-set cache entry (.semgrep-cache/)"
+        )
+        return defects
+    entry = matches[0]
+    key = entry.get("key")
+    if not isinstance(key, dict) or key.get("files") != ["ci/semgrep-rules.list"]:
+        defects.append(
+            "the rule-set cache must be keyed on ci/semgrep-rules.list,"
+            f" found {key!r}"
+        )
+    if entry.get("policy") != "pull-push":
+        defects.append(
+            f"the rule-set cache must be pull-push, found {entry.get('policy')!r}"
+        )
+    return defects
+
+
+def test_the_sast_job_caches_the_rule_set_keyed_on_the_pin() -> None:
+    _, jobs = _adapter()
+    assert _rule_set_cache_defects(jobs) == []
+
+
+def test_a_sast_job_missing_its_rule_set_cache_is_refused() -> None:
+    """The deliberate bad sample: the sast job stripped of its rule-set
+    cache entry fails the check naming the job."""
+    jobs = copy.deepcopy(_adapter()[1])
+    del jobs["sast"]["cache"]
+    defects = _rule_set_cache_defects(jobs)
+    assert any("sast" in defect for defect in defects), defects
+
+
+def test_a_rule_set_cache_keyed_on_the_wrong_file_is_refused() -> None:
+    """The deliberate bad sample: the cache key pointed at another pin
+    file fails the check — the entry must change with the rules sha bump."""
+    jobs = copy.deepcopy(_adapter()[1])
+    jobs["sast"]["cache"]["key"]["files"] = ["ci/tool-versions.list"]
+    defects = _rule_set_cache_defects(jobs)
+    assert any("ci/semgrep-rules.list" in defect for defect in defects), defects
+
+
+def _contract_downloader(job: dict) -> set[str]:
+    """The jobs whose artifacts the job downloads: the explicit
+    `dependencies` list when declared, every needed job otherwise
+    (GitLab's default)."""
+    explicit = job.get("dependencies")
+    if explicit is None:
+        return set(_needs(job))
+    return set(explicit)
+
+
+def test_the_grype_prefetch_publishes_the_verified_database_contract() -> None:
+    """The prefetch's contract (design D2 of the degrease change): the
+    dotenv the consuming preparations validate instead of the database
+    bytes, published with the one-hour transient window."""
+    _, jobs = _adapter()
+    block = jobs["grype-db"]["artifacts"]
+    assert block.get("reports", {}).get("dotenv") == "reports/grype-db-ok.env"
+    assert block["expire_in"] == "1 hour"
+
+
+def test_the_grype_gates_preparations_download_the_contract_not_the_cache() -> None:
+    """The preparations validate the contract (design D2): the grype-db
+    artifact reaches them, and their pull-only grype-db cache declarations
+    are gone — two full-database cache restores saved per pipeline."""
+    _, jobs = _adapter()
+    for name in ("sca-prepare", "supply-chain-vex-prepare"):
+        assert "grype-db" in _contract_downloader(jobs[name]), (
+            f"{name} validates the grype-db contract, so the grype-db"
+            " artifact must reach it"
+        )
+        caches = jobs[name].get("cache") or []
+        entries = caches if isinstance(caches, list) else [caches]
+        assert all(
+            "grype-db" not in str(entry.get("key")) for entry in entries
+        ), f"{name} still declares a grype-db cache: {entries}"
+
+
+def test_the_gitlab_only_contract_is_classified_transient() -> None:
+    """The GitLab-only contract identity (design D2 of the degrease
+    change): `- grype-db transient` — no GitHub counterpart until the
+    follow-up change rewires the rewritten prefetch."""
+    classes = _classification()
+    assert classes.get("grype-db") == TRANSIENT_CLASS
+
+
+def test_a_misclassified_gitlab_only_contract_is_refused() -> None:
+    """The deliberate bad sample: the grype-db contract re-classified
+    evidence fails the check naming the job — its block carries the
+    one-hour window the evidence class forbids."""
+    jobs = copy.deepcopy(_adapter()[1])
+    classes = dict(_classification())
+    classes["grype-db"] = EVIDENCE_CLASS
+    defects = _retention_defects(jobs, classes)
+    assert any("grype-db" in defect for defect in defects), defects
+
+
 def test_the_promotion_audits_the_complete_evidence_set() -> None:
     """The merged promotion pair (design D5): the promotion job itself needs
     the evidence of every gate (the wrapper audits it in-job before the

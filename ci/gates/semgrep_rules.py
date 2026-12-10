@@ -1,13 +1,13 @@
-"""The Semgrep rule-set builder (design D1): resolve the rules revision,
-fetch and extract the rules tarball into the shared cache, and filter it
-into the single security rule set semgrep consumes.
+"""The Semgrep rule-set builder (design D1): fetch and extract the pinned
+rules tarball into the shared cache, and filter it into the single security
+rule set semgrep consumes.
 
-Behavior is the ci/semgrep-rules.sh predecessor's, preserved exactly:
-a pinned sha is used verbatim; a floating pin follows the upstream default
-branch through a stamp refreshed at most every TTL_DAYS days; a corrupt
-stamp is treated as no stamp; every failure exits non-zero naming the
-prerequisite. Progress goes to stderr; stdout is the filtered rules.json
-path — the contract ci/run-sast.sh consumes.
+Behavior is the ci/semgrep-rules.sh predecessor's, preserved exactly, with
+the floating-pin machinery removed (design D3 of the degrease change): the
+rules configuration's recorded sha is the only revision mechanism — a
+missing or empty sha fails the load instead of resolving one. Every failure
+exits non-zero naming the prerequisite. Progress goes to stderr; stdout is
+the filtered rules.json path — the contract ci/run-sast.sh consumes.
 """
 
 from __future__ import annotations
@@ -21,20 +21,15 @@ import sys
 import tarfile
 import time
 import urllib.request
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import urlparse
 
 from gates.contracts import ContractError, require_git_sha, write_contract
 
-# The floating pin's freshness window, in days (the predecessor's TTL_DAYS).
-TTL_DAYS = 3
-
 _LIST_ENTRY = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)")
 _SHA_PATTERN = re.compile(r"[0-9a-f]{40}")
-_GITHUB_PREFIX = "https://github.com/"
 
 
 class RulesError(Exception):
@@ -52,7 +47,12 @@ class RulesConfig:
 
     @classmethod
     def load(cls, path: Path) -> RulesConfig:
-        """Parse the KEY=VALUE pin file, failing closed on a malformed entry."""
+        """Parse the KEY=VALUE pin file, failing closed on a malformed entry.
+
+        One owner of the file's parsing (design D4): the SAST preparation
+        delegates here. The recorded sha is mandatory — a configuration
+        without one has no revision mechanism and fails the load.
+        """
         if not path.is_file():
             raise RulesError(f"missing rules configuration: {path}")
         entries: dict[str, str] = {}
@@ -69,88 +69,24 @@ class RulesConfig:
                 f"malformed SEMGREP_RULES_REPO in {path}: '{repo}'"
                 " (expected an https:// URL)"
             )
+        sha = entries.get("SEMGREP_RULES_SHA", "")
+        if not sha:
+            raise RulesError(
+                f"missing SEMGREP_RULES_SHA in {path}"
+                " (the recorded sha is mandatory — the pin is the only"
+                " revision mechanism)"
+            )
+        try:
+            sha = require_git_sha("SEMGREP_RULES_SHA", sha)
+        except ContractError as error:
+            raise RulesError(f"malformed SEMGREP_RULES_SHA in {path}: {error}") from error
         groups = tuple(entries.get("SEMGREP_RULES_GROUPS", "").split())
         technologies = tuple(entries.get("SEMGREP_RULES_TECHNOLOGIES", "").split())
         if not groups:
             raise RulesError(f"missing SEMGREP_RULES_GROUPS in {path}")
         if not technologies:
             raise RulesError(f"missing SEMGREP_RULES_TECHNOLOGIES in {path}")
-        sha = entries.get("SEMGREP_RULES_SHA", "")
-        if sha:
-            try:
-                sha = require_git_sha("SEMGREP_RULES_SHA", sha)
-            except ContractError as error:
-                raise RulesError(f"malformed SEMGREP_RULES_SHA in {path}: {error}") from error
         return cls(repo=repo, sha=sha, groups=groups, technologies=technologies)
-
-
-def api_url(repo: str) -> str:
-    """The default-branch commit API for the rules repository."""
-    if not repo.startswith(_GITHUB_PREFIX):
-        raise RulesError(
-            f"unsupported rules repository '{repo}'"
-            f" (expected {_GITHUB_PREFIX}<owner>/<repo>)"
-        )
-    owner_repo = repo[len(_GITHUB_PREFIX) :].strip("/")
-    return f"https://api.github.com/repos/{owner_repo}/commits/main"
-
-
-def _stamp_sha(stamp: Path) -> str | None:
-    """The cached revision, or None when the stamp is missing or corrupt."""
-    try:
-        content = stamp.read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    return content if _SHA_PATTERN.fullmatch(content) else None
-
-
-FetchMeta = Callable[[str], Mapping[str, object]]
-
-
-def resolve_revision(
-    config: RulesConfig,
-    cache_root: Path,
-    now: float,
-    fetch_meta: FetchMeta,
-) -> tuple[str, str]:
-    """The rules revision to build: ``(sha, version)``.
-
-    A pinned sha is used verbatim. A floating pin reuses the cached sha while
-    the stamp is younger than TTL_DAYS days, and otherwise refreshes it
-    through the injected fetcher — writing the new stamp and a stderr note —
-    or fails closed naming the source when the fetch fails.
-    """
-    if config.sha:
-        return config.sha, "pinned"
-
-    stamp = cache_root / "latest.sha"
-    if stamp.is_file():
-        cached = _stamp_sha(stamp)
-        if cached is not None:
-            age = now - stamp.stat().st_mtime
-            if age < TTL_DAYS * 86_400:
-                return cached, "cached"
-
-    url = api_url(config.repo)
-    try:
-        meta = fetch_meta(url)
-        sha = str(meta["sha"])
-        version = str(meta["commit"]["committer"]["date"])
-    except OSError as error:
-        raise RulesError(
-            f"rules: unreachable rules source ({urlparse(url).hostname})"
-            f" and no fresh cache: {error}"
-        ) from error
-    except (ValueError, KeyError, TypeError) as error:
-        raise RulesError(
-            f"rules: malformed rules metadata from {url}: {error}"
-        ) from error
-    if not _SHA_PATTERN.fullmatch(sha):
-        raise RulesError(f"rules: malformed rules metadata from {url}: bad sha '{sha}'")
-
-    stamp.write_text(sha + "\n", encoding="utf-8")
-    print(f"rules: resolved default branch to {sha} ({version})", file=sys.stderr)
-    return sha, version
 
 
 # --- the security filter ------------------------------------------------------
@@ -238,35 +174,31 @@ def write_rules_json(
 def build_rule_set(
     config: RulesConfig,
     cache_root: Path,
-    now: float,
-    fetch_meta: FetchMeta,
     fetch: FetchBytes,
 ) -> Path:
-    """The whole builder: resolve, reuse or fetch-extract-filter, stamp.
+    """The whole builder: reuse or fetch-extract-filter, stamp.
 
     A complete cache entry (``.ok`` plus ``rules.json``) is reused as is —
     an entry from the earlier two-set layout lacks rules.json and is
-    rebuilt. Returns the filtered rules.json path for ci/run-sast.sh.
+    rebuilt. The rules configuration's recorded sha addresses the entry
+    (design D3 of the degrease change). Returns the filtered rules.json
+    path for ci/run-sast.sh.
     """
     cache_root.mkdir(parents=True, exist_ok=True)
-    sha, version = resolve_revision(config, cache_root, now, fetch_meta)
+    sha = config.sha
     cache = cache_root / sha
     if (cache / ".ok").is_file() and (cache / "rules.json").is_file():
         return cache / "rules.json"
     digest = fetch_and_extract(config, cache_root, sha, fetch)
     filtered, total = filter_rules(cache, config.technologies)
     write_rules_json(cache, filtered, total)
-    write_stamp(cache, sha, version, digest, config, now)
+    write_stamp(cache, sha, "pinned", digest, config, time.time())
     return cache / "rules.json"
 
 
 def _urllib_fetch(url: str) -> bytes:
     with urllib.request.urlopen(url, timeout=60) as response:
         return response.read()
-
-
-def _urllib_fetch_meta(url: str) -> Mapping[str, object]:
-    return json.loads(_urllib_fetch(url).decode(encoding="utf-8"))
 
 
 def main() -> int:
@@ -276,9 +208,7 @@ def main() -> int:
     cache_root = repo_root / ".semgrep-cache" / "semgrep-rules"
     try:
         config = RulesConfig.load(repo_root / "ci" / "semgrep-rules.list")
-        rules_json = build_rule_set(
-            config, cache_root, time.time(), _urllib_fetch_meta, _urllib_fetch
-        )
+        rules_json = build_rule_set(config, cache_root, _urllib_fetch)
     except RulesError as error:
         print(str(error), file=sys.stderr)
         return 1

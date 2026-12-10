@@ -36,29 +36,10 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 # The release asset comes from the project cache when the job restored it,
-# or is downloaded; either way it is verified against the committed digest
-# before anything is installed.
-from=
-if [ -n "${TARBALL_CACHE_DIR:-}" ] && [ -f "$TARBALL_CACHE_DIR/$asset" ]; then
-  from=$TARBALL_CACHE_DIR/$asset
-else
-  if ! wget -q -O "$tmp/$asset" "$base/$asset"; then
-    echo "install-regctl: downloading $asset failed" >&2
-    exit 1
-  fi
-  from=$tmp/$asset
-fi
-actual=$(sha256sum "$from" | cut -d' ' -f1)
-if [ "$actual" != "${digest#sha256:}" ]; then
-  echo "install-regctl: the checksum of $asset does not match the committed digest (expected ${digest#sha256:}, got $actual)" >&2
-  exit 1
-fi
-if [ -n "${TARBALL_CACHE_DIR:-}" ] && [ "$from" = "$tmp/$asset" ]; then
-  # Best-effort: a failed cache write costs the next run its hit, not the
-  # install.
-  mkdir -p "$TARBALL_CACHE_DIR"
-  cp -f "$from" "$TARBALL_CACHE_DIR/$asset" 2>/dev/null || true
-fi
+# or is downloaded; either way the shared helper verifies it against the
+# committed digest before anything is installed (one audit site, design D4
+# of the degrease change).
+from=$(committed_release_asset regctl "$base/$asset" "$digest" "$tmp") || exit 1
 
 mkdir -p "$install_dir"
 cp "$from" "$install_dir/regctl"

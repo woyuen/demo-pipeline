@@ -11,17 +11,30 @@ computed here — the wrapper holds none.
 """
 
 import os
-import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-from gates.contracts import ContractError, require_blocking_severities, write_contract
+from gates.contracts import (
+    ContractError,
+    require_blocking_severities,
+    run_preparation,
+    write_contract,
+)
 
 _IGNORE_FILE = Path(".trivyignore")
 
 # Shared with the SCA gate: directories that are never repository source.
+# The tuple is one entry per directory; the computed argv joins it back
+# into Trivy's single comma-separated --skip-dirs value, byte-identically.
 _SKIP_DIRS = (
-    ".git,node_modules,.pnpm-store,.trivycache,.semgrep-cache*,dist,coverage,reports"
+    ".git",
+    "node_modules",
+    ".pnpm-store",
+    ".trivycache",
+    ".semgrep-cache*",
+    "dist",
+    "coverage",
+    "reports",
 )
 
 
@@ -55,7 +68,7 @@ def prepare(
         "--skip-files",
         "*.md",
         "--skip-dirs",
-        _SKIP_DIRS,
+        ",".join(_SKIP_DIRS),
         "--ignorefile",
         str(ignore),
     )
@@ -63,9 +76,6 @@ def prepare(
         # The verdict pass carries the severity filter and the blocking
         # exit-code flag and nothing else extra; its stdout is discarded.
         "IAC_VERDICT_ARGS": " ".join([*shared, "--severity", severity, "--exit-code", "1", "."]),
-        "IAC_JSON_ARGS": " ".join(
-            [*shared, "--format", "json", "--output", "reports/trivy-iac.json", "."]
-        ),
         "IAC_SARIF_ARGS": " ".join(
             [*shared, "--format", "sarif", "--output", "reports/trivy-iac.sarif", "."]
         ),
@@ -77,13 +87,7 @@ def prepare(
 
 def main() -> int:
     """The CI preparation entry: validate and write reports/iac.env."""
-    repo_root = Path(__file__).resolve().parents[2]
-    try:
-        prepare(repo_root, dict(os.environ), repo_root / "reports" / "iac.env")
-    except ContractError as error:
-        print(f"iac: {error}", file=sys.stderr)
-        return 1
-    return 0
+    return run_preparation("iac", prepare)
 
 
 if __name__ == "__main__":

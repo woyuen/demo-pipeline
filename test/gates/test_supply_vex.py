@@ -7,12 +7,12 @@ digest — and the prefetched database. The published OpenVEX is the committed
 document itself (Grype has no OpenVEX output format); no conversion.
 """
 
-import os
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+from conftest import DIGEST, IMAGE_PATH, SECRET, supply_chain_env
 from gates import contracts, supply_chain
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -23,12 +23,6 @@ _GATE_MODULES = (
     "supply_chain.py",
     "local.py",
 )
-
-HEX64 = "a" * 64
-DIGEST = f"sha256:{HEX64}"
-SECRET = "sup3rs3cret-registry-password"
-REGISTRY = "registry.test"
-IMAGE_PATH = "registry.test/group/project"
 
 _CATALOGUE = (
     '{"descriptor": {"name": "syft"}, "source": {"type": "image"},'
@@ -42,6 +36,15 @@ _GRYPE_STUB = """\
 # on the pinned Grype; any other non-zero = a scan error).
 : "${STUB_LOG:?STUB_LOG must be set}"
 printf '%s\\n' "$*" >>"$STUB_LOG"
+
+# The measured grype behavior the stub models: with auto-update off and no
+# prefetched database in the cache dir, the match cannot run — a scan
+# error (exit 3), never a download.
+if [ ! -s "${GRYPE_DB_CACHE_DIR:-/nonexistent}/grype.db" ]; then
+  echo "grype stub: no prefetched vulnerability database in GRYPE_DB_CACHE_DIR" >&2
+  exit 3
+fi
+
 prev=
 for arg in "$@"; do
   case $prev in
@@ -84,6 +87,11 @@ def sandbox(tmp_path: Path) -> Path:
     # The sbom job's catalogue, naming the recorded digest.
     (root / "reports").mkdir()
     (root / "reports" / "sbom.syft.json").write_text(_CATALOGUE, encoding="utf-8")
+    # The prefetch's transient contract (design D2): written by the grype-db
+    # job, consumed here as a fixture — never committed to the repository.
+    (root / "reports" / "grype-db-ok.env").write_text(
+        "GRYPE_DB_OK=true\n", encoding="utf-8"
+    )
     grype = root / "bin" / "grype"
     grype.write_text(_GRYPE_STUB, encoding="utf-8")
     grype.chmod(0o755)
@@ -91,18 +99,14 @@ def sandbox(tmp_path: Path) -> Path:
 
 
 def _gate_env(sandbox: Path, **extra: str) -> dict[str, str]:
-    env = {
-        "PATH": f"{sandbox / 'bin'}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
-        "PYTHONPATH": str(sandbox / "ci"),
-        "STUB_LOG": str(sandbox / "grype.log"),
-        "IMAGE_DIGEST": DIGEST,
-        "CI_REGISTRY": REGISTRY,
-        "CI_REGISTRY_IMAGE": IMAGE_PATH,
-        "CI_REGISTRY_USER": "ci-user",
-        "CI_REGISTRY_PASSWORD": SECRET,
-        "VEX_FILE": str(sandbox / "vex" / "openvex.json"),
-        "GRYPE_DB_CACHE_DIR": str(sandbox / "cache"),
-    }
+    env = supply_chain_env(sandbox, sandbox / "grype.log")
+    env.update(
+        {
+            "PYTHONPATH": str(sandbox / "ci"),
+            "VEX_FILE": str(sandbox / "vex" / "openvex.json"),
+            "GRYPE_DB_CACHE_DIR": str(sandbox / "cache"),
+        }
+    )
     env.update(extra)
     return env
 
@@ -201,16 +205,46 @@ def test_prepare_fails_closed_when_vex_file_is_missing(
             _gate_env(sandbox, VEX_FILE=str(sandbox / "missing.json")),
             tmp_path / "vex.env",
         )
-    assert "VEX_FILE" in str(raised.value)
+    # The shared helper's message (`gates.contracts.require_vex_file`) —
+    # identical in every consuming module.
+    assert "does not exist or is unreadable" in str(raised.value)
 
 
-def test_prepare_fails_closed_when_the_cache_holds_no_database(
+def test_prepare_fails_closed_when_the_grype_db_contract_is_missing(
     sandbox: Path, tmp_path: Path
 ) -> None:
-    shutil.rmtree(sandbox / "cache")
+    """The prefetch's contract is the preparation's input (design D2): the
+    preparation validates it fail-closed, naming the missing contract,
+    before any tool runs — it never restores the database bytes itself."""
+    (sandbox / "reports" / "grype-db-ok.env").unlink()
     with pytest.raises(contracts.ContractError) as raised:
         supply_chain.prepare_vex(sandbox, _gate_env(sandbox), tmp_path / "vex.env")
-    assert "database" in str(raised.value)
+    assert "grype-db-ok.env" in str(raised.value)
+
+
+def test_prepare_fails_closed_when_the_grype_db_contract_is_malformed(
+    sandbox: Path, tmp_path: Path
+) -> None:
+    """A contract that does not attest the verified database is not one:
+    an empty, wrong-valued or multi-line file fails the preparation closed,
+    naming the contract."""
+    (sandbox / "reports" / "grype-db-ok.env").write_text(
+        "GRYPE_DB_OK=false\n", encoding="utf-8"
+    )
+    with pytest.raises(contracts.ContractError) as raised:
+        supply_chain.prepare_vex(sandbox, _gate_env(sandbox), tmp_path / "vex.env")
+    assert "grype-db-ok.env" in str(raised.value)
+
+
+def test_prepare_trusts_the_contract_not_the_database_bytes(
+    sandbox: Path, tmp_path: Path
+) -> None:
+    """The contract attests the verified database; the database bytes are
+    the execution job's consumption, not the preparation's check. An empty
+    cache directory does not fail the preparation."""
+    shutil.rmtree(sandbox / "cache")
+    values = supply_chain.prepare_vex(sandbox, _gate_env(sandbox), tmp_path / "vex.env")
+    assert "SC_VEX_ARGS" in values
 
 
 def test_prepare_fails_closed_without_the_grype_db_variable(
@@ -313,6 +347,30 @@ def test_wrapper_fails_closed_when_a_blocking_run_left_no_report(
     assert result.returncode != 0
     assert "not written ('reports/grype." in result.stderr
     assert not (sandbox / "reports" / "vex.openvex.json").exists()
+
+
+def test_wrapper_fails_closed_when_a_contract_lies_about_the_database(
+    sandbox: Path,
+) -> None:
+    """The deliberately bad sample: the contract exists (the prefetch wrote
+    it) but the cache carries no database. A stale or forged contract only
+    delays detection — the execution pass fails closed as a scan error."""
+    shutil.rmtree(sandbox / "cache")
+    env = _gate_env(sandbox)
+    contract = supply_chain.prepare_vex(
+        sandbox, env, sandbox / "reports" / "supply-chain-vex.env"
+    )
+    env.update(contract)
+    result = subprocess.run(
+        [str(sandbox / "ci" / "run-vex.sh")],
+        env=env,
+        cwd=sandbox,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "scan error" in result.stderr
 
 
 def test_wrapper_hands_the_credentials_to_the_tool_through_the_environment_only(

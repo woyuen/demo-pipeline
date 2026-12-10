@@ -266,7 +266,12 @@ def test_wrapper_fails_closed_when_the_classification_file_is_missing(
 
 def test_wrapper_fails_closed_without_the_gh_client(sandbox: Path) -> None:
     env = _guard_env(sandbox)
-    env["PATH"] = "/usr/bin:/bin"
+    # Hermetic: a PATH with no client at all — a scratch directory, never
+    # the host's /usr/bin:/bin, where a developer's installed gh would
+    # defeat the sample's premise.
+    empty = sandbox / "no-client-bin"
+    empty.mkdir()
+    env["PATH"] = str(empty)
     result = subprocess.run(
         [str(sandbox / "ci" / "run-cleanup.sh")],
         env=env,

@@ -29,22 +29,35 @@ fi
 stamp=$cache_dir/.grype-db-fetched
 max_age=64800  # 18 hours, in seconds: a daily pipeline downloads once.
 
+# The verified fact travels as a dotenv contract (design D2 of the
+# degrease change): written by this script, beside the verification that
+# already fails the job, so the consuming preparations validate the
+# contract instead of the database bytes. Single-line KEY=VALUE data, never
+# secret; a prefetch that produced no database publishes no contract.
+publish_contract() {
+  mkdir -p reports
+  printf 'GRYPE_DB_OK=true\n' >reports/grype-db-ok.env
+}
+
 mkdir -p "$cache_dir"
 now=$(date +%s)
 fetched=0
-# A stamp is not a database. The cache transports are best-effort: a
-# directory holding the stamp alone (a partial restore, or a save a failed
-# consumer job's post-step still wrote — measured on GitHub Actions,
-# 2026-12-04) must not pass as fresh, or the gate consumes an empty cache
-# while the prefetch reports success. A cache directory with no file besides
-# the stamp is therefore as good as no stamp.
-db_present=false
-for entry in "$cache_dir"/*; do
-  if [ -e "$entry" ]; then
-    db_present=true
-  fi
-done
-if [ -f "$stamp" ] && [ "$db_present" = true ]; then
+# The database-presence probe (design D4 of the degrease change): one local
+# function for the check both paths shared. A stamp is not a database. The
+# cache transports are best-effort: a directory holding the stamp alone (a
+# partial restore, or a save a failed consumer job's post-step still wrote
+# — measured on GitHub Actions, 2026-12-04) must not pass as fresh, or the
+# gate consumes an empty cache while the prefetch reports success. A cache
+# directory with no file besides the stamp is therefore as good as no stamp.
+db_present() {
+  for entry in "$cache_dir"/*; do
+    if [ -e "$entry" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+if [ -f "$stamp" ] && db_present; then
   fetched=$(cat "$stamp" 2>/dev/null || true)
   case $fetched in
     '' | *[!0-9]*) fetched=0 ;;  # a corrupt stamp is as good as none
@@ -53,6 +66,7 @@ fi
 age=$((now - fetched))
 if [ "$age" -lt "$max_age" ]; then
   echo "grype-db: cached vulnerability database is fresh (age ${age}s < 18h); no download"
+  publish_contract
   exit 0
 fi
 
@@ -66,15 +80,10 @@ fi
 # stamp and reported success on an empty cache. Exit 0 must mean the
 # database is in the cache dir: verified here, before the stamp, fail-closed
 # naming the empty cache.
-db_present=false
-for entry in "$cache_dir"/*; do
-  if [ -e "$entry" ]; then
-    db_present=true
-  fi
-done
-if [ "$db_present" != true ]; then
+if ! db_present; then
   echo "grype-db: the update exited 0 but left no database in '$cache_dir'" >&2
   exit 1
 fi
 date +%s >"$stamp"
+publish_contract
 echo "grype-db: vulnerability database refreshed in $cache_dir"

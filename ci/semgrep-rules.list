@@ -1,8 +1,9 @@
 # Semgrep rules source (design D16): the official semgrep-rules repository.
 # Groups are repository directories; the download script filters rules into a
 # blocking set and an advisory set (see ci/semgrep-rules.sh).
-# SEMGREP_RULES_SHA pins the commit digest — empty means follow the default
-# branch, with the shared cache refreshing at most every 3 days.
+# SEMGREP_RULES_SHA is mandatory and is the only revision mechanism: bump it
+# to refresh the rule set (the cache key changes with it); a configuration
+# without a recorded sha fails the build closed instead of resolving one.
 # SEMGREP_RULES_TECHNOLOGIES keeps only rules that target this stack (rules
 # declaring none are kept; react/vue/browser/electron rules drop out).
 SEMGREP_RULES_REPO=https://github.com/semgrep/semgrep-rules

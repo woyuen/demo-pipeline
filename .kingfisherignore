@@ -1,5 +1,5 @@
-# Paths the secret scan never reads (ci/secrets.sh passes one --exclude per
-# entry). Grammar: one glob per line, `#` comments, blank lines ignored.
+# Paths the secret scan never reads (the secrets preparation turns each
+# entry into one --exclude argument). Grammar: one glob per line, `#` comments, blank lines ignored.
 # Write a bare path without a trailing slash: Kingfisher matches whole path
 # components (`reports` works, `reports/` does not) and never reads
 # .gitignore, so this file is the only source of the scan scope.

@@ -21,20 +21,11 @@ from gates import semgrep_rules
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 _NOW = 1_700_000_000
-_TTL_SECONDS = semgrep_rules.TTL_DAYS * 86_400
 _PINNED_SHA = "a" * 40
-_CACHED_SHA = "b" * 40
 _REFRESHED_SHA = "c" * 40
-_REFRESHED_DATE = "2026-11-30T12:00:00Z"
-_API_URL = "https://api.github.com/repos/semgrep/semgrep-rules/commits/main"
-
-_UPSTREAM_META = {
-    "sha": _REFRESHED_SHA,
-    "commit": {"committer": {"date": _REFRESHED_DATE}},
-}
 
 
-def _config(sha: str = "") -> semgrep_rules.RulesConfig:
+def _config(sha: str = _PINNED_SHA) -> semgrep_rules.RulesConfig:
     return semgrep_rules.RulesConfig(
         repo="https://github.com/semgrep/semgrep-rules",
         sha=sha,
@@ -43,89 +34,11 @@ def _config(sha: str = "") -> semgrep_rules.RulesConfig:
     )
 
 
-def _stamp(cache: Path) -> Path:
-    return cache / "latest.sha"
-
-
-# --- revision resolution -----------------------------------------------------
-
-
-def test_pinned_sha_is_used_verbatim(tmp_path: Path) -> None:
-    def fetch(url: str) -> dict:
-        raise AssertionError(f"no fetch expected, got {url}")
-
-    sha, version = semgrep_rules.resolve_revision(
-        _config(_PINNED_SHA), tmp_path, _NOW, fetch
-    )
-    assert (sha, version) == (_PINNED_SHA, "pinned")
-    assert not _stamp(tmp_path).exists()
-
-
-def test_fresh_stamp_reuses_the_cached_sha(tmp_path: Path) -> None:
-    def fetch(url: str) -> dict:
-        raise AssertionError(f"no fetch expected, got {url}")
-
-    stamp = _stamp(tmp_path)
-    stamp.write_text(_CACHED_SHA + "\n", encoding="utf-8")
-    os.utime(stamp, (_NOW - 100, _NOW - 100))
-
-    sha, version = semgrep_rules.resolve_revision(_config(), tmp_path, _NOW, fetch)
-    assert (sha, version) == (_CACHED_SHA, "cached")
-    assert stamp.read_text(encoding="utf-8").strip() == _CACHED_SHA
-
-
-def test_stale_stamp_refreshes_through_the_injected_fetcher(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    urls: list[str] = []
-
-    def fetch(url: str) -> dict:
-        urls.append(url)
-        return _UPSTREAM_META
-
-    stamp = _stamp(tmp_path)
-    stamp.write_text(_CACHED_SHA + "\n", encoding="utf-8")
-    os.utime(stamp, (_NOW - _TTL_SECONDS - 1,) * 2)
-
-    sha, version = semgrep_rules.resolve_revision(_config(), tmp_path, _NOW, fetch)
-    assert (sha, version) == (_REFRESHED_SHA, _REFRESHED_DATE)
-    assert urls == [_API_URL]
-    assert stamp.read_text(encoding="utf-8").strip() == _REFRESHED_SHA
-    stderr = capsys.readouterr().err
-    assert f"resolved default branch to {_REFRESHED_SHA} ({_REFRESHED_DATE})" in stderr
-
-
-def test_fetch_failure_fails_closed_naming_the_source(tmp_path: Path) -> None:
-    def fetch(url: str) -> dict:
-        raise OSError("connection refused")
-
-    stamp = _stamp(tmp_path)
-    stamp.write_text(_CACHED_SHA + "\n", encoding="utf-8")
-    os.utime(stamp, (_NOW - _TTL_SECONDS - 1,) * 2)
-
-    with pytest.raises(
-        semgrep_rules.RulesError, match="unreachable rules source \\(api.github.com\\)"
-    ):
-        semgrep_rules.resolve_revision(_config(), tmp_path, _NOW, fetch)
-    # The stale stamp stays untouched: a failed resolution writes nothing.
-    assert stamp.read_text(encoding="utf-8").strip() == _CACHED_SHA
-
-
-def test_corrupt_stamp_is_treated_as_no_stamp(tmp_path: Path) -> None:
-    def fetch(url: str) -> dict:
-        assert url == _API_URL
-        return _UPSTREAM_META
-
-    stamp = _stamp(tmp_path)
-    stamp.write_text("not-a-sha\n", encoding="utf-8")
-    os.utime(stamp, (_NOW - 100, _NOW - 100))  # fresh mtime, invalid content
-
-    sha, version = semgrep_rules.resolve_revision(_config(), tmp_path, _NOW, fetch)
-    assert (sha, version) == (_REFRESHED_SHA, _REFRESHED_DATE)
-    assert stamp.read_text(encoding="utf-8").strip() == _REFRESHED_SHA
-
-
 # --- the rules configuration -------------------------------------------------
+# The pin is the only revision mechanism (design D3 of the degrease change):
+# the rules configuration carries a mandatory SEMGREP_RULES_SHA — a missing,
+# empty or malformed sha fails the load instead of resolving a revision
+# through the network.
 
 
 def _write_list(path: Path, sha: str = _PINNED_SHA) -> None:
@@ -185,10 +98,39 @@ def test_config_fails_closed_on_a_non_https_repo(tmp_path: Path) -> None:
 def test_config_fails_closed_on_a_missing_group_list(tmp_path: Path) -> None:
     path = tmp_path / "semgrep-rules.list"
     path.write_text(
-        "SEMGREP_RULES_REPO=https://github.com/semgrep/semgrep-rules\n",
+        "SEMGREP_RULES_REPO=https://github.com/semgrep/semgrep-rules\n"
+        f"SEMGREP_RULES_SHA={_PINNED_SHA}\n",
         encoding="utf-8",
     )
     with pytest.raises(semgrep_rules.RulesError, match="SEMGREP_RULES_GROUPS"):
+        semgrep_rules.RulesConfig.load(path)
+
+
+def test_config_fails_closed_on_a_missing_sha(tmp_path: Path) -> None:
+    """The pin is the only revision mechanism (design D3 of the degrease
+    change): a rules configuration without a recorded sha fails the load
+    instead of resolving one through the network."""
+    path = tmp_path / "semgrep-rules.list"
+    path.write_text(
+        "SEMGREP_RULES_REPO=https://github.com/semgrep/semgrep-rules\n"
+        'SEMGREP_RULES_GROUPS="javascript typescript"\n'
+        'SEMGREP_RULES_TECHNOLOGIES="nodejs express"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(semgrep_rules.RulesError, match="SEMGREP_RULES_SHA"):
+        semgrep_rules.RulesConfig.load(path)
+
+
+def test_config_fails_closed_on_an_empty_sha(tmp_path: Path) -> None:
+    path = tmp_path / "semgrep-rules.list"
+    path.write_text(
+        "SEMGREP_RULES_REPO=https://github.com/semgrep/semgrep-rules\n"
+        "SEMGREP_RULES_SHA=\n"
+        'SEMGREP_RULES_GROUPS="javascript typescript"\n'
+        'SEMGREP_RULES_TECHNOLOGIES="nodejs express"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(semgrep_rules.RulesError, match="SEMGREP_RULES_SHA"):
         semgrep_rules.RulesConfig.load(path)
 
 
@@ -556,23 +498,26 @@ def test_wrapper_prints_the_rules_json_path_and_exits_zero(
     assert result.stdout == f"{rules_json}\n"
 
 
-def test_wrapper_fails_closed_with_an_empty_cache_and_an_unreachable_source(
+def test_wrapper_fails_closed_on_a_missing_sha_without_fetching(
     wrapper_sandbox: Path,
 ) -> None:
-    """The bad sample: no cache, no reachable source — non-zero, naming it."""
+    """The bad sample: a rules configuration without a recorded sha fails
+    the wrapper closed, naming the mandatory pin — no revision is ever
+    resolved through the network (design D3 of the degrease change)."""
     (wrapper_sandbox / "ci" / "semgrep-rules.list").write_text(
         "SEMGREP_RULES_REPO=https://github.com/semgrep/semgrep-rules\n"
         'SEMGREP_RULES_GROUPS="javascript typescript"\n'
         'SEMGREP_RULES_TECHNOLOGIES="nodejs express"\n',
         encoding="utf-8",
     )
-    # Refused local proxy: the fetch fails immediately, with no network.
+    # Refused local proxy: nothing may even try to fetch.
     refused = "http://127.0.0.1:1"
 
     result = _run_wrapper(wrapper_sandbox, https_proxy=refused, no_proxy="")
 
     assert result.returncode != 0
-    assert "unreachable rules source (api.github.com)" in result.stderr
+    assert "SEMGREP_RULES_SHA" in result.stderr
+    assert "unreachable" not in result.stderr
     assert not (wrapper_sandbox / ".semgrep-cache").exists() or not any(
         (wrapper_sandbox / ".semgrep-cache").rglob("*.ok")
     )

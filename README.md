@@ -82,8 +82,8 @@ pnpm hooks:install
   `image: $SEMGREP_IMAGE` and `script: ci/run-sast.sh`, with the baseline
   arriving as a declared adapter variable (`BASELINE_COMMIT:
   $CI_MERGE_REQUEST_DIFF_BASE_SHA` on the preparation job); GitHub: the
-  same scan plus `github/codeql-action/upload-sarif` with
-  `reports/semgrep.sarif`.
+  same scan, whose `reports/semgrep.sarif` travels as the named artifact
+  `semgrep-sarif`.
 - Reports: `reports/kingfisher.sarif`, `reports/semgrep.sarif` (gitignored) —
   the same files CI uploads as artifacts.
 - Scan scope: the secret scan skips the paths listed in the committed
@@ -102,8 +102,9 @@ The scanners are local binaries pinned through `mise.toml` (`semgrep`,
 cloning. The secret scanner makes no
 outbound call (live validation disabled); the Semgrep rules are downloaded
 once from the official semgrep-rules repository at the digest recorded in
-`ci/semgrep-rules.list` and cached in `.semgrep-cache/` (shared with CI,
-refreshed at most every 3 days). The rule set is built by the committed
+`ci/semgrep-rules.list` and cached in `.semgrep-cache/` (shared with CI;
+the cache entry is keyed on the committed rules configuration). The rule
+set is built by the committed
 Python gate module (`ci/gates/semgrep_rules.py`, behind the thin
 `ci/semgrep-rules.sh` wrapper) on the pinned local tooling alone — the
 mise interpreter and the virtualenv's pinned dependencies — never an ad-hoc
@@ -305,8 +306,9 @@ within the run-to-run variance of the same pipeline.
   composes the catalogue argv itself. The catalogue the job produces is
   validated by the VEX preparation (it must name the recorded digest).
 - `supply-chain-vex-prepare` validates the catalogue the sbom job produced
-  (it must name the recorded digest), the prefetched Grype database, the
-  committed `vex/openvex.json` and the shared blocking severities, and
+  (it must name the recorded digest), the grype-db prefetch's published
+  contract (`reports/grype-db-ok.env` — the verified-database attestation),
+  the committed `vex/openvex.json` and the shared blocking severities, and
   composes the matcher argv with the image blocking verdict embedded;
   `supply-chain-vex` runs `ci/run-vex.sh` on the pinned Alpine base (Grype
   installed at job start from its checksum-verified release): one invocation
@@ -357,8 +359,9 @@ within the run-to-run variance of the same pipeline.
   `BASELINE_COMMIT="$(ci/baseline-commit.sh)" python3 ci/gates/local.py secrets` /
   `python3 ci/gates/local.py sast`.
 - `sca-prepare` / `iac-prepare` validate their inputs and the shared
-  blocking severities (the SCA preparation also checks the prefetched Grype
-  database) and compute the complete tool argv; `sca` runs `ci/run-sca.sh`:
+  blocking severities (the SCA preparation also validates the grype-db
+  contract the prefetch publishes) and compute the complete tool argv;
+  `sca` runs `ci/run-sca.sh`:
   a Grype scan of the repository source — the dependency graph declared by
   the committed lockfile and manifest (`pnpm-lock.yaml`,
   `requirements.txt`, with `package.json` added through
@@ -379,17 +382,26 @@ within the run-to-run variance of the same pipeline.
   them, the configuration findings when no `.trivyignore` entry covers
   them. Both report MEDIUM/LOW without blocking and treat a scan that could
   not run as an error that blocks in every mode; each writes a
-  full-severity JSON (`reports/grype-sca.json`, `reports/trivy-iac.json`)
-  plus the published SARIF.
+  full-severity JSON (`reports/grype-sca.json`) plus the published SARIF
+  — the configuration scan's published SARIF (`reports/trivy-iac.sarif`)
+  is its only report file.
 - `grype-db` prefetches the Grype vulnerability database into `.grypedb/`
   (`ci/grype-db.sh`: a stamp beside the database marks the last download;
   older or missing — beyond the 18-hour window — means download), shared
   with the `sca` and `supply-chain-vex` jobs through the `grype-db` cache
-  (pulled only, never pushed by a gate). Both Grype gates run against that
-  prefetched database with updates disabled and fail closed when the cache
-  holds none — a gate never downloads a database itself, and the prefetch
-  job applies no severity threshold of its own: it only makes the database
-  available. The Trivy configuration scan needs no database.
+  (pulled only, never pushed by a gate). Having verified the database it
+  produced, the prefetch also publishes the dotenv contract
+  `reports/grype-db-ok.env` (`GRYPE_DB_OK=true`) — classified transient
+  (`- grype-db transient` in `ci/transient-artifacts.list`), expiring one
+  hour after upload. The preparations validate that contract instead of
+  the database bytes, so the `sca-prepare` and `supply-chain-vex-prepare`
+  jobs declare no `grype-db` cache of their own — two full-database cache
+  restores saved per pipeline — and the execution jobs keep consuming the
+  database itself (the `sca` and `supply-chain-vex` jobs pull the same
+  cache and still fail closed when it holds none). A gate never downloads
+  a database itself, and the prefetch job applies no severity threshold of
+  its own: it only makes the database available. The Trivy configuration
+  scan needs no database.
 - The configuration scan reads its exclusion list from the committed
   `.trivyignore` at the repository root and passes it explicitly to every
   scan (`--ignorefile`): one entry per line (a misconfiguration check id),
@@ -494,7 +506,7 @@ within the run-to-run variance of the same pipeline.
     Syft catalogues the staged digest (both SBOM formats + the native
     catalogue);
     `prepare_vex` validates the catalogue it consumes (it must name the
-    recorded digest), the committed VEX, the prefetched database and the
+    recorded digest), the committed VEX, the grype-db contract and the
     shared blocking severities → Grype matches over
     the catalogue with the committed statements applied, carrying the image
     blocking verdict (`--fail-on` from the shared threshold; scan record +
@@ -1504,8 +1516,8 @@ by the digest guard (`PYTHONPATH=ci python3 -m gates.check_digests`, the
 Local scanner binaries follow the same discipline through `mise.toml`: bump
 the version (and checksum, where the backend supports one), run
 `mise install`, and re-run the hooks. Semgrep rules are refreshed by bumping
-`SEMGREP_RULES_SHA` in `ci/semgrep-rules.list` (or letting the floating pin
-re-resolve after its 3-day cache window) and re-running
+`SEMGREP_RULES_SHA` in `ci/semgrep-rules.list` (the mandatory pin is the
+only revision mechanism — the cache key changes with it) and re-running
 `python3 ci/gates/local.py sast` without
 a baseline (whole-tree scan). `vexctl` (OpenVEX authoring for
 `vex/openvex.json`) is mise-pinned through the aqua backend, which verifies

@@ -7,7 +7,9 @@
 #
 # <gitlab-job> names the GitLab job whose artifact block publishes the
 # identity; `-` where a provider has no counterpart (the grype-db
-# transport travels by GitLab cache, never as a GitLab artifact).
+# transport travels by GitHub artifact only — GitLab shares the database
+# by cache — and the grype-db contract travels by GitLab artifact only —
+# GitHub's rewritten prefetch is the follow-up change's rewire).
 # <class> is:
 #   transient — exists only to cross a job boundary: expires one hour
 #     after upload on GitLab (`expire_in: 1 hour`), declares one-day
@@ -20,8 +22,8 @@
 # An artifact declaration on either provider with no line here fails the
 # wiring suites — fail closed on the classification itself.
 #
-# Transient identities (the seven GitLab blocks and the GitHub-only
-# transport):
+# Transient identities (the seven GitLab contract blocks, the GitHub-only
+# transport and the GitLab-only contract):
 secrets-contract secrets-prepare transient
 iac-contract iac-prepare transient
 sast-contract sast-prepare transient
@@ -31,6 +33,7 @@ cbom-merged cbom-merge-prepare transient
 vex-contract supply-chain-vex-prepare transient
 sign-contract supply-chain-sign-prepare transient
 grype-db - transient
+- grype-db transient
 # Evidence identities (platform default retention everywhere):
 kingfisher-sarif secrets evidence
 trivy-iac-sarif iac evidence

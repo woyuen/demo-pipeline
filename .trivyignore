@@ -1,12 +1,12 @@
-# The single exclusion list for both Trivy gates (ci/sca.sh, ci/iac.sh).
-# One entry per line: a vulnerability id (CVE-...) or a misconfiguration
-# check id (AVD-.../DS-.../KSV-...). '#' comments and blank lines are
+# The exclusion list of the Trivy configuration scan (the IaC gate).
+# One entry per line: a misconfiguration check id (AVD-.../DS-.../KSV-...).
+# '#' comments and blank lines are
 # allowed. Every entry must carry its justification beside it, and a finding
 # suppressed here must say why this repository is not affected.
 #
 # An empty file is valid: it means nothing is ignored. A missing file fails
-# both gates closed instead of scanning unfiltered. The gates pass this file
-# explicitly to every scan (--ignorefile) and carry no ignore entry of their
+# the gate closed instead of scanning unfiltered. The gate passes this file
+# explicitly to every scan (--ignorefile) and carries no ignore entry of its
 # own; paths outside the scan scope (tooling caches, generated outputs) are
 # excluded with --skip-dirs, not here.
 #

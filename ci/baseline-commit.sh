@@ -1,7 +1,7 @@
 #!/bin/sh
 # Prints the diff-scan baseline commit id to inject as BASELINE_COMMIT into
-# ci/sast.sh and ci/secrets.sh (the gates only check the variable's
-# existence). Pipelines get the baseline nearly free from the platform — on
+# the sast and secrets gates' preparations (ci/gates/sast.py,
+# ci/gates/secrets.py — the gates only check the variable's existence). Pipelines get the baseline nearly free from the platform — on
 # GitLab MR pipelines CI_MERGE_REQUEST_DIFF_BASE_SHA is used verbatim — but
 # local clones provide nothing, hence this script: the merge-base of the
 # trunk and HEAD, which covers every layout:

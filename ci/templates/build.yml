@@ -77,22 +77,37 @@ sast:
     - apk add --no-cache "py3-yaml=${PYYAML_VERSION}"
   script:
     - ci/run-sast.sh
+  # The rule-set cache (design D3 of the degrease change): keyed on the
+  # committed rules configuration — an unchanged pin skips the rules
+  # download and the ~4k-rule re-filter; a sha bump changes the key and
+  # rebuilds. The builder already short-circuits on a complete entry
+  # (.ok plus rules.json).
+  cache:
+    key:
+      files:
+        - ci/semgrep-rules.list
+      prefix: semgrep-rules
+    paths:
+      - .semgrep-cache/
+    policy: pull-push
   artifacts:
     when: always
     paths:
       - reports/semgrep.sarif
 
-# SCA preparation (design D1): validates the prefetched Grype database, the
-# committed VEX input and the blocking severities, and computes the complete
-# matcher argv into the contract dotenv consumed by the sca job. Runs on the
-# pinned Python image; failure prevents the sca job from running. A `needs:`
-# edge does not transfer a cache, so the same grype-db cache is declared
-# here with a pull-only policy — the prefetch job is a declared need.
+# SCA preparation (design D1): validates the grype-db prefetch's published
+# contract (the verified-database attestation — design D2 of the degrease
+# change), the committed VEX input and the blocking severities, and
+# computes the complete matcher argv into the contract dotenv consumed by
+# the sca job. Runs on the pinned Python image; failure prevents the sca
+# job from running. The contract artifact from the declared grype-db need
+# is downloaded explicitly (`dependencies`); the database bytes are not —
+# the sca execution job restores the cache itself.
 sca-prepare:
   stage: build
   image: $PYTHON_IMAGE
   needs: [grype-db]
-  dependencies: []
+  dependencies: [grype-db]
   variables:
     GRYPE_DB_CACHE_DIR: ".grypedb"
     # The justification for dependency findings that block unless a VEX
@@ -101,11 +116,6 @@ sca-prepare:
     # --vex pair into the computed argv; a missing or unreadable file
     # fails the preparation closed.
     VEX_FILE: "vex/openvex.json"
-  cache:
-    key: grype-db
-    paths:
-      - .grypedb/
-    policy: pull
   script:
     - PYTHONPATH=ci python3 -m gates.sca
   # The contract is transient (prune-transient-artifacts, design D2): it
