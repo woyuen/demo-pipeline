@@ -1,24 +1,18 @@
 name: Node setup
 description: >-
-  Checkout, the pinned pnpm store cache keyed on the committed lockfile, and
-  the frozen install. Policy-free plumbing: the cache key arrives as an
-  input (hashFiles is unavailable in composite steps); no gate flag,
-  threshold, or exit-code mapping lives here.
+  The pinned pnpm store cache keyed on the committed lockfile and the frozen
+  install. Runs AFTER actions/checkout in the calling job — a local action
+  is resolved from the workspace, so it cannot perform the checkout itself.
+  Policy-free plumbing: the cache key arrives as an input (hashFiles is
+  unavailable in composite steps); no gate flag, threshold, or exit-code
+  mapping lives here.
 inputs:
   cache-key:
     description: The store cache key, computed in the workflow from the lockfile.
     required: true
-  fetch-depth:
-    description: The checkout depth (0 for the full history the diff scans need).
-    required: false
-    default: "1"
 runs:
   using: composite
   steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        fetch-depth: ${{ inputs.fetch-depth }}
-        persist-credentials: false
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: .pnpm-store

@@ -85,17 +85,26 @@ jobs:
           writable-bin: .grype-bin
           user: runner
           envs: GRYPE_DB_CACHE_DIR=.grypedb TARBALL_CACHE_DIR=.tarball-cache
-      # The run's handoff entry (design D5): the exact key names the run,
-      # the entry carries the database with its verification contract, and
-      # the consuming preparations restore it without a prefix fallback —
-      # a restore miss fails closed naming the missing contract.
-      - name: Save the database as this run's handoff entry
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      # The run's handoff artifacts (design D5): the database and its
+      # verification contract travel as run-scoped artifacts — the
+      # transport measured green (2026-12-09); the platform's cache
+      # service carries a saved entry only to the next run, so it is used
+      # only between runs (the shared 18-hour entry above).
+      - name: Publish the prefetched database for this run's consumers
+        uses: ./.github/actions/publish
         with:
-          key: handoff-grype-db-run-${{ github.run_id }}
-          path: |
-            .grypedb
-            reports/grype-db-ok.env
+          name: grype-db
+          path: .grypedb
+          if-no-files-found: error
+          retention: "1"
+          include-hidden: "true"
+      - name: Publish the verification contract
+        uses: ./.github/actions/publish
+        with:
+          name: grype-db-ok
+          path: reports/grype-db-ok.env
+          if-no-files-found: error
+          retention: "1"
 
   # The image build (the package template's single job): buildah builds
   # the production image from the committed Dockerfile (no daemon, vfs,
@@ -169,20 +178,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Restore the run's database handoff entry
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - name: Download the run's database handoff artifact
+        uses: ./.github/actions/fetch
         with:
-          key: handoff-grype-db-run-${{ github.run_id }}
-          path: |
-            .grypedb
-            reports/grype-db-ok.env
+          name: grype-db
+          path: .grypedb
+      - name: Download the prefetch's verification contract
+        uses: ./.github/actions/fetch
+        with:
+          name: grype-db-ok
       - name: Validate the gate's inputs and write its contract
         run: PYTHONPATH=ci python3 -m gates.sca
-      - name: Save the contract as this run's handoff entry
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - name: Publish the contract for this run's consumers
+        uses: ./.github/actions/publish
         with:
-          key: handoff-sca-run-${{ github.run_id }}
+          name: sca-contract
           path: reports/sca.env
+          if-no-files-found: error
+          retention: "1"
 
   # Grype scan of the repository source — the committed dependency graph —
   # through the execution wrapper (design D1, D2): one invocation carries
@@ -203,18 +216,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Restore the run's database handoff entry
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - name: Download the run's database handoff artifact
+        uses: ./.github/actions/fetch
         with:
-          key: handoff-grype-db-run-${{ github.run_id }}
-          path: |
-            .grypedb
-            reports/grype-db-ok.env
-      - name: Restore the run's contract handoff
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+          name: grype-db
+          path: .grypedb
+      - name: Download the preparation's contract
+        uses: ./.github/actions/fetch
         with:
-          key: handoff-sca-run-${{ github.run_id }}
-          path: reports/sca.env
+          name: sca-contract
       - name: Load the preparation's contract as data
         run: ci/load-contract.sh reports/sca.env
       - name: Grype SCA in the pinned image
@@ -342,15 +352,20 @@ jobs:
           name: cbom-image
       - name: Validate and merge the CBOM documents, write the contract
         run: PYTHONPATH=ci python3 -m gates.supply_chain cbom
-      - name: Save the CBOM bundle as this run's handoff entry
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - name: Publish the merged CBOM for this run's consumers
+        if: always()
+        uses: ./.github/actions/publish
         with:
-          key: handoff-cbom-run-${{ github.run_id }}
-          path: |
-            reports/cbom.repo.cdx.json
-            reports/cbom.image.cdx.json
-            reports/cbom.cdx.json
-            reports/supply-chain-cbom.env
+          name: cbom-transport
+          path: reports/cbom.cdx.json
+          retention: "1"
+      - name: Publish the contract for this run's consumers
+        uses: ./.github/actions/publish
+        with:
+          name: cbom-contract
+          path: reports/supply-chain-cbom.env
+          if-no-files-found: error
+          retention: "1"
 
   # Merge execution (the GitLab template's cbom-merge): cyclonedx-cli
   # validates the merged document the preparation wrote — the validation
@@ -366,15 +381,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Restore the run's CBOM handoff entry
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - name: Download the merged CBOM
+        uses: ./.github/actions/fetch
         with:
-          key: handoff-cbom-run-${{ github.run_id }}
-          path: |
-            reports/cbom.repo.cdx.json
-            reports/cbom.image.cdx.json
-            reports/cbom.cdx.json
-            reports/supply-chain-cbom.env
+          name: cbom-transport
+      - name: Download the preparation's contract
+        uses: ./.github/actions/fetch
+        with:
+          name: cbom-contract
       - name: Load the preparation's contract as data
         run: ci/load-contract.sh reports/supply-chain-cbom.env
       - name: Validate the merged CBOM in the pinned image
@@ -467,13 +481,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Restore the run's database handoff entry
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - name: Download the run's database handoff artifact
+        uses: ./.github/actions/fetch
         with:
-          key: handoff-grype-db-run-${{ github.run_id }}
-          path: |
-            .grypedb
-            reports/grype-db-ok.env
+          name: grype-db
+          path: .grypedb
+      - name: Download the prefetch's verification contract
+        uses: ./.github/actions/fetch
+        with:
+          name: grype-db-ok
       - name: Download the staged digest evidence
         uses: ./.github/actions/fetch
         with:
@@ -486,11 +502,13 @@ jobs:
           name: sbom
       - name: Validate the gate's inputs and write its contract
         run: PYTHONPATH=ci python3 -m gates.supply_chain vex
-      - name: Save the contract as this run's handoff entry
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - name: Publish the contract for this run's consumers
+        uses: ./.github/actions/publish
         with:
-          key: handoff-vex-run-${{ github.run_id }}
+          name: vex-contract
           path: reports/supply-chain-vex.env
+          if-no-files-found: error
+          retention: "1"
 
   # Grype matcher (the GitLab template's supply-chain-vex): the matcher
   # never contacts the registry — it consumes the catalogue the sbom job
@@ -507,18 +525,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Restore the run's database handoff entry
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - name: Download the run's database handoff artifact
+        uses: ./.github/actions/fetch
         with:
-          key: handoff-grype-db-run-${{ github.run_id }}
-          path: |
-            .grypedb
-            reports/grype-db-ok.env
-      - name: Restore the run's contract handoff
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+          name: grype-db
+          path: .grypedb
+      - name: Download the preparation's contract
+        uses: ./.github/actions/fetch
         with:
-          key: handoff-vex-run-${{ github.run_id }}
-          path: reports/supply-chain-vex.env
+          name: vex-contract
       - name: Load the preparation's contract as data
         run: ci/load-contract.sh reports/supply-chain-vex.env
       # The matcher consumes the catalogue the sbom job produced, named in
@@ -594,11 +609,13 @@ jobs:
           name: cbom-merged
       - name: Validate every document and write the contract
         run: PYTHONPATH=ci python3 -m gates.supply_chain sign
-      - name: Save the contract as this run's handoff entry
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - name: Publish the contract for this run's consumers
+        uses: ./.github/actions/publish
         with:
-          key: handoff-sign-run-${{ github.run_id }}
+          name: sign-contract
           path: reports/supply-chain-sign.env
+          if-no-files-found: error
+          retention: "1"
 
   # Cosign driver (the GitLab template's supply-chain-sign): the ephemeral
   # private key must never cross a job boundary (cache entry, log, or
@@ -624,11 +641,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Restore the run's contract handoff
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - name: Download the preparation's contract
+        uses: ./.github/actions/fetch
         with:
-          key: handoff-sign-run-${{ github.run_id }}
-          path: reports/supply-chain-sign.env
+          name: sign-contract
       - name: Load the preparation's contract as data
         run: ci/load-contract.sh reports/supply-chain-sign.env
       - name: Download the SBOM evidence

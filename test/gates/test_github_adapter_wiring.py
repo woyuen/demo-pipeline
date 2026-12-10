@@ -49,33 +49,43 @@ UPLOAD_SHA = "cf430e030ddbb5b0abf93d22962f4752f3646cd9"
 DOWNLOAD_SHA = "9000827ccba6bdab643e8b6fd33ac0654aef8333"
 
 # The handoff identities: every job-boundary carrier that is not evidence.
-# The logical name is the cache entry's stable prefix; the run identity
-# rides the key. The database transport carries its verification contract.
-HANDOFFS = {
-    "secrets": ("reports/secrets.env",),
-    "sast": ("reports/sast.env",),
-    "iac": ("reports/iac.env",),
-    "sca": ("reports/sca.env",),
-    "cbom": (
-        "reports/cbom.repo.cdx.json",
-        "reports/cbom.image.cdx.json",
-        "reports/cbom.cdx.json",
-        "reports/supply-chain-cbom.env",
-    ),
-    "vex": ("reports/supply-chain-vex.env",),
-    "sign": ("reports/supply-chain-sign.env",),
-    "grype-db": (".grypedb", "reports/grype-db-ok.env"),
+# Each rides a run-scoped artifact (the platform measured the within-run
+# cache unable to carry a handoff): the producer publishes with the
+# one-day retention, the consumers download by name. The database
+# transport carries the hidden stamp; the verification contract rides its
+# own artifact.
+HANDOFF_UPLOADS = {
+    "secrets-contract": ("reports/secrets.env",),
+    "sast-contract": ("reports/sast.env",),
+    "iac-contract": ("reports/iac.env",),
+    "sca-contract": ("reports/sca.env",),
+    "cbom-transport": ("reports/cbom.cdx.json",),
+    "cbom-contract": ("reports/supply-chain-cbom.env",),
+    "vex-contract": ("reports/supply-chain-vex.env",),
+    "sign-contract": ("reports/supply-chain-sign.env",),
+    "grype-db": (".grypedb",),
+    "grype-db-ok": ("reports/grype-db-ok.env",),
 }
 
 HANDOFF_PRODUCERS = {
-    "secrets": "secrets-prepare",
-    "sast": "sast-prepare",
-    "iac": "iac-prepare",
-    "sca": "sca-prepare",
-    "cbom": "cbom-merge-prepare",
-    "vex": "supply-chain-vex-prepare",
-    "sign": "supply-chain-sign-prepare",
+    "secrets-contract": "secrets-prepare",
+    "sast-contract": "sast-prepare",
+    "iac-contract": "iac-prepare",
+    "sca-contract": "sca-prepare",
+    "cbom-transport": "cbom-merge-prepare",
+    "cbom-contract": "cbom-merge-prepare",
+    "vex-contract": "supply-chain-vex-prepare",
+    "sign-contract": "supply-chain-sign-prepare",
     "grype-db": "grype-db",
+    "grype-db-ok": "grype-db",
+}
+
+# The intended consumer set per handoff, where the needs graph is wider
+# than the handoff's own reach: the verification contract is consumed by
+# the preparations alone — the execution jobs consume the database.
+HANDOFF_CONSUMERS = {
+    "grype-db-ok": ("sca-prepare", "supply-chain-vex-prepare"),
+    "grype-db": ("sca-prepare", "sca", "supply-chain-vex-prepare", "supply-chain-vex"),
 }
 
 # The evidence uploads, one per producer (design D4), with the files each
@@ -161,6 +171,15 @@ def _paths(value: object) -> list[str]:
 def _needs(job: dict) -> list[str]:
     needs = job.get("needs") or []
     return [needs] if isinstance(needs, str) else list(needs)
+
+
+def _retention(step: dict) -> object:
+    """The retention override a step declares: `retention-days` on a
+    direct upload step, `retention` on the publish composite's input."""
+    with_block = step.get("with") or {}
+    if "retention-days" in with_block:
+        return with_block["retention-days"]
+    return with_block.get("retention")
 
 
 def _uses(step: dict) -> str:
@@ -440,81 +459,80 @@ def _doc_name(doc: dict) -> str:
 
 
 def _handoff_defects(workflows: list[dict]) -> list[str]:
-    """The per-run cache handoffs (design D5): every producer saves its
-    entry under an exact key naming the run; every consumer restores that
-    exact key with no restore-keys fallback; no handoff path is uploaded
-    as an artifact."""
+    """The run-scoped handoff artifacts (design D5, amended by the
+    measured platform fact): every producer publishes its handoff with the
+    one-day retention (the database transport with the hidden-files flag),
+    every consumer downloads by name, and no same-run cache entry carries
+    a handoff — the cache service only serves the next run."""
     defects: list[str] = []
     jobs: dict[str, dict] = {}
     for doc in workflows:
         jobs.update(doc.get("jobs") or {})
-    handoff_paths = {path for paths in HANDOFFS.values() for path in paths}
-    for handoff, paths in HANDOFFS.items():
+    for handoff, paths in HANDOFF_UPLOADS.items():
         producer = HANDOFF_PRODUCERS[handoff]
         producer_job = jobs.get(producer)
         if producer_job is None:
             defects.append(f"handoff '{handoff}': producer job '{producer}' is missing")
             continue
-        saves = [
+        publishes = [
             step
             for step in _steps(producer_job)
-            if _uses(step).startswith("actions/cache/save@")
+            if (
+                _uses(step).startswith("actions/upload-artifact@")
+                or _uses(step).startswith("./.github/actions/publish")
+            )
+            and str((step.get("with") or {}).get("name") or "") == handoff
         ]
-        if len(saves) != 1:
+        if len(publishes) != 1:
             defects.append(
-                f"handoff '{handoff}': producer '{producer}' saves {len(saves)} entries"
+                f"handoff '{handoff}': producer '{producer}' publishes {len(publishes)} artifacts"
             )
             continue
-        key = str((saves[0].get("with") or {}).get("key") or "")
-        if "${{ github.run_id }}" not in key:
+        with_block = publishes[0].get("with") or {}
+        published = _paths(with_block.get("path"))
+        if sorted(published) != sorted(paths):
             defects.append(
-                f"handoff '{handoff}': the save key '{key}' does not name the run"
+                f"handoff '{handoff}': the artifact carries {sorted(published)},"
+                f" expected {sorted(paths)}"
             )
-        saved_paths = _paths((saves[0].get("with") or {}).get("path"))
-        if sorted(saved_paths) != sorted(paths):
+        if _retention(publishes[0]) != "1":
             defects.append(
-                f"handoff '{handoff}': the entry carries {sorted(saved_paths)}, expected {sorted(paths)}"
+                f"handoff '{handoff}': the one-day retention floor is not declared"
             )
-        consumers = [
+        if handoff == "grype-db" and str((publishes[0].get("with") or {}).get("include-hidden")) != "true":
+            defects.append("handoff 'grype-db': the hidden-files flag is not declared")
+        consumers = HANDOFF_CONSUMERS.get(handoff) or [
             name
             for name, job in jobs.items()
             if name != producer and producer in _needs(job)
         ]
         for consumer in consumers:
-            restores = [
+            downloads = [
                 step
                 for step in _steps(jobs[consumer])
-                if _uses(step).startswith("actions/cache/restore@")
-                and handoff in str((step.get("with") or {}).get("key") or "")
-            ]
-            if not restores:
-                defects.append(
-                    f"handoff '{handoff}': consumer '{consumer}' restores nothing"
+                if (
+                    _uses(step).startswith("actions/download-artifact@")
+                    or _uses(step).startswith("./.github/actions/fetch")
                 )
-                continue
-            for step in restores:
-                with_block = step.get("with") or {}
-                if with_block.get("key") != key:
-                    defects.append(
-                        f"handoff '{handoff}': '{consumer}' restores key"
-                        f" '{with_block.get('key')}', the producer saves '{key}'"
-                    )
-                if "restore-keys" in with_block:
-                    defects.append(
-                        f"handoff '{handoff}': '{consumer}' falls back to"
-                        " restore-keys — only the exact run key restores"
-                    )
+                and str((step.get("with") or {}).get("name") or "") == handoff
+            ]
+            if not downloads:
+                defects.append(
+                    f"handoff '{handoff}': consumer '{consumer}' downloads nothing"
+                )
     for doc in workflows:
         for job_name, job in (doc.get("jobs") or {}).items():
             for step in _steps(job):
-                if _uses(step).startswith("actions/upload-artifact@"):
-                    path = str((step.get("with") or {}).get("path") or "")
-                    name = str((step.get("with") or {}).get("name") or "")
-                    if path in handoff_paths or name in HANDOFFS:
-                        defects.append(
-                            f"job '{job_name}' uploads the handoff '{name}'"
-                            " as an artifact — handoffs ride the cache"
-                        )
+                key = str((step.get("with") or {}).get("key") or "")
+                if (
+                    _uses(step).startswith(("actions/cache@", "actions/cache/save@", "actions/cache/restore@"))
+                    and "handoff-" in key
+                ):
+                    defects.append(
+                        f"job '{job_name}' carries a same-run cache handoff"
+                        " ('handoff-…') — the platform serves a saved entry"
+                        " only to the next run; handoffs ride artifacts"
+                    )
     return defects
 
 
@@ -525,7 +543,9 @@ def _classification_defects(workflows: list[dict]) -> list[str]:
     for doc in workflows:
         for job_name, job in (doc.get("jobs") or {}).items():
             for step in _steps(job):
-                if _uses(step).startswith("actions/upload-artifact@"):
+                if _uses(step).startswith("actions/upload-artifact@") or _uses(
+                    step
+                ).startswith("./.github/actions/publish"):
                     with_block = step.get("with") or {}
                     name = str(with_block.get("name") or "")
                     uploaded.add(name)
@@ -540,17 +560,18 @@ def _classification_defects(workflows: list[dict]) -> list[str]:
                         for (identity, _), artifact_class in classes.items()
                         if identity == name
                     )
+                    retention = _retention(step)
                     if artifact_class != EVIDENCE_CLASS:
-                        defects.append(
-                            f"job '{job_name}' uploads the transient '{name}'"
-                            " — GitHub uploads evidence only"
-                        )
-                    if with_block.get("retention-days") is not None:
+                        if retention != "1":
+                            defects.append(
+                                f"job '{job_name}' uploads the transient"
+                                f" '{name}' without the one-day floor"
+                            )
+                    elif retention is not None:
                         defects.append(
                             f"job '{job_name}' declares a retention override on '{name}'"
                         )
-                    paths = with_block.get("path") or []
-                    paths = [paths] if isinstance(paths, str) else list(paths)
+                    paths = _paths(with_block.get("path"))
                     expected = EVIDENCE_UPLOADS.get(name)
                     if expected is not None and sorted(paths) != sorted(expected):
                         defects.append(
@@ -688,7 +709,7 @@ def test_least_privilege_and_no_repository_secret() -> None:
     assert _permission_defects([caller, *clusters]) == []
 
 
-def test_every_handoff_rides_a_per_run_cache_entry() -> None:
+def test_every_handoff_rides_a_run_scoped_artifact() -> None:
     caller, clusters = _all_docs()
     assert _handoff_defects([caller, *clusters]) == []
 
@@ -854,7 +875,10 @@ def test_a_database_consumer_missing_its_prefetch_need_is_refused() -> None:
     assert any("sca-prepare" in defect for defect in defects), defects
 
 
-def test_a_handoff_uploaded_as_an_artifact_is_refused() -> None:
+def test_a_handoff_riding_a_cache_entry_is_refused() -> None:
+    """The bad sample inverted by the measured platform fact: a same-run
+    cache handoff is refused — the cache service only serves the next
+    run, so the handoffs ride run-scoped artifacts."""
     caller, clusters = _all_docs()
     mutated = [dict(caller), *clusters]
     jobs = dict(mutated[2].get("jobs") or {})
@@ -862,54 +886,59 @@ def test_a_handoff_uploaded_as_an_artifact_is_refused() -> None:
     steps = list(job["steps"])
     steps.append(
         {
-            "name": "Publish the contract artifact",
-            "uses": f"actions/upload-artifact@{UPLOAD_SHA}",
-            "with": {"name": "sca-contract", "path": "reports/sca.env"},
+            "name": "Save the contract as this run's handoff entry",
+            "uses": f"actions/cache/save@{CACHE_SHA}",
+            "with": {"key": "handoff-sca-run-${{ github.run_id }}", "path": "reports/sca.env"},
         }
     )
     job["steps"] = steps
     jobs["sca-prepare"] = job
     mutated[2]["jobs"] = jobs
     defects = _handoff_defects(mutated)
-    assert any("sca-contract" in defect for defect in defects), defects
+    assert any("same-run cache handoff" in defect for defect in defects), defects
 
 
-def test_a_handoff_key_without_the_run_identity_is_refused() -> None:
-    _, clusters = _all_docs()
-    mutated = [dict(doc) for doc in clusters]
-    jobs = dict(mutated[1].get("jobs") or {})
-    job = dict(jobs["grype-db"])
+def test_a_handoff_without_the_one_day_retention_is_refused() -> None:
+    caller, clusters = _all_docs()
+    mutated = [dict(caller), *clusters]
+    jobs = dict(mutated[2].get("jobs") or {})
+    job = dict(jobs["sca-prepare"])
     steps = list(job["steps"])
     for i, step in enumerate(steps):
-        if _uses(step).startswith("actions/cache/save@"):
-            with_block = dict(step["with"])
-            with_block["key"] = "grype-db-handoff"
-            steps[i] = {**step, "with": with_block}
-    job["steps"] = steps
-    jobs["grype-db"] = job
-    mutated[1]["jobs"] = jobs
-    defects = _handoff_defects(mutated)
-    assert any("does not name the run" in defect for defect in defects), defects
-
-
-def test_a_handoff_with_a_restore_keys_fallback_is_refused() -> None:
-    _, clusters = _all_docs()
-    mutated = [dict(doc) for doc in clusters]
-    jobs = dict(mutated[1].get("jobs") or {})
-    job = dict(jobs["sca"])
-    steps = list(job["steps"])
-    for i, step in enumerate(steps):
-        if _uses(step).startswith("actions/cache/restore@") and "grype-db" in str(
-            (step.get("with") or {}).get("key") or ""
+        if (
+            _uses(step).startswith("./.github/actions/publish")
+            and (step.get("with") or {}).get("name") == "sca-contract"
         ):
             with_block = dict(step["with"])
-            with_block["restore-keys"] = "grype-db"
+            with_block.pop("retention", None)
             steps[i] = {**step, "with": with_block}
     job["steps"] = steps
-    jobs["sca"] = job
-    mutated[1]["jobs"] = jobs
+    jobs["sca-prepare"] = job
+    mutated[2]["jobs"] = jobs
     defects = _handoff_defects(mutated)
-    assert any("restore-keys" in defect for defect in defects), defects
+    assert any("one-day retention" in defect for defect in defects), defects
+
+
+def test_a_consumer_missing_its_handoff_download_is_refused() -> None:
+    """The bad sample: a consumer stripped of its by-name download fails
+    the check naming the handoff — the load would fail closed at run
+    time, and the suite refuses it before the run."""
+    caller, clusters = _all_docs()
+    mutated = [dict(caller), *clusters]
+    jobs = dict(mutated[2].get("jobs") or {})
+    job = dict(jobs["sca"])
+    job["steps"] = [
+        step
+        for step in job["steps"]
+        if not (
+            _uses(step).startswith("./.github/actions/fetch")
+            and (step.get("with") or {}).get("name") == "sca-contract"
+        )
+    ]
+    jobs["sca"] = job
+    mutated[2]["jobs"] = jobs
+    defects = _handoff_defects(mutated)
+    assert any("'sca' downloads nothing" in defect for defect in defects), defects
 
 
 def test_a_missing_promotion_download_is_refused() -> None:

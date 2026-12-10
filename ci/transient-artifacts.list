@@ -27,15 +27,19 @@
 # An artifact declaration on either provider with no line here fails the
 # wiring suites — fail closed on the classification itself.
 #
-# Transient identities (GitLab only; the one-hour window):
+# Transient identities (GitLab: the one-hour window; GitHub: the one-day
+# floor — the handoffs ride run-scoped artifacts there, the platform's
+# measured refusal of the within-run cache):
 secrets-contract secrets-prepare transient
 iac-contract iac-prepare transient
 sast-contract sast-prepare transient
 sca-contract sca-prepare transient
 cbom-transport cbom-merge-prepare transient
+cbom-contract cbom-merge-prepare transient
 vex-contract supply-chain-vex-prepare transient
 sign-contract supply-chain-sign-prepare transient
-- grype-db transient
+grype-db - transient
+grype-db-ok grype-db transient
 # Evidence identities (platform default retention everywhere; on GitHub
 # the consolidated uploads carry these names, and the GitLab labels beside
 # them ride the same jobs):

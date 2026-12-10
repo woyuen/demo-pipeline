@@ -1,13 +1,14 @@
 name: Publish evidence
 description: >-
-  One named evidence artifact per producer (single-run adapter design D4):
-  the upload step the evidence jobs share. Policy-free plumbing: the name,
-  the file list, and the no-files behavior are inputs; the retention is the
-  platform default everywhere (evidence keeps it, and no transient upload
-  exists — the handoffs ride the per-run cache).
+  One named artifact per producer (single-run adapter design D4): the
+  upload step the producers share. Policy-free plumbing: the name, the
+  file list, the no-files behavior, the retention class and the
+  hidden-files flag are inputs — evidence keeps the platform default and
+  the handoffs declare the one-day floor; no gate flag, threshold, or
+  exit-code mapping lives here.
 inputs:
   name:
-    description: The evidence artifact name (classified in ci/transient-artifacts.list).
+    description: The artifact name (classified in ci/transient-artifacts.list).
     required: true
   path:
     description: The file or file list to publish (multi-line for a consolidated upload).
@@ -16,6 +17,14 @@ inputs:
     description: ignore or error, per the producer's evidence contract.
     required: false
     default: "ignore"
+  retention:
+    description: The retention override in days; empty keeps the platform default (evidence). The handoffs declare '1', the platform's floor.
+    required: false
+    default: ""
+  include-hidden:
+    description: '"true" publishes hidden files (the grype-db transport carries the .grypedb stamp).'
+    required: false
+    default: "false"
 runs:
   using: composite
   steps:
@@ -24,3 +33,5 @@ runs:
         name: ${{ inputs.name }}
         path: ${{ inputs.path }}
         if-no-files-found: ${{ inputs.if-no-files-found }}
+        retention-days: ${{ inputs.retention }}
+        include-hidden-files: ${{ inputs.include-hidden }}

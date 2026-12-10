@@ -38,6 +38,9 @@ jobs:
     runs-on: ubuntu-24.04
     container: node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/node-setup
         with:
           cache-key: pnpm-${{ hashFiles('pnpm-lock.yaml') }}
@@ -64,11 +67,13 @@ jobs:
           persist-credentials: false
       - name: Validate the gate's inputs and write its contract
         run: PYTHONPATH=ci python3 -m gates.secrets
-      - name: Save the contract as this run's handoff entry
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - name: Publish the contract for this run's consumers
+        uses: ./.github/actions/publish
         with:
-          key: handoff-secrets-run-${{ github.run_id }}
+          name: secrets-contract
           path: reports/secrets.env
+          if-no-files-found: error
+          retention: "1"
 
   # Kingfisher over the changes since the baseline, offline (live validation
   # disabled), through the execution wrapper: the wrapper consumes the argv
@@ -99,11 +104,10 @@ jobs:
         with:
           fetch-depth: "0"
           persist-credentials: false
-      - name: Restore the run's contract handoff
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - name: Download the preparation's contract
+        uses: ./.github/actions/fetch
         with:
-          key: handoff-secrets-run-${{ github.run_id }}
-          path: reports/secrets.env
+          name: secrets-contract
       - name: Load the preparation's contract as data
         run: ci/load-contract.sh reports/secrets.env
       - name: Kingfisher secret scan in the pinned image
@@ -149,11 +153,13 @@ jobs:
           persist-credentials: false
       - name: Validate the gate's inputs and write its contract
         run: PYTHONPATH=ci python3 -m gates.iac
-      - name: Save the contract as this run's handoff entry
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - name: Publish the contract for this run's consumers
+        uses: ./.github/actions/publish
         with:
-          key: handoff-iac-run-${{ github.run_id }}
+          name: iac-contract
           path: reports/iac.env
+          if-no-files-found: error
+          retention: "1"
 
   # Trivy IaC/config scan over the build and deployment configuration
   # shipped with the build (Dockerfile, pipeline definitions, migration
@@ -174,11 +180,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Restore the run's contract handoff
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - name: Download the preparation's contract
+        uses: ./.github/actions/fetch
         with:
-          key: handoff-iac-run-${{ github.run_id }}
-          path: reports/iac.env
+          name: iac-contract
       - name: Load the preparation's contract as data
         run: ci/load-contract.sh reports/iac.env
       - name: Trivy configuration scan
@@ -196,6 +201,9 @@ jobs:
     runs-on: ubuntu-24.04
     container: node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/node-setup
         with:
           cache-key: pnpm-${{ hashFiles('pnpm-lock.yaml') }}
@@ -208,6 +216,9 @@ jobs:
     runs-on: ubuntu-24.04
     container: node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/node-setup
         with:
           cache-key: pnpm-${{ hashFiles('pnpm-lock.yaml') }}
@@ -247,11 +258,13 @@ jobs:
           persist-credentials: false
       - name: Validate the gate's inputs and write its contract
         run: PYTHONPATH=ci python3 -m gates.sast
-      - name: Save the contract as this run's handoff entry
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - name: Publish the contract for this run's consumers
+        uses: ./.github/actions/publish
         with:
-          key: handoff-sast-run-${{ github.run_id }}
+          name: sast-contract
           path: reports/sast.env
+          if-no-files-found: error
+          retention: "1"
 
   # Semgrep over the changes since the baseline, through the execution
   # wrapper (design D2, D4): the wrapper consumes the argv the preparation
@@ -300,11 +313,10 @@ jobs:
         with:
           path: .semgrep-cache
           key: semgrep-rules-${{ hashFiles('ci/semgrep-rules.list') }}
-      - name: Restore the run's contract handoff
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - name: Download the preparation's contract
+        uses: ./.github/actions/fetch
         with:
-          key: handoff-sast-run-${{ github.run_id }}
-          path: reports/sast.env
+          name: sast-contract
       - name: Load the preparation's contract as data
         run: ci/load-contract.sh reports/sast.env
       - name: Semgrep SAST in the pinned image

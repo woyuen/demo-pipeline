@@ -71,14 +71,14 @@ whose jobs consume the vulnerability database, so the prefetch precedes
 its consumers exactly as the single-pipeline graph does on GitLab. The
 prefetch SHALL restore the shared 18-hour cache entry and SHALL publish
 the database it produced — with the `GRYPE_DB_OK` verification contract
-it writes beside the same verification — as a per-run `actions/cache`
-entry whose exact key names the run, failing closed when it produced
-none. Its consuming preparations SHALL restore that entry by the exact
-key and validate the published verification contract; the execution jobs
-SHALL consume the database from the restored entry. No handoff cache
-entry MAY be saved under a key another run could satisfy, and no
-handoff's restore MAY fall back to a `restore-keys` prefix — a run's
-handoff is either that run's own or nothing, and nothing fails closed.
+it writes beside the same verification — as named, run-scoped artifacts,
+failing closed when it produced none. Its consuming jobs SHALL download
+those artifacts by name; the preparations SHALL validate the published
+verification contract, and the execution jobs SHALL consume the database.
+The same-run handoff SHALL NOT ride the cache service: the platform
+carries a saved cache entry only to the next run — measured twice, on the
+runs of 2026-12-04 and on this change's first run — so the cache is used
+only between runs and the job-to-job handoff rides artifacts.
 
 #### Scenario: The prefetch is a declared need within the run
 - **WHEN** the reusable files' dependency graphs are inspected
@@ -94,15 +94,19 @@ handoff is either that run's own or nothing, and nothing fails closed.
 
 #### Scenario: The same-run handoff is deterministic
 - **WHEN** the run's prefetch job has produced a database, whatever the shared cache entry's state (never written, being written by a concurrent run, or its save failed)
-- **THEN** the consuming preparations and scans read that database — the prefetch saves it, with its verification contract, under the run's exact handoff key, and the `needs` ordering places the save ahead of every restore
+- **THEN** the consuming preparations and scans read that database — the prefetch publishes it, with its verification contract, as run-scoped artifacts its consumers download by name
+
+#### Scenario: The cache carries only the next run
+- **WHEN** a job saves a cache entry and a job of the same run restores it
+- **THEN** the restore misses — the platform's measured fact (the runs of 2026-12-04, and this change's first run: every same-run handoff restore missed) — so no same-run handoff is wired through the cache, and the cache carries only the cross-run shared entries (the 18-hour database window, the release tarballs, the rule set, the pnpm store)
 
 #### Scenario: A handoff restore miss fails closed
-- **WHEN** a consuming preparation finds no handoff entry for the run's exact key (a failed save, a wrong key, or a producer that never ran)
-- **THEN** the preparation exits non-zero naming the missing contract, and the gate's tool never runs — no `restore-keys` prefix restores another run's or another run-identity's entry
+- **WHEN** a consuming preparation finds no handoff artifact (a failed upload, a wrong name, or a producer that never ran)
+- **THEN** the preparation exits non-zero naming the missing contract, and the gate's tool never runs
 
 #### Scenario: A prefetch that produced no database publishes no handoff
 - **WHEN** the prefetch's database directory holds no file at publication time
-- **THEN** the prefetch job fails, writes no verification contract, and saves no handoff entry — the consuming gates never run on a missing database
+- **THEN** the prefetch job fails, writes no verification contract, and uploads no handoff artifact — the consuming gates never run on a missing database
 
 #### Scenario: A stamp without a database is treated as missing
 - **WHEN** the prefetch's cache location holds a fresh stamp and no database file (a partial restore, or a save a failed consumer job's post-step still wrote)
@@ -178,9 +182,9 @@ invocation composites' image inputs, least-privilege permissions including
 the job-scoped registry writes, the image-pulling jobs' scoped read, and
 the caller-level promotion's scoped write, the declared baseline variable
 on the diff-scoped preparations, the prefetch needs of the database
-consumers, the handoff cache entries (each declared with an exact key
-naming the run and restoring without a `restore-keys` fallback; no
-handoff uploaded as an artifact), the by-name evidence downloads of the
+consumers, the handoff artifacts (producers publish with the one-day
+retention, consumers download by name, and no same-run cache entry
+carries a handoff), the by-name evidence downloads of the
 promotion, the concurrency declaration on the caller, and the digest
 evidence published even on failure.
 
@@ -214,11 +218,14 @@ verification contract) cross a job boundary; evidence ones (gate reports,
 SBOM/CBOM/VEX documents, attestation bundles, the public key, digest
 records) are the pipeline's proof. Transient artifacts SHALL expire one
 hour after upload and SHALL outlive the last consumer; evidence artifacts
-keep the platform default. On GitHub the adapter uploads evidence only:
-every job-boundary handoff travels as a per-run `actions/cache` entry
-(the single-run requirement and the prefetch requirement state it), no
-transient identity is uploaded as an artifact, and the cleanup workflow
-that pruned them is deleted — the cache pool evicts itself.
+keep the platform default. On GitHub the same two classes exist with the
+one-day floor as the transient retention: the handoffs — the gate
+contracts, the CBOM transport bundle, and the database transport with its
+`GRYPE_DB_OK` contract — ride run-scoped artifacts declared with
+`retention-days: 1` (the platform's measured refusal of the within-run
+cache), the evidence uploads keep the platform default, and the cleanup
+workflow stays deleted — the one-day retention bounds the transients'
+residency by itself.
 
 #### Scenario: The GitLab transient set carries the one-hour expiration
 - **WHEN** the GitLab stage modules are inspected
@@ -233,12 +240,12 @@ that pruned them is deleted — the cache pool evicts itself.
 - **THEN** the window exceeds the point at which the promotion — the last consumer of the digest chain — downloads its inputs, so no needs download ever meets an expired artifact
 
 #### Scenario: GitHub transient uploads declare the one-day fallback
-- **WHEN** the GitHub workflow files are inspected, after this change
-- **THEN** no transient upload exists at all — the one-day retention fallback is gone with the handoffs it retained: every handoff travels as a per-run cache entry, only evidence is uploaded, and no upload declares a retention override
+- **WHEN** the GitHub workflow files are inspected
+- **THEN** every upload of a transient artifact — the handoffs (the gate contracts, the CBOM transport bundle, and the database transport with its verification contract) — declares the one-day platform floor, and no upload of an evidence artifact declares any retention
 
 #### Scenario: GitHub uploads evidence only
-- **WHEN** the GitHub workflow files are inspected
-- **THEN** every uploaded artifact is a classified evidence identity, no upload declares a transient identity, and no upload declares a retention override — the evidence keeps the platform default
+- **WHEN** the GitHub workflow files' evidence uploads are inspected
+- **THEN** every evidence upload is a classified evidence identity carrying no retention override, and the only uploads besides them are the classified transient handoffs with the one-day retention
 
 #### Scenario: Expiry changes no verdict
 - **WHEN** a transient artifact expires after every declared consumer already ran

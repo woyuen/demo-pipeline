@@ -115,40 +115,38 @@ shrinks to these evidence identities, and both providers' wiring suites
 enforce it as today — on GitHub the assertion becomes: every upload is
 classified evidence, and no transient identity is uploaded at all.
 
-**D5 — The handoffs ride per-run cache entries; the cleanup is deleted.**
-Every job-boundary handoff that is not proof travels as an
-`actions/cache` entry with an exact, run-unique key (the logical handoff
-name plus `github.run_id`):
+**D5 — The handoffs ride run-scoped artifacts; the platform refuses the
+within-run cache.** Measured twice: the runs of 2026-12-04 (recorded in
+the former `build.yml` — even a save key one workflow alone declares left
+the consumers without the database) and the first single-run run of this
+change (every handoff restore missed: `load-contract` named the missing
+contract, the sca preparation named the missing `grype-db-ok`) prove the
+same platform fact — **the cache service carries a saved entry only to
+the NEXT run**; a job-to-job same-run handoff is what
+`upload`/`download-artifact` exist for. The handoffs — the gate contracts,
+the CBOM transport bundle, and the database transport with its
+`GRYPE_DB_OK` verification contract — therefore travel as run-scoped
+artifacts, the transport measured green on 2026-12-09:
 
-- `needs:` orders the producer's save (its post-step) ahead of every
-  consumer's restore, so the within-run handoff is deterministic.
-- A restore miss fails closed: the consuming preparations' existing
-  contract validations name the missing handoff (a missing
-  `GRYPE_DB_OK` contract, a missing contract dotenv), never scan on
-  stale or partial state. The `restore-keys` prefix fallback is
-  deliberately not used for handoffs — only the exact key restores.
-- The cross-run shared caches keep their semantic keys: the 18-hour
-  database window (`grype-db`), the version-keyed release tarballs, the
-  sast rule set keyed on the pin file, the pnpm store. The
-  `GRYPE_DB_OK` contract travels inside the database transport's cache
-  entry (`.grypedb/` plus `reports/grype-db-ok.env`), written by the
-  same script beside the same verification.
-- `actions/cache` saves in the post-step only when the producing job
-  succeeded — which is already the fail-closed semantics: a producer
-  that failed produced no contract, and its consumers never run (they
-  `need` it).
-
-With no transient artifacts left on GitHub there is nothing to prune:
-`cleanup.yml`, `ci/run-cleanup.sh`, the `actions: write` gh client frame,
-and `test_gates/test_github_cleanup_wiring.py` are deleted outright. The
-classification file keeps its role for the GitLab side (its transient
-lines and one-hour windows unchanged) and as the GitHub evidence
-whitelist. *Alternatives rejected*: keeping the cleanup as a guard (a
-per-push gh job that deletes nothing); expiring the handoff artifacts
-faster on GitHub (the platform's minimum retention is one day — the
-quota is billed on resident bytes, and hundreds of megabytes per push
-still burn it); a self-hosted artifact-expiry setting (no code, no
-guarantee visible to the wiring suite).
+- producers upload with `retention-days: 1` — the platform's retention
+  floor, the residency bound; consumers download by name into the same
+  `reports/` layout; a failed producer uploads nothing and its consumers
+  never run (`needs:`); the loaders and preparations fail closed naming
+  the missing handoff.
+- The quota relief rests on the single-run restructure itself: one run
+  instead of four, one prefetch instead of three, evidence one artifact
+  per producer, and no cleanup — the one-day retention bounds the
+  transients' residency, and the evidence set is measured small.
+- The shared cross-run caches keep their semantic keys — the 18-hour
+  database window, the release tarballs, the rule set, the pnpm store.
+  The cache is used only where it works: between runs.
+- *Alternatives rejected*: keeping the per-run cache handoff (refuted by
+  the platform twice); the consumers reading the shared 18-hour entry
+  directly (a cold start fails the gates closed and weakens the
+  prefetch-before-consumers determinism — a supply-chain-database spec
+  re-arbitration for no measured need); the cleanup workflow's return
+  (the one-day retention already bounds the residency; the gh client
+  stays out).
 
 **D6 — `act` is removed; the GitLab emulation remains the structural
 proof.** Deleted: `ci/local-github.sh` (201 lines, most of them
@@ -224,11 +222,10 @@ refuses something is documented in the risks.
   twins return in any variant, because the run boundary, not the file
   count, was the problem.
 - [A handoff cache save can fail (the cache pool has its own size cap,
-  and a full pool refuses the save)] → the consumers fail closed through
-  the preparations' contract validation, naming the missing handoff —
-  the run fails visibly, never on stale or partial state; the shared
-  cross-run caches (the same pool) are the heavy state, and their LRU
-  eviction is the platform's own.
+  and a full pool refuses the save)] → OBSOLETE with the measured
+  platform fact: the cache does not carry same-run handoffs at all (D5);
+  the handoffs ride run-scoped artifacts, whose upload failure fails the
+  producing job visibly.
 - [Cache eviction (14 days of no access) could theoretically drop a
   handoff between save and restore] → the save and restore are adjacent
   in one run's `needs` chain — minutes apart; a mid-run eviction is not a

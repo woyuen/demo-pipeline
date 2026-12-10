@@ -163,8 +163,10 @@ name where GitHub uploads it — one artifact per evidence producer since the
 single-run adapter — and the GitLab artifact's label otherwise), which the
 wiring suites (`pnpm test:py`) enforce entry for entry on both providers —
 an artifact declaration that is classified nowhere fails the suite. On
-GitHub the handoffs ride per-run cache entries, so no transient identity is
-uploaded there at all and the cleanup workflow is gone:
+GitHub the same two classes hold with the one-day floor as the transient
+retention: the handoffs ride run-scoped artifacts (the platform's
+measured refusal of the within-run cache) and the cleanup workflow is
+gone — the retention bounds their residency by itself:
 
 - **Transient** — exists only to cross a job boundary: the four gate
   contract dotenvs (`secrets-prepare`, `iac-prepare`, `sast-prepare`,
@@ -682,24 +684,31 @@ promotion as a caller-level job needing both units.
   repository-local file carries no external reference to pin; the same
   tracking-pin class as the PyYAML apk package). The four external
   actions keep their full-SHA pins.
-- **Handoffs ride the run's cache; artifacts carry evidence only (design
-  D5).** Every job-boundary carrier that is not proof — the gate
-  contracts (the preparation dotenvs), the CBOM transport bundle, and the
-  vulnerability-database transport with its `GRYPE_DB_OK` verification
-  contract inside it — travels as a per-run `actions/cache` entry whose
-  exact key names the run (`handoff-<name>-run-${{ github.run_id }}`):
-  the producer saves at its post-step — `needs:` places the save ahead of
-  every restore, and `actions/cache` saves only on job success, which is
-  already the fail-closed semantics (a failed producer wrote no
-  contract, and its consumers never run) — the consumers restore the
-  exact key with no `restore-keys` fallback, and a restore miss fails
-  closed through the consuming preparation's own contract validation,
-  naming the missing handoff. The cache pool is separate from the
-  artifact storage the quota bills: only evidence is uploaded, so the
-  heavy handoffs cost the quota nothing. GitLab needs no counterpart: its
-  heavy transport already rides the runner cache, its contracts expire in
-  one hour by themselves, and its evidence is measured small (the runs of
-  2026-12-10: ~5 MB per pipeline).
+- **Handoffs ride run-scoped artifacts; the platform refuses the
+  within-run cache (design D5, amended by the measurement).** Measured
+  twice — the runs of 2026-12-04 (the former build workflow's comment)
+  and this change's first run (every handoff restore missed:
+  `load-contract` named the missing contract, the sca preparation named
+  the missing `grype-db-ok`) — the platform's cache service carries a
+  saved entry only to the **next** run; a job-to-job same-run handoff is
+  what `upload`/`download-artifact` exist for. Every job-boundary
+  carrier that is not proof — the gate contracts (the preparation
+  dotenvs), the CBOM transport bundle, and the vulnerability-database
+  transport with its `GRYPE_DB_OK` verification contract — therefore
+  travels as a run-scoped artifact declared with `retention-days: 1`,
+  the platform's retention floor and the transients' residency bound:
+  the producer uploads (a failed producer uploads nothing and its
+  consumers never run — `needs:`), the consumers download by name into
+  the same `reports/` layout, and a failed download fails closed through
+  the consuming preparation's own contract validation, naming the
+  missing handoff. The storage-quota relief rests on the single-run
+  restructure itself: one run instead of four, one prefetch instead of
+  three, evidence one artifact per producer, and no cleanup — the
+  one-day retention bounds the handoffs' residency by itself. GitLab
+  needs no counterpart: its heavy transport already rides the runner
+  cache, its contracts expire in one hour by themselves, and its
+  evidence is measured small (the runs of 2026-12-10: ~5 MB per
+  pipeline).
 - **Token and triggers.** `permissions: contents: read` at workflow
   level; the job-scoped exceptions are the registry-writing jobs
   (`docker-build`, `supply-chain-sign`, and the caller's
@@ -786,16 +795,19 @@ promotion as a caller-level job needing both units.
   refreshed by the committed script) and saves it back, so a fresh entry
   is a restore-plus-early-exit. The database it produced — with the
   `GRYPE_DB_OK` contract the script writes beside the same verification —
-  travels to this run's consumers as the per-run handoff entry (design
-  D5), whose save only happens on success; a prefetch that produced no
-  database fails the job and publishes no contract. With one prefetch per
-  run the four-workflows' twin race is gone by construction (the runs of
-  2026-12-04 measured the two twins racing the shared key's reservation —
-  the loser's save is a warning that leaves no entry — which is why the
-  same-run handoff must not be the shared entry). The prefetch wrapper's
-  third measured fact stands: **a stamp is not a database** — a cache
-  directory holding the stamp alone is treated as holding no database,
-  and the download runs.
+  travels to this run's consumers as two run-scoped artifacts
+  (`grype-db`, published with `include-hidden-files` because the stamp is
+  hidden, and `grype-db-ok`), downloaded by name; the preparations
+  validate the contract, the execution jobs consume the database. A
+  prefetch that produced no database fails the job and publishes no
+  contract. With one prefetch per run the four-workflows' twin race is
+  gone by construction (the runs of 2026-12-04 measured the two twins
+  racing the shared key's reservation — the loser's save is a warning
+  that leaves no entry — and the same measurement is what rules the cache
+  out as the same-run handoff). The prefetch wrapper's third measured
+  fact stands: **a stamp is not a database** — a cache directory holding
+  the stamp alone is treated as holding no database, and the download
+  runs.
 - **The supply-chain chain and the promotion.** `docker-build` (in the
   supply-chain cluster, starting at run start) pushes `:staging` to ghcr.io
   with the per-job workflow token — the GitHub twin of GitLab's ephemeral
@@ -832,10 +844,12 @@ promotion as a caller-level job needing both units.
   and `pushed-image` (the pushed digest pair). No upload declares a
   retention override, and the classification
   (`ci/transient-artifacts.list`) is enforced entry for entry by the
-  wiring suite: GitHub uploads evidence only. There is no cleanup
-  workflow: with no transient uploads there is nothing to prune — the
-  handoff cache entries evict themselves under the platform's own
-  retention, and the artifact list stays inside the storage quota.
+  wiring suite: the handoffs declare the one-day floor
+  (`secrets-contract`, `iac-contract`, `sast-contract`, `sca-contract`,
+  `cbom-transport`, `cbom-contract`, `vex-contract`, `sign-contract`,
+  `grype-db`, `grype-db-ok`), the evidence keeps the platform default.
+  There is no cleanup workflow: the one-day retention bounds the
+  handoffs' residency by itself.
 
 ### The verification key in the registry
 
