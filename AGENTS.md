@@ -43,6 +43,12 @@ the pipeline, its gates, and the security behaviors they prove are the deliverab
   pytest, and every non-trivial preparation (parsing, argv computation,
   cross-checks) stays Python on `PYTHON_IMAGE`.
 - All code, comments, commits, and OpenSpec artifacts are written in English.
+- Commits follow the Conventional Commits specification: `type(scope):
+  summary in the imperative mood`. Types: `feat`, `fix`, `docs`, `test`,
+  `refactor`, `chore`, `ci`, `build`, `perf`; the scope names the touched
+  area (`promotion`, `sast`, `gates`, `gitlab`, `github`, `cache`, …);
+  a breaking change carries `!`; the body explains the why and, when a
+  platform fact motivated the change, names its measurement and date.
 
 ## Communication
 
