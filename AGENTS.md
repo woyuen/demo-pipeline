@@ -23,11 +23,13 @@ the pipeline, its gates, and the security behaviors they prove are the deliverab
   `ruff`, or other tools directly, locally, in hooks, or in CI.
 - Never bypass hooks (`--no-verify`), disable a rule, or skip a scan to get green.
 - Gate logic (input validation, report parsing, verdicts, cross-checks) lives
-  in the stdlib-only Python package `ci/gates/`; every gate preparation fails
+  in the stdlib-only Python package `ci/common/gates/`; every gate preparation fails
   closed, naming what is missing, and writes its contract as a dotenv
   artifact consumed by the execution job. Shell survives only as thin,
-  uniform execution wrappers under `ci/` (`run-*.sh`, the installers, the
-  database prefetches); provider YAML only wires them together. Gate tests
+  uniform execution wrappers under `ci/common/wrappers/` (the `run-*.sh`
+  family, the Python-tooling helpers) with the installers under
+  `ci/common/tools/` and the database prefetch beside them; provider YAML
+  only wires them together. Gate tests
   are hermetic under pytest (`test/gates/`); the Python is linted by ruff
   chained into `pnpm lint:py`.
 - Documented exception (user decision 2026-12-02, second measure; the

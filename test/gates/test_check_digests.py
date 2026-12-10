@@ -177,8 +177,8 @@ def test_guard_requires_no_skopeo_entry(
 def test_the_pinned_repository_has_no_skopeo_entry() -> None:
     """The single source of image identity carries no SKOPEO_IMAGE entry:
     the promotion's tool is the release-pinned regctl binary, pinned in
-    ci/tool-versions.list, not a digest-pinned image."""
-    lines = (Path(__file__).resolve().parents[2] / "ci" / "tool-images.env").read_text(
+    ci/common/tools/tool-versions.list, not a digest-pinned image."""
+    lines = (Path(__file__).resolve().parents[2] / "ci" / "common" / "tools" / "tool-images.env").read_text(
         encoding="utf-8"
     ).splitlines()
     entries = [line for line in lines if line.startswith("SKOPEO_IMAGE=")]
@@ -262,7 +262,7 @@ def test_guard_module_invocation_passes_on_the_pinned_repository(
         capture_output=True,
         text=True,
         cwd=tmp_path,
-        env={**os.environ, "PYTHONPATH": str(repo_root / "ci")},
+        env={**os.environ, "PYTHONPATH": str(repo_root / "ci" / "common")},
         check=False,
     )
     assert result.returncode == 0, result.stderr

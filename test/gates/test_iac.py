@@ -73,11 +73,12 @@ exit 0
 def sandbox(tmp_path: Path) -> Path:
     """A minimal repository carrying the real gate code and a stubbed tool."""
     root = tmp_path / "repo"
-    (root / "ci" / "gates").mkdir(parents=True)
+    (root / "ci" / "common" / "gates").mkdir(parents=True)
+    (root / "ci" / "common" / "wrappers").mkdir(parents=True)
     (root / "bin").mkdir()
     for module in _GATE_MODULES:
-        shutil.copy2(REPO_ROOT / "ci" / "gates" / module, root / "ci" / "gates" / module)
-    shutil.copy2(REPO_ROOT / "ci" / "run-iac.sh", root / "ci" / "run-iac.sh")
+        shutil.copy2(REPO_ROOT / "ci" / "common" / "gates" / module, root / "ci" / "common" / "gates" / module)
+    shutil.copy2(REPO_ROOT / "ci" / "common" / "wrappers" / "run-iac.sh", root / "ci" / "common" / "wrappers" / "run-iac.sh")
     (root / ".trivyignore").write_text(
         "# The exclusion list of the configuration scan.\n", encoding="utf-8"
     )
@@ -90,7 +91,7 @@ def sandbox(tmp_path: Path) -> Path:
 def _gate_env(sandbox: Path, **extra: str) -> dict[str, str]:
     env = {
         "PATH": f"{sandbox / 'bin'}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
-        "PYTHONPATH": str(sandbox / "ci"),
+        "PYTHONPATH": str(sandbox / "ci" / "common"),
         "STUB_LOG": str(sandbox / "trivy.log"),
     }
     env.update(extra)
@@ -103,7 +104,7 @@ def _run_wrapper(sandbox: Path, **env_extra: str) -> subprocess.CompletedProcess
     contract = iac.prepare(sandbox, env, sandbox / "reports" / "iac.env")
     env.update(contract)
     return subprocess.run(
-        [str(sandbox / "ci" / "run-iac.sh")],
+        [str(sandbox / "ci" / "common" / "wrappers" / "run-iac.sh")],
         env=env,
         cwd=sandbox,
         capture_output=True,

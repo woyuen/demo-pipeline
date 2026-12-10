@@ -1,0 +1,152 @@
+# Stage: check — lint, secret scan, and the digest / reference guards.
+# Stages group; scheduling is the explicit `needs:` every job declares (the
+# cheap gates start at pipeline start, needs: []).
+
+# Biome format verification plus lint, through the pinned command surface.
+lint:
+  extends: .node
+  stage: check
+  needs: []
+  script:
+    - pnpm lint
+
+# Secrets preparation (design D1): validates the gate's inputs (the
+# committed scan scope, the blocking flag, the baseline format) and computes
+# the complete tool argv (SECRETS_SCAN_ARGS) into the contract dotenv
+# consumed by the secrets job. Runs on the pinned Python image; failure
+# prevents the secrets job from running. The baseline is the platform's diff
+# base, declared here: empty outside merge requests, so the scan covers the
+# full history; an all-zero value is treated as no baseline as well.
+secrets-prepare:
+  stage: check
+  image: $PYTHON_IMAGE
+  needs: []
+  variables:
+    BASELINE_COMMIT: $CI_MERGE_REQUEST_DIFF_BASE_SHA
+  script:
+    - PYTHONPATH=ci/common python3 -m gates.secrets
+  # The contract is transient (prune-transient-artifacts, design D2): it
+  # crosses one job boundary and expires one hour after upload.
+  artifacts:
+    expire_in: 1 hour
+    reports:
+      dotenv: reports/secrets.env
+
+# Kingfisher over the changes since the baseline, offline (live validation
+# disabled), through the execution wrapper (design D2, D4): the wrapper
+# consumes the argv the preparation computed and holds no validation of its
+# own. Runs after the preparation job (`needs` guarantees ordering).
+# Produces reports/kingfisher.sarif, kept even on failure.
+secrets:
+  stage: check
+  # The Kingfisher image's ENTRYPOINT is `kingfisher`, which would swallow the
+  # job's shell (`kingfisher sh -c ...`). Clear it so the script runs in sh.
+  image:
+    name: $KINGFISHER_IMAGE
+    entrypoint: [""]
+  needs: [secrets-prepare]
+  dependencies: [secrets-prepare]
+  script:
+    - ci/common/wrappers/run-secrets.sh
+  artifacts:
+    when: always
+    paths:
+      - reports/kingfisher.sarif
+
+# Prove every image is an immutable tag@sha256 (tool images, Dockerfile base
+# images, and every image: line in this adapter and its includes). The
+# stdlib-only Python successor of the former shell guard (design D10); runs
+# on the pinned Python image, no Node install.
+check-digests:
+  stage: check
+  image: $PYTHON_IMAGE
+  needs: []
+  script:
+    - PYTHONPATH=ci/common python3 -m gates.check_digests
+
+# Grype vulnerability-database prefetch for the supply-chain gate (design
+# D6): downloads the Grype vulnerability database once per 24-hour window
+# into .grypedb/ and shares it with the supply-chain jobs through the
+# grype-db cache (a `needs:` edge does not transfer a cache, so the vex job
+# pulls the same key itself). The job runs on the pinned Alpine base with
+# Grype installed at job start from its checksum-verified release (design
+# D8). It applies no severity threshold of its own: it only makes the
+# database available, and its failure fails the pipeline. The verified fact
+# travels as the dotenv contract published beside the verification
+# (design D2 of the degrease change): the consuming preparations validate
+# the contract instead of the database bytes.
+
+grype-db:
+  stage: check
+  image: $ALPINE_IMAGE
+  before_script:
+    - ci/common/tools/install-grype.sh
+  needs: []
+  variables:
+    GRYPE_DB_CACHE_DIR: ".grypedb"
+    TARBALL_CACHE_DIR: ".tarball-cache"
+  script:
+    - ci/common/wrappers/grype-db.sh
+  # Two cache entries (design D3 + the database prefetch): the grype release
+  # tarball (version-keyed, see supply-chain-sbom) and the vulnerability
+  # database this job exists to prefetch.
+  cache:
+    - key:
+        files:
+          - ci/common/tools/tool-versions.list
+        prefix: grype-release
+      paths:
+        - .tarball-cache/
+      policy: pull-push
+    - key: grype-db
+      paths:
+        - .grypedb/
+      policy: pull-push
+  # The prefetch's verified-fact contract (design D2 of the degrease
+  # change): the dotenv the sca-prepare and supply-chain-vex-prepare jobs
+  # validate instead of the database bytes. It is transient
+  # (prune-transient-artifacts, design D2): it crosses one job boundary
+  # and expires one hour after upload.
+  artifacts:
+    expire_in: 1 hour
+    reports:
+      dotenv: reports/grype-db-ok.env
+
+# IaC preparation (design D1): validates the committed ignore file and the
+# blocking severities, and writes the contract dotenv consumed by the iac
+# job. Runs on the pinned Python image; failure prevents the iac job from
+# running. The configuration scan needs no vulnerability database.
+iac-prepare:
+  stage: check
+  image: $PYTHON_IMAGE
+  needs: []
+  script:
+    - PYTHONPATH=ci/common python3 -m gates.iac
+  # The contract is transient (prune-transient-artifacts, design D2): it
+  # crosses one job boundary and expires one hour after upload.
+  artifacts:
+    expire_in: 1 hour
+    reports:
+      dotenv: reports/iac.env
+
+# Trivy IaC/config scan over the build and deployment configuration shipped
+# with the build (Dockerfile, pipeline definitions, migration SQL), through
+# the execution wrapper (design D2, D4): every value comes from the
+# preparation's contract, always quoted. Runs after the preparation job
+# (`needs` guarantees ordering), uses bundled checks (no database, no
+# cache), and blocks on CRITICAL/HIGH findings that no ignore-file entry
+# covers. Produces reports/trivy-iac.sarif, kept even on failure. The
+# image's ENTRYPOINT is `trivy` — cleared so the script runs in sh.
+iac:
+  stage: check
+  image:
+    name: $TRIVY_IMAGE
+    entrypoint: [""]
+  needs: [iac-prepare]
+  dependencies: [iac-prepare]
+  script:
+    - ci/common/wrappers/run-iac.sh
+  artifacts:
+    when: always
+    paths:
+      - reports/trivy-iac.sarif

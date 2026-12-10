@@ -3,7 +3,7 @@
 # scripts that only rely on the scanner binary, so CI imports them as-is
 # inside the official images; locally `mise exec --` provisions the pinned
 # binaries, and the diff-scan baseline — free from the platform in CI, not
-# locally — is resolved by ci/baseline-commit.sh and injected as
+# locally — is resolved by ci/common/wrappers/baseline-commit.sh and injected as
 # BASELINE_COMMIT. Blocking is tuned per context with SAST_BLOCKING /
 # SECRETS_BLOCKING.
 pre-commit:
@@ -20,14 +20,14 @@ pre-commit:
       # Exact staged content: Kingfisher diffs a temporary commit synthesized
       # from the index against HEAD. The local gate entry chains the same
       # preparation, tool, and verdict the pipeline jobs run (design D1).
-      run: mise exec -- python3 ci/gates/local.py secrets --staged
+      run: mise exec -- python3 ci/common/gates/local.py secrets --staged
     sast:
       # Staged files only (lefthook omits staged deletions and quotes paths).
       # The local gate entry chains the same preparation, tool, and verdict
       # the pipeline jobs run (design D1).
-      run: mise exec -- python3 ci/gates/local.py sast {staged_files}
+      run: mise exec -- python3 ci/common/gates/local.py sast {staged_files}
     gitlab-ci-schema:
-      glob: ["*gitlab-ci*.yml", "ci/templates/*.yml"]
+      glob: ["*gitlab-ci*.yml", "ci/gitlab/*.yml"]
       run: mise exec -- check-jsonschema --builtin-schema vendor.gitlab-ci {staged_files}
     github-workflow-schema:
       # The GitHub adapter's schema check: the same pinned check-jsonschema
@@ -53,9 +53,9 @@ pre-push:
       # Diff-aware: findings on changes since the trunk merge-base only;
       # full history when no baseline resolves. The local gate entry chains
       # the same preparation, tool, and verdict the pipeline jobs run.
-      run: BASELINE_COMMIT="$(ci/baseline-commit.sh)" mise exec -- python3 ci/gates/local.py secrets
+      run: BASELINE_COMMIT="$(ci/common/wrappers/baseline-commit.sh)" mise exec -- python3 ci/common/gates/local.py secrets
     sast:
       # Diff-aware: findings on changes since the trunk merge-base only;
       # full history when no baseline resolves. The local gate entry chains
       # the same preparation, tool, and verdict the pipeline jobs run.
-      run: BASELINE_COMMIT="$(ci/baseline-commit.sh)" mise exec -- python3 ci/gates/local.py sast
+      run: BASELINE_COMMIT="$(ci/common/wrappers/baseline-commit.sh)" mise exec -- python3 ci/common/gates/local.py sast

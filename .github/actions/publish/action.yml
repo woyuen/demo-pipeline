@@ -8,7 +8,7 @@ description: >-
   exit-code mapping lives here.
 inputs:
   name:
-    description: The artifact name (classified in ci/transient-artifacts.list).
+    description: The artifact name (classified in ci/common/transient-artifacts.list).
     required: true
   path:
     description: The file or file list to publish (multi-line for a consolidated upload).

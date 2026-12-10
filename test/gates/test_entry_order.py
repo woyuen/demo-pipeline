@@ -17,7 +17,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-_MODULES = sorted((REPO_ROOT / "ci" / "gates").glob("*.py"))
+_MODULES = sorted((REPO_ROOT / "ci" / "common" / "gates").glob("*.py"))
 
 
 def _is_script_entry(node: ast.stmt) -> bool:

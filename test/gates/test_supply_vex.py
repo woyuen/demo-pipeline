@@ -69,11 +69,12 @@ exit "${GRYPE_STUB_RC:-0}"
 @pytest.fixture
 def sandbox(tmp_path: Path) -> Path:
     root = tmp_path / "repo"
-    (root / "ci" / "gates").mkdir(parents=True)
+    (root / "ci" / "common" / "gates").mkdir(parents=True)
+    (root / "ci" / "common" / "wrappers").mkdir(parents=True)
     (root / "bin").mkdir()
     for module in _GATE_MODULES:
-        shutil.copy2(REPO_ROOT / "ci" / "gates" / module, root / "ci" / "gates" / module)
-    shutil.copy2(REPO_ROOT / "ci" / "run-vex.sh", root / "ci" / "run-vex.sh")
+        shutil.copy2(REPO_ROOT / "ci" / "common" / "gates" / module, root / "ci" / "common" / "gates" / module)
+    shutil.copy2(REPO_ROOT / "ci" / "common" / "wrappers" / "run-vex.sh", root / "ci" / "common" / "wrappers" / "run-vex.sh")
     cache = root / "cache"
     cache.mkdir()
     (cache / "grype.db").write_text("db\n", encoding="utf-8")
@@ -102,7 +103,7 @@ def _gate_env(sandbox: Path, **extra: str) -> dict[str, str]:
     env = supply_chain_env(sandbox, sandbox / "grype.log")
     env.update(
         {
-            "PYTHONPATH": str(sandbox / "ci"),
+            "PYTHONPATH": str(sandbox / "ci" / "common"),
             "VEX_FILE": str(sandbox / "vex" / "openvex.json"),
             "GRYPE_DB_CACHE_DIR": str(sandbox / "cache"),
         }
@@ -119,7 +120,7 @@ def _run_wrapper(sandbox: Path, **env_extra: str) -> subprocess.CompletedProcess
     env.update(contract)
     env.update(env_extra)
     return subprocess.run(
-        [str(sandbox / "ci" / "run-vex.sh")],
+        [str(sandbox / "ci" / "common" / "wrappers" / "run-vex.sh")],
         env=env,
         cwd=sandbox,
         capture_output=True,
@@ -362,7 +363,7 @@ def test_wrapper_fails_closed_when_a_contract_lies_about_the_database(
     )
     env.update(contract)
     result = subprocess.run(
-        [str(sandbox / "ci" / "run-vex.sh")],
+        [str(sandbox / "ci" / "common" / "wrappers" / "run-vex.sh")],
         env=env,
         cwd=sandbox,
         capture_output=True,

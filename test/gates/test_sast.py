@@ -33,7 +33,7 @@ _VALID_RULES_LIST = (
 )
 
 _REPO_RULE_ARGS = (
-    "--config ci/semgrep/pipeline-images.yml --metrics=off"
+    "--config ci/common/semgrep/pipeline-images.yml --metrics=off"
     " --no-rewrite-rule-ids --sarif --output reports/semgrep.sarif"
     " --exclude *.md"
 )
@@ -63,20 +63,21 @@ printf '%s\\n' "$SEMGREP_RULES_STUB_PATH"
 def sandbox(tmp_path: Path) -> Path:
     """A minimal repository carrying the real gate code and stubbed tools."""
     root = tmp_path / "repo"
-    (root / "ci" / "gates").mkdir(parents=True)
-    (root / "ci" / "semgrep").mkdir()
+    (root / "ci" / "common" / "gates").mkdir(parents=True)
+    (root / "ci" / "common" / "wrappers").mkdir(parents=True)
+    (root / "ci" / "common" / "semgrep").mkdir(parents=True)
     (root / "bin").mkdir()
     (root / "src").mkdir()
     for module in _GATE_MODULES:
-        shutil.copy2(REPO_ROOT / "ci" / "gates" / module, root / "ci" / "gates" / module)
-    shutil.copy2(REPO_ROOT / "ci" / "run-sast.sh", root / "ci" / "run-sast.sh")
-    rules_stub = root / "ci" / "semgrep-rules.sh"
+        shutil.copy2(REPO_ROOT / "ci" / "common" / "gates" / module, root / "ci" / "common" / "gates" / module)
+    shutil.copy2(REPO_ROOT / "ci" / "common" / "wrappers" / "run-sast.sh", root / "ci" / "common" / "wrappers" / "run-sast.sh")
+    rules_stub = root / "ci" / "common" / "semgrep" / "semgrep-rules.sh"
     rules_stub.write_text(_RULES_STUB, encoding="utf-8")
     rules_stub.chmod(0o755)
-    (root / "ci" / "semgrep" / "pipeline-images.yml").write_text(
+    (root / "ci" / "common" / "semgrep" / "pipeline-images.yml").write_text(
         "rules: []\n", encoding="utf-8"
     )
-    (root / "ci" / "semgrep-rules.list").write_text(_VALID_RULES_LIST, encoding="utf-8")
+    (root / "ci" / "common" / "semgrep" / "semgrep-rules.list").write_text(_VALID_RULES_LIST, encoding="utf-8")
     (root / "rules.json").write_text('{"rules": []}\n', encoding="utf-8")
     semgrep = root / "bin" / "semgrep"
     semgrep.write_text(_SEMGREP_STUB, encoding="utf-8")
@@ -87,7 +88,7 @@ def sandbox(tmp_path: Path) -> Path:
 def _gate_env(sandbox: Path, **extra: str) -> dict[str, str]:
     env = {
         "PATH": f"{sandbox / 'bin'}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
-        "PYTHONPATH": str(sandbox / "ci"),
+        "PYTHONPATH": str(sandbox / "ci" / "common"),
         "SEMGREP_LOG": str(sandbox / "semgrep-argv.log"),
         "SEMGREP_RULES_STUB_PATH": str(sandbox / "rules.json"),
     }
@@ -105,7 +106,7 @@ def _run_wrapper(sandbox: Path, **env_extra: str) -> subprocess.CompletedProcess
     contract = sast.prepare(sandbox, env, sandbox / "reports" / "sast.env")
     env.update(contract)
     return subprocess.run(
-        [str(sandbox / "ci" / "run-sast.sh")],
+        [str(sandbox / "ci" / "common" / "wrappers" / "run-sast.sh")],
         env=env,
         cwd=sandbox,
         capture_output=True,
@@ -225,7 +226,7 @@ def test_prepare_rejects_a_malformed_baseline_naming_it(
 def test_prepare_fails_closed_on_a_missing_repository_rule_file(
     sandbox: Path, tmp_path: Path
 ) -> None:
-    (sandbox / "ci" / "semgrep" / "pipeline-images.yml").unlink()
+    (sandbox / "ci" / "common" / "semgrep" / "pipeline-images.yml").unlink()
     with pytest.raises(contracts.ContractError) as raised:
         sast.prepare(sandbox, {}, tmp_path / "sast.env")
     assert "pipeline-images.yml" in str(raised.value)
@@ -234,7 +235,7 @@ def test_prepare_fails_closed_on_a_missing_repository_rule_file(
 def test_prepare_fails_closed_on_a_missing_rules_config(
     sandbox: Path, tmp_path: Path
 ) -> None:
-    (sandbox / "ci" / "semgrep-rules.list").unlink()
+    (sandbox / "ci" / "common" / "semgrep" / "semgrep-rules.list").unlink()
     with pytest.raises(contracts.ContractError) as raised:
         sast.prepare(sandbox, {}, tmp_path / "sast.env")
     assert "semgrep-rules.list" in str(raised.value)
@@ -246,7 +247,7 @@ def test_prepare_fails_closed_on_a_missing_rules_sha(
     """The pin is mandatory (design D3 of the degrease change): the
     preparation fails through the loader's message — one owner parses the
     rules configuration, the preparation delegates."""
-    (sandbox / "ci" / "semgrep-rules.list").write_text(
+    (sandbox / "ci" / "common" / "semgrep" / "semgrep-rules.list").write_text(
         "SEMGREP_RULES_REPO=https://github.com/semgrep/semgrep-rules\n"
         'SEMGREP_RULES_GROUPS="javascript"\n'
         'SEMGREP_RULES_TECHNOLOGIES="nodejs"\n',
@@ -261,7 +262,7 @@ def test_prepare_fails_closed_on_a_missing_rules_sha(
 def test_prepare_rejects_a_malformed_rules_sha_naming_the_entry(
     sandbox: Path, tmp_path: Path
 ) -> None:
-    (sandbox / "ci" / "semgrep-rules.list").write_text(
+    (sandbox / "ci" / "common" / "semgrep" / "semgrep-rules.list").write_text(
         "SEMGREP_RULES_REPO=https://github.com/semgrep/semgrep-rules\n"
         "SEMGREP_RULES_SHA=zzz\n"
         'SEMGREP_RULES_GROUPS="javascript"\n'
@@ -276,7 +277,7 @@ def test_prepare_rejects_a_malformed_rules_sha_naming_the_entry(
 def test_prepare_rejects_a_non_https_rules_repo_naming_the_entry(
     sandbox: Path, tmp_path: Path
 ) -> None:
-    (sandbox / "ci" / "semgrep-rules.list").write_text(
+    (sandbox / "ci" / "common" / "semgrep" / "semgrep-rules.list").write_text(
         "SEMGREP_RULES_REPO=git://example.com/rules\n"
         "SEMGREP_RULES_SHA=" + "b" * 40 + "\n"
         'SEMGREP_RULES_GROUPS="javascript"\n'
@@ -334,12 +335,12 @@ def test_wrapper_holds_no_validation_of_its_own(sandbox: Path) -> None:
     # The preparation is bypassed (a missing rule file fails there, naming
     # it): the wrapper must not grow a second copy of that check — the tool
     # receives exactly the argv the caller hands it.
-    (sandbox / "ci" / "semgrep" / "pipeline-images.yml").unlink()
+    (sandbox / "ci" / "common" / "semgrep" / "pipeline-images.yml").unlink()
     env = _gate_env(sandbox)
     env["SAST_BLOCKING"] = "true"
     env["SAST_SCAN_ARGS"] = f"{_REPO_RULE_ARGS} ."
     result = subprocess.run(
-        [str(sandbox / "ci" / "run-sast.sh")],
+        [str(sandbox / "ci" / "common" / "wrappers" / "run-sast.sh")],
         env=env,
         cwd=sandbox,
         capture_output=True,
@@ -355,7 +356,7 @@ def test_wrapper_needs_semgrep_on_path(sandbox: Path) -> None:
     env.update(contract)
     env["PATH"] = "/usr/bin:/bin"
     result = subprocess.run(
-        [str(sandbox / "ci" / "run-sast.sh")],
+        [str(sandbox / "ci" / "common" / "wrappers" / "run-sast.sh")],
         env=env,
         cwd=sandbox,
         capture_output=True,

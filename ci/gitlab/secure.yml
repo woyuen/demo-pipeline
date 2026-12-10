@@ -1,0 +1,385 @@
+# Stage: secure — scan the staged image by digest, then promote it to the
+# published `<commit SHA>` tag only when the scan passed (design D1, D2, D3).
+# The promotion runs only when the scan succeeded (`needs:` edge), and both
+# jobs consume the digest the build job recorded (dotenv artifact), never the
+# `staging` tag.
+
+# Stage: secure — the supply-chain evidence (design D3): three sequential
+# preparation → execution job pairs against the staged digest. Syft
+# catalogues the SBOM (SPDX + CycloneDX), Grype matches with the committed
+# statements, the prefetched database and the image blocking verdict, and
+# Cosign attests the three documents and signs the digest, verifying
+# offline. Every job fails closed; the needs: chain means a failed job
+# prevents every later one from starting, and the promotion runs only when
+# all of them passed. The executions run on the pinned Alpine base with
+# their tool installed at job start from a checksum-verified release (design
+# D8), and publish their evidence even when they fail (when: always), so a
+# failing gate keeps its evidence.
+
+# Repository CBOM pass (design D3, D4): the merged trivial pair. cdxgen's
+# `cbom` alias catalogues the cryptographic assets of the repository source
+# (JS/TS algorithm inventory, keystores, certificates) into
+# reports/cbom.repo.cdx.json. It consumes nothing but the checkout, so it
+# needs no upstream job and starts when the pipeline starts (design D3:
+# cheap work early, `needs:` drives scheduling). The wrapper composes the
+# argv and guards its own output; the document is published even on
+# failure.
+cbom-repo:
+  stage: secure
+  image: $ALPINE_IMAGE
+  variables:
+    TARBALL_CACHE_DIR: ".tarball-cache"
+  before_script:
+    - ci/common/tools/install-cbom.sh
+  needs: []
+  cache:
+    key:
+      files:
+        - ci/common/tools/tool-versions.list
+      prefix: cdxgen-release
+    paths:
+      - .tarball-cache/
+    policy: pull-push
+  script:
+    - ci/common/wrappers/run-cbom-repo.sh
+  artifacts:
+    when: always
+    paths:
+      - reports/cbom.repo.cdx.json
+
+# Image CBOM pass (design D3, D4): CBOMkit-theia scans the staged image **by
+# digest** from the registry — certificates, keys/secrets, OpenSSL
+# configuration — into reports/cbom.image.cdx.json. The job runs on the
+# pinned theia image; its entrypoint IS the tool (measured on the first
+# real run: the job script arrived as `cbomkit-theia sh …`), so it is
+# cleared and the committed wrapper runs in the image's shell. Theia logs
+# its failure and exits 0, so the wrapper never trusts the exit code: the
+# fresh-output check fails closed on a missing or empty document. The
+# per-job registry credentials stay job-local (the wrapper's DOCKER_CONFIG
+# auth file).
+# Same position as the SBOM catalogue: `needs: [docker-build]` + the
+# dotenv handoff.
+cbom-image:
+  stage: secure
+  image:
+    name: $CBOMKIT_THEIA_IMAGE
+    entrypoint: [""]
+  # The image's entrypoint IS the tool at /app/cbomkit-theia (measured), so
+  # the cleared entrypoint leaves it off the shell's PATH: the tool path is
+  # a fact of the pinned image, pinned here as a variable the wrapper
+  # consumes fail-closed.
+  variables:
+    CBOMKIT_THEIA_BIN: /app/cbomkit-theia
+  needs: [docker-build]
+  dependencies: [docker-build]
+  script:
+    - ci/common/wrappers/run-cbom-image.sh
+  artifacts:
+    when: always
+    paths:
+      - reports/cbom.image.cdx.json
+
+# Merge preparation (design D5): Python gate logic on PYTHON_IMAGE. The
+# trivial guards are the two scan passes' wrappers; this preparation's
+# non-trivial work is the document validation — both documents must exist,
+# be non-empty, parse as JSON, and declare the CycloneDX format at spec
+# version 1.6 — then the merge itself, the stdlib component union into
+# reports/cbom.cdx.json (cyclonedx-cli's merge is measured to emit
+# schema-invalid output from valid inputs; design D5 amendment), and the
+# complete validation argv, written as the contract dotenv the execution
+# job consumes as injected variables.
+cbom-merge-prepare:
+  stage: secure
+  image: $PYTHON_IMAGE
+  needs: [cbom-repo, cbom-image]
+  dependencies: [cbom-repo, cbom-image]
+  script:
+    - PYTHONPATH=ci/common python3 -m gates.supply_chain cbom
+  artifacts:
+    # The contract cannot carry files: the documents the preparation
+    # validated — and the merged document it wrote — travel to the
+    # execution job through this job's artifacts (the same rule as the
+    # sign preparation, design D6).
+    when: always
+    # The transport bundle is transient (prune-transient-artifacts, design
+    # D2): every file here exists only to reach the merge execution job,
+    # whose own publication of the validated document is the durable
+    # evidence. The window outlives the promotion, the pipeline's last
+    # consumer of these inputs.
+    expire_in: 1 hour
+    paths:
+      - reports/cbom.repo.cdx.json
+      - reports/cbom.image.cdx.json
+      - reports/cbom.cdx.json
+    reports:
+      dotenv: reports/supply-chain-cbom.env
+
+# Merge execution (design D2, D5): cyclonedx-cli (installed at job start
+# from its committed-digest release) validates the merged document the
+# preparation wrote — the validation exit code is the chain's schema
+# verdict. The wrapper word-splits exactly the contract's argv; no flags
+# live here.
+cbom-merge:
+  stage: secure
+  image: $ALPINE_IMAGE
+  variables:
+    TARBALL_CACHE_DIR: ".tarball-cache"
+  before_script:
+    - ci/common/tools/install-cyclonedx-cli.sh
+  needs: [cbom-merge-prepare]
+  dependencies: [cbom-merge-prepare]
+  cache:
+    key:
+      files:
+        - ci/common/tools/tool-versions.list
+      prefix: cyclonedx-release
+    paths:
+      - .tarball-cache/
+    policy: pull-push
+  script:
+    - ci/common/wrappers/run-cbom-merge.sh
+  artifacts:
+    when: always
+    paths:
+      - reports/cbom.cdx.json
+
+# Supply-chain sbom preparation removed (design D5): the trivial pair
+# merged into the catalogue wrapper — see supply-chain-sbom. The catalogue
+# the sbom job produces is validated by the vex preparation (it must name
+# the recorded digest).
+
+supply-chain-sbom:
+  stage: secure
+  image: $ALPINE_IMAGE
+  # The helper only caches when the variable names the directory (the
+  # cache declaration and the variable are one contract — design D3).
+  variables:
+    TARBALL_CACHE_DIR: ".tarball-cache"
+  before_script:
+    - ci/common/tools/install-syft.sh
+  # The merged trivial pair (design D5): the wrapper guards the trivial
+  # inputs it consumes (the recorded digest, validated as a sha256
+  # identity, and the registry variables) and composes the catalogue argv
+  # itself, so no preparation job runs. `needs` guarantees the staged
+  # digest exists; the credentials stay job environment.
+  needs: [docker-build]
+  dependencies: [docker-build]
+  # The release tarball the installer fetches is cached across pipelines
+  # (design D3), keyed on the tool version file — a version bump changes the
+  # key. The checksums file is fetched fresh and the cached tarball verified
+  # at every run (ci/lib.sh), so the cache only removes a re-download.
+  cache:
+    key:
+      files:
+        - ci/common/tools/tool-versions.list
+      prefix: syft-release
+    paths:
+      - .tarball-cache/
+    policy: pull-push
+  script:
+    - ci/common/wrappers/run-sbom.sh
+  artifacts:
+    when: always
+    paths:
+      - reports/sbom.spdx.json
+      - reports/sbom.cdx.json
+      - reports/sbom.syft.json
+
+# Supply-chain vex preparation (design D1, D3): validates the catalogue the
+# sbom job produced (it must name the recorded digest), the committed VEX
+# statements, the grype-db prefetch's published contract (the
+# verified-database attestation — design D2 of the degrease change) and the
+# shared blocking severities, and writes the contract dotenv consumed by
+# the matcher job — whose argv carries the image blocking verdict
+# (--fail-on). Runs on the pinned Python image. The contract artifact from
+# the declared grype-db need arrives with the default artifact download
+# (no `dependencies` restriction); the database bytes do not travel here —
+# the matcher job restores the cache itself.
+supply-chain-vex-prepare:
+  stage: secure
+  image: $PYTHON_IMAGE
+  needs: [docker-build, grype-db, supply-chain-sbom]
+  variables:
+    GRYPE_DB_CACHE_DIR: ".grypedb"
+    VEX_FILE: "vex/openvex.json"
+  script:
+    - PYTHONPATH=ci/common python3 -m gates.supply_chain vex
+  # The contract is transient (prune-transient-artifacts, design D2): it
+  # crosses one job boundary and expires one hour after upload.
+  artifacts:
+    expire_in: 1 hour
+    reports:
+      dotenv: reports/supply-chain-vex.env
+
+supply-chain-vex:
+  stage: secure
+  image: $ALPINE_IMAGE
+  before_script:
+    - ci/common/tools/install-grype.sh
+  # The matcher never contacts the registry: it consumes the catalogue the
+  # sbom job produced (validated against the recorded digest by the
+  # preparation) and the grype-db prefetch through the shared cache, pulled
+  # only. The published OpenVEX is the committed document itself; the pass
+  # carries the image blocking verdict.
+  needs: [docker-build, grype-db, supply-chain-sbom, supply-chain-vex-prepare]
+  dependencies: [docker-build, supply-chain-sbom, supply-chain-vex-prepare]
+  variables:
+    GRYPE_DB_CACHE_DIR: ".grypedb"
+    TARBALL_CACHE_DIR: ".tarball-cache"
+  # Two cache entries (design D3 + the grype-db prefetch): the matcher's
+  # prefetched database, pulled only, and the grype release tarball
+  # (version-keyed, pull-push — see supply-chain-sbom).
+  cache:
+    - key: grype-db
+      # The paths are what make the entry restorable: a pull-only cache without
+      # them is silently dropped by the runner (no "Restoring cache" step).
+      paths:
+        - .grypedb/
+      policy: pull
+    - key:
+        files:
+          - ci/common/tools/tool-versions.list
+        prefix: grype-release
+      paths:
+        - .tarball-cache/
+      policy: pull-push
+  script:
+    - ci/common/wrappers/run-vex.sh
+  artifacts:
+    when: always
+    paths:
+      - reports/grype.json
+      - reports/grype.cdx.json
+      - reports/grype.sarif
+      - reports/vex.openvex.json
+
+# Supply-chain sign preparation (design D1): validates every document
+# (format identity, digest naming, component reconciliation, the published
+# VEX equal to the committed one with non-empty statements) and writes the
+# contract dotenv consumed by the sign driver. Runs on the pinned Python
+# image; the severity verdict is the matcher pass's own --fail-on exit code,
+# so this preparation applies no severity policy of its own.
+supply-chain-sign-prepare:
+  stage: secure
+  image: $PYTHON_IMAGE
+  needs: [docker-build, supply-chain-sbom, supply-chain-vex, cbom-merge]
+  dependencies: [docker-build, supply-chain-sbom, supply-chain-vex, cbom-merge]
+  variables:
+    VEX_FILE: "vex/openvex.json"
+  script:
+    - PYTHONPATH=ci/common python3 -m gates.supply_chain sign
+  artifacts:
+    # The validated documents travel to the driver through this job: the
+    # driver attests exactly what the preparation validated, and its
+    # workspace can contain nothing else (the contract cannot carry files).
+    when: always
+    # The transport bundle is transient (prune-transient-artifacts, design
+    # D2): the validated documents exist only to reach the sign driver,
+    # whose own attestation publications are the durable evidence. The
+    # window outlives the promotion, the pipeline's last consumer.
+    expire_in: 1 hour
+    paths:
+      - reports/sbom.spdx.json
+      - reports/sbom.cdx.json
+      - reports/vex.openvex.json
+      - reports/cbom.cdx.json
+    reports:
+      dotenv: reports/supply-chain-sign.env
+
+supply-chain-sign:
+  stage: secure
+  image: $ALPINE_IMAGE
+  variables:
+    TARBALL_CACHE_DIR: ".tarball-cache"
+  before_script:
+    - ci/common/tools/install-cosign.sh
+  # The ephemeral private key must never cross a job boundary (artifact,
+  # log, or workspace): key generation, the three attestations, the
+  # signature, and the offline verification run in this single job, driven
+  # by the contract the preparation validated (design D6). The attested
+  # documents arrive through the preparation's artifacts — exactly the set
+  # it validated.
+  needs: [supply-chain-sign-prepare]
+  dependencies: [supply-chain-sign-prepare]
+  # The cosign release tarball is cached across pipelines (design D3),
+  # version-keyed — see supply-chain-sbom.
+  cache:
+    key:
+      files:
+        - ci/common/tools/tool-versions.list
+      prefix: cosign-release
+    paths:
+      - .tarball-cache/
+    policy: pull-push
+  script:
+    - ci/common/wrappers/run-sign.sh
+  artifacts:
+    # The attested CBOM travels on to the promotion's evidence audit
+    # through the sign job's artifacts (design D6: no new promotion
+    # dependency — the CBOM reaches the promotion transitively).
+    when: always
+    paths:
+      - reports/cosign.pub
+      - reports/cosign-*.bundle.json
+      - reports/cbom.cdx.json
+
+# Image promotion (design D2, D5): the merged trivial pair — no separate
+# audit job. The wrapper audits the complete evidence set in-job, before
+# the copy: every expected report exists and is non-empty (every evidence
+# job's artifacts are downloaded, `when: always` keeps a failing gate's
+# evidence published) and the digest equality between what the build
+# recorded and what the scan consumed holds; a failed audit exits non-zero
+# before the registry is contacted.
+docker-promote:
+  stage: secure
+  # The promotion runs on the pinned Alpine base (the grype-db shape): the
+  # release-pinned regctl binary is installed at job start by the
+  # committed-digest installer (design D1 of the regctl change) — no tool
+  # image any more, so no registry's manifest retention can break the pull
+  # (quay's stable stream rebuilt the skopeo tags and garbage-collected the
+  # pinned manifest twice, 2026-12-08 and 2026-12-09).
+  image: $ALPINE_IMAGE
+  before_script:
+    - ci/common/tools/install-regctl.sh
+  # The release tarball the installer fetches is cached across pipelines
+  # (design D3), keyed on the tool version file — a version bump changes
+  # the key. The committed digest of the cached asset is verified at every
+  # run, so the cache only removes a re-download.
+  cache:
+    key:
+      files:
+        - ci/common/tools/tool-versions.list
+      prefix: regctl-release
+    paths:
+      - .tarball-cache/
+    policy: pull-push
+  variables:
+    TARBALL_CACHE_DIR: ".tarball-cache"
+  # The promotion runs only when the audited evidence jobs passed
+  # (`needs` edges); the wrapper audits their artifacts in-job before the
+  # copy.
+  needs:
+    - docker-build
+    - sast
+    - secrets
+    - sca
+    - iac
+    - supply-chain-sbom
+    - supply-chain-vex
+    - supply-chain-sign
+  dependencies:
+    - docker-build
+    - sast
+    - secrets
+    - sca
+    - iac
+    - supply-chain-sbom
+    - supply-chain-vex
+    - supply-chain-sign
+  script:
+    - ci/common/wrappers/run-docker-promote.sh
+  artifacts:
+    when: always
+    paths:
+      - reports/pushed-image-digest.txt
+      - reports/pushed-image.env

@@ -69,9 +69,9 @@ exit 0
 @pytest.fixture
 def sandbox(tmp_path: Path) -> Path:
     root = tmp_path / "repo"
-    (root / "ci").mkdir(parents=True)
+    (root / "ci" / "common" / "wrappers").mkdir(parents=True)
     (root / "bin").mkdir()
-    shutil.copy2(REPO_ROOT / "ci" / "run-docker-build.sh", root / "ci" / "run-docker-build.sh")
+    shutil.copy2(REPO_ROOT / "ci" / "common" / "wrappers" / "run-docker-build.sh", root / "ci" / "common" / "wrappers" / "run-docker-build.sh")
     shutil.copy2(REPO_ROOT / "Dockerfile", root / "Dockerfile")
     buildah = root / "bin" / "buildah"
     buildah.write_text(_BUILDAH_STUB, encoding="utf-8")
@@ -97,7 +97,7 @@ def _run_wrapper(sandbox: Path, **env_extra: str) -> subprocess.CompletedProcess
     env = _gate_env(sandbox)
     env.update(env_extra)
     return subprocess.run(
-        [str(sandbox / "ci" / "run-docker-build.sh")],
+        [str(sandbox / "ci" / "common" / "wrappers" / "run-docker-build.sh")],
         env=env,
         cwd=sandbox,
         capture_output=True,

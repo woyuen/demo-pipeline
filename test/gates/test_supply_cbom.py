@@ -1,8 +1,8 @@
 """The CBOM chain: the three execution wrappers and the merge preparation
 (design D4, D5).
 
-The repository pass (`ci/run-cbom-repo.sh`) and the image pass
-(`ci/run-cbom-image.sh`) are merged trivial pairs like the catalogue: the
+The repository pass (`ci/common/wrappers/run-cbom-repo.sh`) and the image pass
+(`ci/common/wrappers/run-cbom-image.sh`) are merged trivial pairs like the catalogue: the
 wrappers guard the trivial inputs they consume fail-closed (naming what is
 missing) and compose their tool argv themselves — no preparation job, no
 contract dotenv. The merge pass consumes the contract the cbom preparation
@@ -128,15 +128,17 @@ exit 1
 @pytest.fixture
 def sandbox(tmp_path: Path) -> Path:
     root = tmp_path / "repo"
-    (root / "ci").mkdir(parents=True)
+    (root / "ci" / "common" / "tools").mkdir(parents=True)
+    (root / "ci" / "common" / "wrappers").mkdir(parents=True)
     (root / "bin").mkdir()
-    shutil.copy2(REPO_ROOT / "ci" / "lib.sh", root / "ci" / "lib.sh")
-    shutil.copy2(REPO_ROOT / "ci" / "run-cbom-repo.sh", root / "ci" / "run-cbom-repo.sh")
+    shutil.copy2(REPO_ROOT / "ci" / "common" / "tools" / "lib.sh",
+        root / "ci" / "common" / "tools" / "lib.sh")
+    shutil.copy2(REPO_ROOT / "ci" / "common" / "wrappers" / "run-cbom-repo.sh", root / "ci" / "common" / "wrappers" / "run-cbom-repo.sh")
     shutil.copy2(
-        REPO_ROOT / "ci" / "run-cbom-image.sh", root / "ci" / "run-cbom-image.sh"
+        REPO_ROOT / "ci" / "common" / "wrappers" / "run-cbom-image.sh", root / "ci" / "common" / "wrappers" / "run-cbom-image.sh"
     )
     shutil.copy2(
-        REPO_ROOT / "ci" / "run-cbom-merge.sh", root / "ci" / "run-cbom-merge.sh"
+        REPO_ROOT / "ci" / "common" / "wrappers" / "run-cbom-merge.sh", root / "ci" / "common" / "wrappers" / "run-cbom-merge.sh"
     )
     cbom = root / "bin" / "cbom"
     cbom.write_text(
@@ -167,7 +169,7 @@ def _run_wrapper(sandbox: Path, **env_extra: str) -> subprocess.CompletedProcess
     env = _gate_env(sandbox)
     env.update(env_extra)
     return subprocess.run(
-        [str(sandbox / "ci" / "run-cbom-repo.sh")],
+        [str(sandbox / "ci" / "common" / "wrappers" / "run-cbom-repo.sh")],
         env=env,
         cwd=sandbox,
         capture_output=True,
@@ -250,7 +252,7 @@ def _run_image_wrapper(
     env = _image_env(sandbox)
     env.update(env_extra)
     return subprocess.run(
-        [str(sandbox / "ci" / "run-cbom-image.sh")],
+        [str(sandbox / "ci" / "common" / "wrappers" / "run-cbom-image.sh")],
         env=env,
         cwd=sandbox,
         capture_output=True,
@@ -558,7 +560,7 @@ def _run_merge_wrapper(
     env = _merge_env(sandbox)
     env.update(env_extra)
     return subprocess.run(
-        [str(sandbox / "ci" / "run-cbom-merge.sh")],
+        [str(sandbox / "ci" / "common" / "wrappers" / "run-cbom-merge.sh")],
         env=env,
         cwd=sandbox,
         capture_output=True,
@@ -604,7 +606,7 @@ def test_merge_wrapper_fails_closed_when_no_merged_document_is_present(
     env = _merge_env(sandbox)
     (sandbox / "reports" / "cbom.cdx.json").unlink()
     result = subprocess.run(
-        [str(sandbox / "ci" / "run-cbom-merge.sh")],
+        [str(sandbox / "ci" / "common" / "wrappers" / "run-cbom-merge.sh")],
         env=env,
         cwd=sandbox,
         capture_output=True,
@@ -621,7 +623,7 @@ def test_merge_wrapper_fails_closed_on_an_empty_merged_document(
     env = _merge_env(sandbox)
     (sandbox / "reports" / "cbom.cdx.json").write_text("   \n", encoding="utf-8")
     result = subprocess.run(
-        [str(sandbox / "ci" / "run-cbom-merge.sh")],
+        [str(sandbox / "ci" / "common" / "wrappers" / "run-cbom-merge.sh")],
         env=env,
         cwd=sandbox,
         capture_output=True,
@@ -639,7 +641,7 @@ def test_merge_wrapper_fails_closed_without_the_contract(sandbox: Path) -> None:
     env["CBOM_VALIDATE_ARGS"] = ""
     env["CBOM_MERGE_ARGS"] = ""
     result = subprocess.run(
-        [str(sandbox / "ci" / "run-cbom-merge.sh")],
+        [str(sandbox / "ci" / "common" / "wrappers" / "run-cbom-merge.sh")],
         env=env,
         cwd=sandbox,
         capture_output=True,

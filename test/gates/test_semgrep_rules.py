@@ -64,7 +64,7 @@ def test_config_loads_the_list_entries_quoted_or_bare(tmp_path: Path) -> None:
 
 def test_config_loads_the_committed_list(tmp_path: Path) -> None:
     config = semgrep_rules.RulesConfig.load(
-        REPO_ROOT / "ci" / "semgrep-rules.list"
+        REPO_ROOT / "ci" / "common" / "semgrep" / "semgrep-rules.list"
     )
     assert config.repo == "https://github.com/semgrep/semgrep-rules"
     assert re.fullmatch(r"[0-9a-f]{40}", config.sha)
@@ -441,7 +441,7 @@ def test_empty_result_fails_closed_naming_the_outcome(
         semgrep_rules.write_rules_json(cache, filtered, total)
 
 
-# --- the wrapper (subprocess, the ci/run-sast.sh contract) --------------------
+# --- the wrapper (subprocess, the ci/common/wrappers/run-sast.sh contract) --------------------
 
 _GATE_MODULES = ("__init__.py", "contracts.py", "semgrep_rules.py")
 
@@ -450,14 +450,18 @@ _GATE_MODULES = ("__init__.py", "contracts.py", "semgrep_rules.py")
 def wrapper_sandbox(tmp_path: Path) -> Path:
     """A minimal repository: the real wrapper, the real module, the pin file."""
     root = tmp_path / "repo"
-    (root / "ci" / "gates").mkdir(parents=True)
+    (root / "ci" / "common" / "gates").mkdir(parents=True)
+    (root / "ci" / "common" / "semgrep").mkdir(parents=True)
     for module in _GATE_MODULES:
         shutil.copy2(
-            REPO_ROOT / "ci" / "gates" / module, root / "ci" / "gates" / module
+            REPO_ROOT / "ci" / "common" / "gates" / module, root / "ci" / "common" / "gates" / module
         )
-    shutil.copy2(REPO_ROOT / "ci" / "semgrep-rules.sh", root / "ci" / "semgrep-rules.sh")
-    (root / "ci" / "semgrep-rules.sh").chmod(0o755)
-    (root / "ci" / "semgrep-rules.list").write_text(
+    shutil.copy2(
+        REPO_ROOT / "ci" / "common" / "semgrep" / "semgrep-rules.sh",
+        root / "ci" / "common" / "semgrep" / "semgrep-rules.sh",
+    )
+    (root / "ci" / "common" / "semgrep" / "semgrep-rules.sh").chmod(0o755)
+    (root / "ci" / "common" / "semgrep" / "semgrep-rules.list").write_text(
         "SEMGREP_RULES_REPO=https://github.com/semgrep/semgrep-rules\n"
         f"SEMGREP_RULES_SHA={_PINNED_SHA}\n"
         'SEMGREP_RULES_GROUPS="javascript typescript"\n'
@@ -473,7 +477,7 @@ def _run_wrapper(
     env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
     env.update(env_extra)
     return subprocess.run(
-        [str(sandbox / "ci" / "semgrep-rules.sh")],
+        [str(sandbox / "ci" / "common" / "semgrep" / "semgrep-rules.sh")],
         env=env,
         cwd=sandbox,
         capture_output=True,
@@ -485,7 +489,7 @@ def _run_wrapper(
 def test_wrapper_prints_the_rules_json_path_and_exits_zero(
     wrapper_sandbox: Path,
 ) -> None:
-    """The stdout contract ci/run-sast.sh consumes: the printed rules.json path."""
+    """The stdout contract ci/common/wrappers/run-sast.sh consumes: the printed rules.json path."""
     entry = wrapper_sandbox / ".semgrep-cache" / "semgrep-rules" / _PINNED_SHA
     entry.mkdir(parents=True)
     (entry / ".ok").write_text("sha=stale-content\n", encoding="utf-8")
@@ -504,7 +508,7 @@ def test_wrapper_fails_closed_on_a_missing_sha_without_fetching(
     """The bad sample: a rules configuration without a recorded sha fails
     the wrapper closed, naming the mandatory pin — no revision is ever
     resolved through the network (design D3 of the degrease change)."""
-    (wrapper_sandbox / "ci" / "semgrep-rules.list").write_text(
+    (wrapper_sandbox / "ci" / "common" / "semgrep" / "semgrep-rules.list").write_text(
         "SEMGREP_RULES_REPO=https://github.com/semgrep/semgrep-rules\n"
         'SEMGREP_RULES_GROUPS="javascript typescript"\n'
         'SEMGREP_RULES_TECHNOLOGIES="nodejs express"\n',
@@ -553,7 +557,7 @@ def test_wrapper_fails_closed_on_a_cold_pinned_cache_without_a_name_error(
 # gate's semgrep run; this suite pins the rule's semantics offline, so a
 # weakened pattern or regex cannot pass it.
 
-_IMAGE_RULES_FILE = REPO_ROOT / "ci" / "semgrep" / "pipeline-images.yml"
+_IMAGE_RULES_FILE = REPO_ROOT / "ci" / "common" / "semgrep" / "pipeline-images.yml"
 
 
 def _image_rules() -> list[dict]:
@@ -665,7 +669,7 @@ jobs:
             --volume "$PWD/.grypedb":/work/.grypedb \\
             --workdir /work \\
             alpine:3.24.2 \\
-            sh -c 'ci/install-grype.sh && ci/grype-db.sh'
+            sh -c 'ci/common/tools/install-grype.sh && ci/common/wrappers/grype-db.sh'
 """
     )
     assert findings == ["gitlab-ci-image-tag-digest"]
@@ -692,7 +696,7 @@ jobs:
             --volume "$PWD/.grypedb":/work/.grypedb \\
             --workdir /work \\
             "$ALPINE_IMAGE" \\
-            sh -c 'ci/install-grype.sh && ci/grype-db.sh'
+            sh -c 'ci/common/tools/install-grype.sh && ci/common/wrappers/grype-db.sh'
 """
     )
     assert findings == []
@@ -705,7 +709,7 @@ jobs:
   container-scan:
     runs-on: ubuntu-24.04
     steps:
-      - run: ci/run-container-scan.sh
+      - run: ci/common/wrappers/run-container-scan.sh
 """
     )
     assert findings == []
@@ -778,7 +782,7 @@ jobs:
   image-build:
     stage: build
     script:
-      - ci/run-docker-build.sh
+      - ci/common/wrappers/run-docker-build.sh
 """
     )
     assert findings == []

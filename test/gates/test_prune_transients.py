@@ -1,9 +1,9 @@
 """The transient-artifact prune: the caller's prune-transients job and its
-wrapper `ci/run-prune-transients.sh`.
+wrapper `.github/scripts/run-prune-transients.sh`.
 
 The job runs once both workflow units complete — whatever their
 conclusion — and deletes exactly the run's artifacts whose names the
-committed classification (`ci/transient-artifacts.list`) calls transient:
+committed classification (`ci/common/transient-artifacts.list`) calls transient:
 the handoffs have crossed their job boundaries, so the heavy database
 transport's residency is the run's length instead of the one-day floor.
 The wrapper is exercised with a stubbed `gh` on PATH — no network, no
@@ -22,8 +22,8 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CALLER = REPO_ROOT / ".github" / "workflows" / "ci.yml"
-PRUNE_WRAPPER = REPO_ROOT / "ci" / "run-prune-transients.sh"
-CLASSIFICATION = REPO_ROOT / "ci" / "transient-artifacts.list"
+PRUNE_WRAPPER = REPO_ROOT / ".github" / "scripts" / "run-prune-transients.sh"
+CLASSIFICATION = REPO_ROOT / "ci/common/transient-artifacts.list"
 
 RUN_ID = "1234567890"
 API_BASE = "https://api.github.test"
@@ -107,13 +107,13 @@ def test_the_prune_step_never_alterts_the_runs_conclusion() -> None:
         if "run" in step and "uses" not in step
     ]
     assert len(steps) == 1, "the prune runs the wrapper in a single step"
-    assert "ci/run-prune-transients.sh" in steps[0]["run"]
+    assert ".github/scripts/run-prune-transients.sh" in steps[0]["run"]
     assert steps[0].get("continue-on-error") is True
 
 
 def test_the_prune_job_addresses_this_run_through_the_committed_list() -> None:
     env = _prune_job().get("env") or {}
-    assert env.get("TRANSIENT_ARTIFACTS_LIST") == "ci/transient-artifacts.list"
+    assert env.get("TRANSIENT_ARTIFACTS_LIST") == "ci/common/transient-artifacts.list"
     assert env.get("WORKFLOW_RUN_ID") == "${{ github.run_id }}"
     assert env.get("GH_TOKEN") == "${{ github.token }}"
 
@@ -130,9 +130,11 @@ def test_the_prune_job_references_no_repository_secret() -> None:
 @pytest.fixture
 def sandbox(tmp_path: Path) -> Path:
     root = tmp_path / "repo"
-    (root / "ci").mkdir(parents=True)
+    (root / ".github" / "scripts").mkdir(parents=True)
     (root / "bin").mkdir()
-    shutil.copy2(PRUNE_WRAPPER, root / "ci" / "run-prune-transients.sh")
+    shutil.copy2(
+        PRUNE_WRAPPER, root / ".github" / "scripts" / "run-prune-transients.sh"
+    )
     gh = root / "bin" / "gh"
     gh.write_text(_GH_STUB, encoding="utf-8")
     gh.chmod(0o755)
@@ -159,7 +161,7 @@ def _guard_env(sandbox: Path, **extra: str) -> dict[str, str]:
 
 def _run_wrapper(sandbox: Path, **env_extra: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [str(sandbox / "ci" / "run-prune-transients.sh")],
+        [str(sandbox / ".github" / "scripts" / "run-prune-transients.sh")],
         env=_guard_env(sandbox, **env_extra),
         cwd=sandbox,
         capture_output=True,
@@ -203,7 +205,7 @@ def test_wrapper_fails_closed_on_a_missing_input_naming_it(
     env = _guard_env(sandbox)
     del env[variable]
     result = subprocess.run(
-        [str(sandbox / "ci" / "run-prune-transients.sh")],
+        [str(sandbox / ".github" / "scripts" / "run-prune-transients.sh")],
         env=env,
         cwd=sandbox,
         capture_output=True,
@@ -234,7 +236,7 @@ def test_wrapper_fails_closed_without_the_gh_client(sandbox: Path) -> None:
     empty.mkdir()
     env["PATH"] = str(empty)
     result = subprocess.run(
-        [str(sandbox / "ci" / "run-prune-transients.sh")],
+        [str(sandbox / ".github" / "scripts" / "run-prune-transients.sh")],
         env=env,
         cwd=sandbox,
         capture_output=True,

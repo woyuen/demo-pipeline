@@ -91,11 +91,13 @@ exit 0
 @pytest.fixture
 def sandbox(tmp_path: Path) -> Path:
     root = tmp_path / "repo"
-    (root / "ci").mkdir(parents=True)
+    (root / "ci" / "common" / "tools").mkdir(parents=True)
+    (root / "ci" / "common" / "wrappers").mkdir(parents=True)
     (root / "bin").mkdir()
-    shutil.copy2(REPO_ROOT / "ci" / "lib.sh", root / "ci" / "lib.sh")
+    shutil.copy2(REPO_ROOT / "ci" / "common" / "tools" / "lib.sh",
+        root / "ci" / "common" / "tools" / "lib.sh")
     shutil.copy2(
-        REPO_ROOT / "ci" / "run-docker-promote.sh", root / "ci" / "run-docker-promote.sh"
+        REPO_ROOT / "ci" / "common" / "wrappers" / "run-docker-promote.sh", root / "ci" / "common" / "wrappers" / "run-docker-promote.sh"
     )
     regctl = root / "bin" / "regctl"
     regctl.write_text(_REGCTL_STUB, encoding="utf-8")
@@ -130,7 +132,7 @@ def _run_wrapper(sandbox: Path, **env_extra: str) -> subprocess.CompletedProcess
     env = _gate_env(sandbox)
     env.update(env_extra)
     return subprocess.run(
-        [str(sandbox / "ci" / "run-docker-promote.sh")],
+        [str(sandbox / "ci" / "common" / "wrappers" / "run-docker-promote.sh")],
         env=env,
         cwd=sandbox,
         capture_output=True,
@@ -146,7 +148,7 @@ def _argv_log(sandbox: Path) -> list[str]:
 def test_the_wrapper_audits_every_report_the_test_list_holds(sandbox: Path) -> None:
     # The wrapper's audit list and the test's fixture list are the same set:
     # the wrapper must name every report the evidence jobs publish.
-    wrapper = (sandbox / "ci" / "run-docker-promote.sh").read_text(encoding="utf-8")
+    wrapper = (sandbox / "ci" / "common" / "wrappers" / "run-docker-promote.sh").read_text(encoding="utf-8")
     for report in EVIDENCE_REPORTS:
         assert report in wrapper, report
 

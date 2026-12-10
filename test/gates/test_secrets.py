@@ -41,11 +41,12 @@ exit "${KINGFISHER_STUB_EXIT:-0}"
 def sandbox(tmp_path: Path) -> Path:
     """A minimal repository carrying the real gate code and a stubbed tool."""
     root = tmp_path / "repo"
-    (root / "ci" / "gates").mkdir(parents=True)
+    (root / "ci" / "common" / "gates").mkdir(parents=True)
+    (root / "ci" / "common" / "wrappers").mkdir(parents=True)
     (root / "src").mkdir()
     for module in _GATE_MODULES:
-        shutil.copy2(REPO_ROOT / "ci" / "gates" / module, root / "ci" / "gates" / module)
-    shutil.copy2(REPO_ROOT / "ci" / "run-secrets.sh", root / "ci" / "run-secrets.sh")
+        shutil.copy2(REPO_ROOT / "ci" / "common" / "gates" / module, root / "ci" / "common" / "gates" / module)
+    shutil.copy2(REPO_ROOT / "ci" / "common" / "wrappers" / "run-secrets.sh", root / "ci" / "common" / "wrappers" / "run-secrets.sh")
     (root / ".kingfisherignore").write_text(_VALID_IGNORE, encoding="utf-8")
     kingfisher = root / "kingfisher-stub"
     kingfisher.mkdir()
@@ -58,7 +59,7 @@ def sandbox(tmp_path: Path) -> Path:
 def _gate_env(sandbox: Path, **extra: str) -> dict[str, str]:
     env = {
         "PATH": f"{sandbox / 'kingfisher-stub'}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
-        "PYTHONPATH": str(sandbox / "ci"),
+        "PYTHONPATH": str(sandbox / "ci" / "common"),
         "KINGFISHER_LOG": str(sandbox / "kingfisher-argv.log"),
     }
     env.update(extra)
@@ -79,7 +80,7 @@ def _run_wrapper(
     )
     env.update(contract)
     return subprocess.run(
-        [str(sandbox / "ci" / "run-secrets.sh")],
+        [str(sandbox / "ci" / "common" / "wrappers" / "run-secrets.sh")],
         env=env,
         cwd=sandbox,
         capture_output=True,
@@ -329,7 +330,7 @@ def test_wrapper_holds_no_validation_of_its_own(sandbox: Path) -> None:
     env["SECRETS_BLOCKING"] = "true"
     env["SECRETS_SCAN_ARGS"] = _BASE_ARGS
     result = subprocess.run(
-        [str(sandbox / "ci" / "run-secrets.sh")],
+        [str(sandbox / "ci" / "common" / "wrappers" / "run-secrets.sh")],
         env=env,
         cwd=sandbox,
         capture_output=True,

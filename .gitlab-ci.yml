@@ -1,16 +1,16 @@
 # GitLab CI adapter (thin provider layer), root file.
 #
-# Every job body lives in an included module under ci/templates/ and is a
+# Every job body lives in an included module under ci/gitlab/ and is a
 # single call to a pnpm script or a provider-agnostic script under ci/, so
 # local and CI run the same commands. This root file only declares the stages
 # (grouping only — scheduling is driven by the explicit `needs:` every job
 # declares), the image variables, and the includes — no scan or gate logic.
 #
 # Images are defined once here and referenced as $VAR in the modules (DRY).
-# The values are the digest-pinned references from ci/tool-images.env.
-# `PYTHONPATH=ci python3 -m gates.check_digests` (the check-digests job)
+# The values are the digest-pinned references from ci/common/tools/tool-images.env.
+# `PYTHONPATH=ci/common python3 -m gates.check_digests` (the check-digests job)
 # validates the pinned file and the Dockerfile base images; the
-# repository-owned Semgrep rule (ci/semgrep/pipeline-images.yml) refuses any
+# repository-owned Semgrep rule (ci/common/semgrep/pipeline-images.yml) refuses any
 # pipeline `image:` that is neither a $VAR nor a tag@sha256 identity.
 
 stages:
@@ -69,7 +69,7 @@ workflow:
     policy: pull-push
 
 include:
-  - local: ci/templates/check.yml
-  - local: ci/templates/build.yml
-  - local: ci/templates/package.yml
-  - local: ci/templates/secure.yml
+  - local: ci/gitlab/check.yml
+  - local: ci/gitlab/build.yml
+  - local: ci/gitlab/package.yml
+  - local: ci/gitlab/secure.yml

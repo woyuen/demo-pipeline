@@ -70,7 +70,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .tarball-cache
-          key: grype-release-${{ hashFiles('ci/tool-versions.list') }}
+          key: grype-release-${{ hashFiles('ci/common/tools/tool-versions.list') }}
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .grypedb
@@ -80,7 +80,7 @@ jobs:
         uses: ./.github/actions/image-run
         with:
           image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
-          script: ci/install-grype.sh && ci/grype-db.sh
+          script: ci/common/tools/install-grype.sh && ci/common/wrappers/grype-db.sh
           mounts: reports .grypedb .tarball-cache
           writable-bin: .grype-bin
           user: runner
@@ -140,7 +140,7 @@ jobs:
         uses: ./.github/actions/image-run
         with:
           image: quay.io/buildah/stable:v1.41.5@sha256:37fa3027bd4b1d76a0001c6bb7349b63c48ebbaee8fa5f47e6097f5e88f6447c
-          script: ci/run-docker-build.sh
+          script: ci/common/wrappers/run-docker-build.sh
           mounts: reports
           security: unconfined
           envs: >-
@@ -188,7 +188,7 @@ jobs:
         with:
           name: grype-db-ok
       - name: Validate the gate's inputs and write its contract
-        run: PYTHONPATH=ci python3 -m gates.sca
+        run: PYTHONPATH=ci/common python3 -m gates.sca
       - name: Publish the contract for this run's consumers
         uses: ./.github/actions/publish
         with:
@@ -226,12 +226,12 @@ jobs:
         with:
           name: sca-contract
       - name: Load the preparation's contract as data
-        run: ci/load-contract.sh reports/sca.env
+        run: .github/scripts/load-contract.sh reports/sca.env
       - name: Grype SCA in the pinned image
         uses: ./.github/actions/image-run
         with:
           image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
-          script: ci/install-grype.sh && ci/run-sca.sh
+          script: ci/common/tools/install-grype.sh && ci/common/wrappers/run-sca.sh
           mounts: reports .grypedb .tarball-cache
           writable-bin: .grype-bin
           user: runner
@@ -265,7 +265,7 @@ jobs:
         uses: ./.github/actions/image-run
         with:
           image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
-          script: ci/install-cbom.sh && ci/run-cbom-repo.sh
+          script: ci/common/tools/install-cbom.sh && ci/common/wrappers/run-cbom-repo.sh
           mounts: reports .tarball-cache
           envs: TARBALL_CACHE_DIR=.tarball-cache
       - name: Publish the repository CBOM
@@ -315,9 +315,9 @@ jobs:
         with:
           name: image-digest
       - name: Load the staged digest contract as data
-        run: ci/load-contract.sh reports/image.env
+        run: .github/scripts/load-contract.sh reports/image.env
       - name: Image CBOM pass
-        run: ci/run-cbom-image.sh
+        run: ci/common/wrappers/run-cbom-image.sh
       - name: Publish the image CBOM
         if: always()
         uses: ./.github/actions/publish
@@ -351,7 +351,7 @@ jobs:
         with:
           name: cbom-image
       - name: Validate and merge the CBOM documents, write the contract
-        run: PYTHONPATH=ci python3 -m gates.supply_chain cbom
+        run: PYTHONPATH=ci/common python3 -m gates.supply_chain cbom
       - name: Publish the merged CBOM for this run's consumers
         if: always()
         uses: ./.github/actions/publish
@@ -390,12 +390,12 @@ jobs:
         with:
           name: cbom-contract
       - name: Load the preparation's contract as data
-        run: ci/load-contract.sh reports/supply-chain-cbom.env
+        run: .github/scripts/load-contract.sh reports/supply-chain-cbom.env
       - name: Validate the merged CBOM in the pinned image
         uses: ./.github/actions/image-run
         with:
           image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
-          script: ci/install-cyclonedx-cli.sh && ci/run-cbom-merge.sh
+          script: ci/common/tools/install-cyclonedx-cli.sh && ci/common/wrappers/run-cbom-merge.sh
           mounts: reports .tarball-cache
           envs: CBOM_VALIDATE_ARGS TARBALL_CACHE_DIR=.tarball-cache
       - name: Publish the merged CBOM evidence
@@ -437,12 +437,12 @@ jobs:
         with:
           name: image-digest
       - name: Load the staged digest contract as data
-        run: ci/load-contract.sh reports/image.env
+        run: .github/scripts/load-contract.sh reports/image.env
       - name: Syft catalogue of the staged image in the pinned image
         uses: ./.github/actions/image-run
         with:
           image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
-          script: ci/install-syft.sh && ci/run-sbom.sh
+          script: ci/common/tools/install-syft.sh && ci/common/wrappers/run-sbom.sh
           mounts: reports .tarball-cache
           envs: >-
             IMAGE_DIGEST CI_REGISTRY CI_REGISTRY_IMAGE CI_REGISTRY_USER
@@ -495,13 +495,13 @@ jobs:
         with:
           name: image-digest
       - name: Load the staged digest contract as data
-        run: ci/load-contract.sh reports/image.env
+        run: .github/scripts/load-contract.sh reports/image.env
       - name: Download the SBOM evidence
         uses: ./.github/actions/fetch
         with:
           name: sbom
       - name: Validate the gate's inputs and write its contract
-        run: PYTHONPATH=ci python3 -m gates.supply_chain vex
+        run: PYTHONPATH=ci/common python3 -m gates.supply_chain vex
       - name: Publish the contract for this run's consumers
         uses: ./.github/actions/publish
         with:
@@ -535,7 +535,7 @@ jobs:
         with:
           name: vex-contract
       - name: Load the preparation's contract as data
-        run: ci/load-contract.sh reports/supply-chain-vex.env
+        run: .github/scripts/load-contract.sh reports/supply-chain-vex.env
       # The matcher consumes the catalogue the sbom job produced, named in
       # the contract's argv: the document must be downloaded by name into
       # this job's workspace too (measured on the first real run,
@@ -549,7 +549,7 @@ jobs:
         uses: ./.github/actions/image-run
         with:
           image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
-          script: ci/install-grype.sh && ci/run-vex.sh
+          script: ci/common/tools/install-grype.sh && ci/common/wrappers/run-vex.sh
           mounts: reports .grypedb .tarball-cache
           writable-bin: .grype-bin
           user: runner
@@ -594,7 +594,7 @@ jobs:
         with:
           name: image-digest
       - name: Load the staged digest contract as data
-        run: ci/load-contract.sh reports/image.env
+        run: .github/scripts/load-contract.sh reports/image.env
       - name: Download the SBOM evidence
         uses: ./.github/actions/fetch
         with:
@@ -608,7 +608,7 @@ jobs:
         with:
           name: cbom-merged
       - name: Validate every document and write the contract
-        run: PYTHONPATH=ci python3 -m gates.supply_chain sign
+        run: PYTHONPATH=ci/common python3 -m gates.supply_chain sign
       - name: Publish the contract for this run's consumers
         uses: ./.github/actions/publish
         with:
@@ -646,7 +646,7 @@ jobs:
         with:
           name: sign-contract
       - name: Load the preparation's contract as data
-        run: ci/load-contract.sh reports/supply-chain-sign.env
+        run: .github/scripts/load-contract.sh reports/supply-chain-sign.env
       - name: Download the SBOM evidence
         uses: ./.github/actions/fetch
         with:
@@ -663,7 +663,7 @@ jobs:
         uses: ./.github/actions/image-run
         with:
           image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
-          script: ci/install-cosign.sh && ci/run-sign.sh
+          script: ci/common/tools/install-cosign.sh && ci/common/wrappers/run-sign.sh
           mounts: reports .tarball-cache
           envs: >-
             CI_REGISTRY_USER CI_REGISTRY_PASSWORD

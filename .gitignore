@@ -26,6 +26,10 @@ reports/
 # release tarballs the installers fetch.
 .tarball-cache/
 
+# The pnpm store the Node jobs create under PNPM_STORE_DIR — declared in the
+# .node template and produced locally by every emulated Node job.
+.pnpm-store/
+
 # Local runtime artifacts
 *.log
 *.db

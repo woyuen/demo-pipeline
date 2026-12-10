@@ -72,7 +72,7 @@ exit "${APK_STUB_RC:-0}"
 
 def _versions() -> dict[str, str]:
     versions = {}
-    for line in (REPO_ROOT / "ci" / "tool-versions.list").read_text(
+    for line in (REPO_ROOT / "ci" / "common" / "tools" / "tool-versions.list").read_text(
         encoding="utf-8"
     ).splitlines():
         name, _, value = line.partition("=")
@@ -81,7 +81,7 @@ def _versions() -> dict[str, str]:
     return versions
 
 
-# The version entry each installer reads in ci/tool-versions.list: cbom is
+# The version entry each installer reads in ci/common/tools/tool-versions.list: cbom is
 # cdxgen's CBOM alias, so its entry carries the tool's full name
 # (CDXGEN_CBOM_VERSION), not CBOM_VERSION.
 _VERSION_VARS = {
@@ -103,16 +103,20 @@ def _sha256(path: Path) -> str:
 @pytest.fixture
 def sandbox(tmp_path: Path) -> Path:
     root = tmp_path / "repo"
-    (root / "ci").mkdir(parents=True)
+    (root / "ci" / "common" / "tools").mkdir(parents=True)
+    (root / "ci" / "common" / "wrappers").mkdir(parents=True)
     (root / "bin").mkdir()
-    shutil.copy2(REPO_ROOT / "ci" / "lib.sh", root / "ci" / "lib.sh")
+    shutil.copy2(REPO_ROOT / "ci" / "common" / "tools" / "lib.sh", root / "ci" / "common" / "tools" / "lib.sh")
     for installer in ("syft", "grype", "cosign", "cbom", "cyclonedx-cli"):
         shutil.copy2(
-            REPO_ROOT / "ci" / f"install-{installer}.sh",
-            root / "ci" / f"install-{installer}.sh",
+            REPO_ROOT / "ci" / "common" / "tools" / f"install-{installer}.sh",
+            root / "ci" / "common" / "tools" / f"install-{installer}.sh",
         )
-    shutil.copy2(REPO_ROOT / "ci" / "tool-versions.list", root / "ci" / "tool-versions.list")
-    shutil.copy2(REPO_ROOT / "ci" / "grype-db.sh", root / "ci" / "grype-db.sh")
+    shutil.copy2(
+        REPO_ROOT / "ci" / "common" / "tools" / "tool-versions.list",
+        root / "ci" / "common" / "tools" / "tool-versions.list",
+    )
+    shutil.copy2(REPO_ROOT / "ci" / "common" / "wrappers" / "grype-db.sh", root / "ci" / "common" / "wrappers" / "grype-db.sh")
     wget = root / "bin" / "wget"
     wget.write_text(_WGET_STUB, encoding="utf-8")
     wget.chmod(0o755)
@@ -175,7 +179,7 @@ def _run_install(sandbox: Path, tool: str, **env_extra: str) -> subprocess.Compl
     )
     env.update(env_extra)
     return subprocess.run(
-        [str(sandbox / "ci" / f"install-{tool}.sh")],
+        [str(sandbox / "ci" / "common" / "tools" / f"install-{tool}.sh")],
         env=env,
         cwd=sandbox,
         capture_output=True,
@@ -222,7 +226,7 @@ def test_installer_fails_closed_on_a_checksum_mismatch_and_installs_nothing(
 def test_installer_fails_closed_when_the_version_entry_is_missing(
     sandbox: Path, release: Path
 ) -> None:
-    versions_file = sandbox / "ci" / "tool-versions.list"
+    versions_file = sandbox / "ci" / "common" / "tools" / "tool-versions.list"
     kept = [
         line
         for line in versions_file.read_text(encoding="utf-8").splitlines()
@@ -238,7 +242,7 @@ def test_installer_fails_closed_when_the_version_entry_is_missing(
 def test_installer_fails_closed_when_the_version_entry_is_malformed(
     sandbox: Path, release: Path
 ) -> None:
-    versions_file = sandbox / "ci" / "tool-versions.list"
+    versions_file = sandbox / "ci" / "common" / "tools" / "tool-versions.list"
     with versions_file.open("a", encoding="utf-8") as handle:
         handle.write("SYFT_VERSION=v1.57.2\n")
     result = _run_install(sandbox, "syft")
@@ -423,7 +427,7 @@ def test_cbom_installer_installs_where_no_package_manager_exists(
 
 # --- committed-digest installer (cyclonedx-cli) -------------------------------
 # cyclonedx-cli publishes no checksums sidecar: its integrity pin is the
-# committed digest in ci/tool-versions.list (design D2) — verified in-repo,
+# committed digest in ci/common/tools/tool-versions.list (design D2) — verified in-repo,
 # never fetched at runtime. The tests override the digest entry with the
 # fixture asset's honest sha256, so the verification is provable by
 # tampering with the fixture.
@@ -431,7 +435,7 @@ def test_cbom_installer_installs_where_no_package_manager_exists(
 
 def _set_entry(sandbox: Path, entry: str) -> None:
     """Replace or append one entry in the sandbox's tool-versions.list."""
-    versions_file = sandbox / "ci" / "tool-versions.list"
+    versions_file = sandbox / "ci" / "common" / "tools" / "tool-versions.list"
     kept = [
         line
         for line in versions_file.read_text(encoding="utf-8").splitlines()
@@ -488,7 +492,7 @@ def test_committed_digest_installer_fails_closed_on_a_tampered_download(
 def test_committed_digest_installer_fails_closed_when_the_version_entry_is_missing(
     sandbox: Path, cli_release: Path
 ) -> None:
-    versions_file = sandbox / "ci" / "tool-versions.list"
+    versions_file = sandbox / "ci" / "common" / "tools" / "tool-versions.list"
     kept = [
         line
         for line in versions_file.read_text(encoding="utf-8").splitlines()
@@ -605,7 +609,7 @@ def test_committed_digest_installer_preinstalls_icu(
 
 # --- committed-digest installer (regctl) ---------------------------------------
 # regctl publishes no checksums sidecar either: its integrity pin is the
-# committed digest in ci/tool-versions.list (design D1 of the regctl change)
+# committed digest in ci/common/tools/tool-versions.list (design D1 of the regctl change)
 # — verified in-repo, never fetched at runtime. The tests override the digest
 # entry with the fixture asset's honest sha256, so the verification is
 # provable by tampering with the fixture. regctl is a static Go binary: no
@@ -618,13 +622,21 @@ def regctl_sandbox(tmp_path: Path) -> Path:
     """The regctl installer's minimal sandbox: lib.sh, the tool version file
     and the wget stub — no apk stub, the static binary preinstalls nothing."""
     root = tmp_path / "repo"
-    (root / "ci").mkdir(parents=True)
+    (root / "ci" / "common" / "tools").mkdir(parents=True)
+    (root / "ci" / "common" / "wrappers").mkdir(parents=True)
     (root / "bin").mkdir()
-    shutil.copy2(REPO_ROOT / "ci" / "lib.sh", root / "ci" / "lib.sh")
     shutil.copy2(
-        REPO_ROOT / "ci" / "install-regctl.sh", root / "ci" / "install-regctl.sh"
+        REPO_ROOT / "ci" / "common" / "tools" / "lib.sh",
+        root / "ci" / "common" / "tools" / "lib.sh",
     )
-    shutil.copy2(REPO_ROOT / "ci" / "tool-versions.list", root / "ci" / "tool-versions.list")
+    shutil.copy2(
+        REPO_ROOT / "ci" / "common" / "tools" / "install-regctl.sh",
+        root / "ci" / "common" / "tools" / "install-regctl.sh",
+    )
+    shutil.copy2(
+        REPO_ROOT / "ci" / "common" / "tools" / "tool-versions.list",
+        root / "ci" / "common" / "tools" / "tool-versions.list",
+    )
     wget = root / "bin" / "wget"
     wget.write_text(_WGET_STUB, encoding="utf-8")
     wget.chmod(0o755)
@@ -645,9 +657,9 @@ def regctl_release(regctl_sandbox: Path) -> Path:
 
 def test_the_regctl_release_is_pinned_in_the_single_source() -> None:
     """The promotion tool's release version and the committed digest of its
-    release asset are pinned in ci/tool-versions.list like every other
+    release asset are pinned in ci/common/tools/tool-versions.list like every other
     release binary — the single source, bump version and digest together."""
-    text = (REPO_ROOT / "ci" / "tool-versions.list").read_text(encoding="utf-8")
+    text = (REPO_ROOT / "ci" / "common" / "tools" / "tool-versions.list").read_text(encoding="utf-8")
     assert re.search(r"^REGCTL_VERSION=[0-9.]+$", text, re.MULTILINE), text
     assert re.search(r"^REGCTL_SHA256=sha256:[0-9a-f]{64}$", text, re.MULTILINE), text
 
@@ -661,7 +673,7 @@ def test_regctl_installer_installs_from_the_pinned_release(
     with no apk package preinstall (the Go binary carries no dynamic
     runtime)."""
     installer = (
-        regctl_sandbox / "ci" / "install-regctl.sh"
+        regctl_sandbox / "ci" / "common" / "tools" / "install-regctl.sh"
     ).read_text(encoding="utf-8")
     assert "ensure_apk_packages" not in installer
     log = regctl_sandbox / "wget-regctl.log"
@@ -689,7 +701,7 @@ def test_regctl_installer_fails_closed_on_a_tampered_download(
 def test_regctl_installer_fails_closed_when_the_version_entry_is_missing(
     regctl_sandbox: Path, regctl_release: Path
 ) -> None:
-    versions_file = regctl_sandbox / "ci" / "tool-versions.list"
+    versions_file = regctl_sandbox / "ci" / "common" / "tools" / "tool-versions.list"
     kept = [
         line
         for line in versions_file.read_text(encoding="utf-8").splitlines()
@@ -755,15 +767,15 @@ def test_regctl_installer_fails_closed_on_a_tampered_cached_binary(
 
 def test_the_committed_digest_verification_has_one_audit_site() -> None:
     """The integrity-verification block has one audit site (design D4 of
-    the degrease change): `committed_release_asset` in ci/lib.sh; the two
+    the degrease change): `committed_release_asset` in ci/common/tools/lib.sh; the two
     committed-digest installers delegate instead of carrying their own
     sha256sum verification. The tamper behavior itself is pinned by the
     per-tool samples: a cached asset with a tampered digest fails closed
     naming the tool (test_*_fails_closed_on_a_tampered_cached_binary)."""
-    lib = (REPO_ROOT / "ci" / "lib.sh").read_text(encoding="utf-8")
+    lib = (REPO_ROOT / "ci" / "common" / "tools" / "lib.sh").read_text(encoding="utf-8")
     assert "committed_release_asset()" in lib
     for installer in ("install-regctl.sh", "install-cyclonedx-cli.sh"):
-        text = (REPO_ROOT / "ci" / installer).read_text(encoding="utf-8")
+        text = (REPO_ROOT / "ci" / "common" / "tools" / installer).read_text(encoding="utf-8")
         assert "committed_release_asset" in text, installer
         assert "sha256sum" not in text, installer
 
@@ -793,7 +805,7 @@ def _run_prefetch(
     env["GRYPE_STUB_RC"] = str(stub_rc)
     env.update(env_extra)
     return subprocess.run(
-        [str(sandbox / "ci" / f"{script}.sh")],
+        [str(sandbox / "ci" / "common" / "wrappers" / f"{script}.sh")],
         env=env,
         cwd=sandbox,
         capture_output=True,

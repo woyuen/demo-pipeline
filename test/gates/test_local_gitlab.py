@@ -1,6 +1,6 @@
 """The GitLab local entry (design D5, D6 of the local-emulation change).
 
-`ci/local-gitlab.sh` composes the pinned `gitlab-ci-local` invocation and
+`ci/gitlab/local-gitlab.sh` composes the pinned `gitlab-ci-local` invocation and
 carries no gate policy of its own. Its guards are tested hermetically:
 docker and gitlab-ci-local are stubs on PATH, the pinned image file is a
 sandbox copy, no network, no container, no pull.
@@ -44,10 +44,14 @@ exit "${STUB_GCL_RC:-0}"
 @pytest.fixture
 def sandbox(tmp_path: Path) -> Path:
     root = tmp_path / "repo"
-    (root / "ci").mkdir(parents=True)
+    (root / "ci" / "common" / "tools").mkdir(parents=True)
+    (root / "ci" / "gitlab").mkdir(parents=True)
     (root / "bin").mkdir()
-    shutil.copy2(REPO_ROOT / "ci" / "local-gitlab.sh", root / "ci" / "local-gitlab.sh")
-    (root / "ci" / "tool-images.env").write_text(
+    shutil.copy2(
+        REPO_ROOT / "ci" / "gitlab" / "local-gitlab.sh",
+        root / "ci" / "gitlab" / "local-gitlab.sh",
+    )
+    (root / "ci" / "common" / "tools" / "tool-images.env").write_text(
         f"LOCAL_REGISTRY_IMAGE={REGISTRY_REF}\n", encoding="utf-8"
     )
     for name, stub in (("docker", _DOCKER_STUB), ("gitlab-ci-local", _GITLAB_CI_LOCAL_STUB)):
@@ -71,7 +75,7 @@ def _run_entry(sandbox: Path, *args: str, **env_extra: str) -> subprocess.Comple
     env = _entry_env(sandbox)
     env.update(env_extra)
     return subprocess.run(
-        [str(sandbox / "ci" / "local-gitlab.sh"), *args],
+        [str(sandbox / "ci" / "gitlab" / "local-gitlab.sh"), *args],
         env=env,
         cwd=sandbox,
         capture_output=True,
@@ -121,7 +125,7 @@ def test_entry_fails_closed_on_a_missing_pinned_entry(
 ) -> None:
     # The deliberately bad sample: the pinned file lacks the entry. Nothing
     # runs: no container, no emulator.
-    (sandbox / "ci" / "tool-images.env").write_text(
+    (sandbox / "ci" / "common" / "tools" / "tool-images.env").write_text(
         "SEMGREP_IMAGE=semgrep/semgrep:1.187.0@sha256:" + "a" * 64 + "\n",
         encoding="utf-8",
     )
@@ -245,7 +249,7 @@ def test_entry_passes_the_local_registry_variables_with_dummy_credentials(
     assert variables["CI_REGISTRY_USER"]
     password = variables["CI_REGISTRY_PASSWORD"]
     assert password
-    wrapper = (sandbox / "ci" / "local-gitlab.sh").read_text(encoding="utf-8")
+    wrapper = (sandbox / "ci" / "gitlab" / "local-gitlab.sh").read_text(encoding="utf-8")
     assert password not in wrapper
     # The variables ride the emulator's --variable flag, not the host env.
     assert "--variable" in argvs[0]
@@ -269,12 +273,12 @@ def test_entry_passes_the_measured_local_accommodations(sandbox: Path) -> None:
 def test_the_wrapper_and_the_package_scripts_carry_no_digest_literal() -> None:
     # Single source (design D3): the pinned file is the only place a digest
     # may live; the wrappers and the package scripts reference it by name.
-    for path in (REPO_ROOT / "ci" / "local-gitlab.sh", REPO_ROOT / "package.json"):
+    for path in (REPO_ROOT / "ci" / "gitlab" / "local-gitlab.sh", REPO_ROOT / "package.json"):
         assert "@sha256:" not in path.read_text(encoding="utf-8"), path
 
 
 def test_the_pinned_entries_the_entry_reads_exist() -> None:
-    text = (REPO_ROOT / "ci" / "tool-images.env").read_text(encoding="utf-8")
+    text = (REPO_ROOT / "ci" / "common" / "tools" / "tool-images.env").read_text(encoding="utf-8")
     assert re.search(r"^LOCAL_REGISTRY_IMAGE=\S+@sha256:[0-9a-f]{64}$", text, re.MULTILINE)
 
 

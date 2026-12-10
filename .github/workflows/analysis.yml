@@ -66,7 +66,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Validate the gate's inputs and write its contract
-        run: PYTHONPATH=ci python3 -m gates.secrets
+        run: PYTHONPATH=ci/common python3 -m gates.secrets
       - name: Publish the contract for this run's consumers
         uses: ./.github/actions/publish
         with:
@@ -78,7 +78,7 @@ jobs:
   # Kingfisher over the changes since the baseline, offline (live validation
   # disabled), through the execution wrapper: the wrapper consumes the argv
   # the preparation computed and holds no validation of its own. The
-  # contract arrives as the run's cache handoff and ci/load-contract.sh
+  # contract arrives as the run's cache handoff and .github/scripts/load-contract.sh
   # turns it into job variables — data, never sourced (design D4). Runs
   # after the preparation job (needs guarantees ordering). Produces
   # reports/kingfisher.sarif, kept even on failure.
@@ -109,12 +109,12 @@ jobs:
         with:
           name: secrets-contract
       - name: Load the preparation's contract as data
-        run: ci/load-contract.sh reports/secrets.env
+        run: .github/scripts/load-contract.sh reports/secrets.env
       - name: Kingfisher secret scan in the pinned image
         uses: ./.github/actions/image-run
         with:
           image: ghcr.io/mongodb/kingfisher:2.6.0@sha256:6752e3542e7d9c5e72dfeac093c745e59ab2bd04bfdf59b1d8ae2915510a8111
-          script: ci/run-secrets.sh
+          script: ci/common/wrappers/run-secrets.sh
           mounts: reports
           open-mounts: reports
           envs: SECRETS_SCAN_ARGS SECRETS_BLOCKING
@@ -136,7 +136,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Validate the pinned image identities
-        run: PYTHONPATH=ci python3 -m gates.check_digests
+        run: PYTHONPATH=ci/common python3 -m gates.check_digests
 
   # IaC preparation (the check template's design D1): validates the
   # committed ignore file and the blocking severities, and writes the
@@ -152,7 +152,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Validate the gate's inputs and write its contract
-        run: PYTHONPATH=ci python3 -m gates.iac
+        run: PYTHONPATH=ci/common python3 -m gates.iac
       - name: Publish the contract for this run's consumers
         uses: ./.github/actions/publish
         with:
@@ -164,7 +164,7 @@ jobs:
   # Trivy IaC/config scan over the build and deployment configuration
   # shipped with the build (Dockerfile, pipeline definitions, migration
   # SQL), through the execution wrapper: every value comes from the
-  # preparation's contract, loaded as data by ci/load-contract.sh (design
+  # preparation's contract, loaded as data by .github/scripts/load-contract.sh (design
   # D4). Runs after the preparation job (needs guarantees ordering), uses
   # bundled checks (no database, no cache), and blocks on CRITICAL/HIGH
   # findings that no ignore-file entry covers. The image's ENTRYPOINT is
@@ -185,9 +185,9 @@ jobs:
         with:
           name: iac-contract
       - name: Load the preparation's contract as data
-        run: ci/load-contract.sh reports/iac.env
+        run: .github/scripts/load-contract.sh reports/iac.env
       - name: Trivy configuration scan
-        run: ci/run-iac.sh
+        run: ci/common/wrappers/run-iac.sh
       - name: Publish the SARIF evidence
         if: always()
         uses: ./.github/actions/publish
@@ -238,7 +238,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Lint and test the Python gate logic
-        run: ci/lint-py.sh && ci/test-py.sh
+        run: ci/common/wrappers/lint-py.sh && ci/common/wrappers/test-py.sh
 
   # SAST preparation (the build template's design D1): validates the gate's
   # inputs (the blocking flag, the baseline format, the repository rule
@@ -257,7 +257,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Validate the gate's inputs and write its contract
-        run: PYTHONPATH=ci python3 -m gates.sast
+        run: PYTHONPATH=ci/common python3 -m gates.sast
       - name: Publish the contract for this run's consumers
         uses: ./.github/actions/publish
         with:
@@ -284,7 +284,7 @@ jobs:
   #
   # Measured amendment (first real run, 2026-12-04): the full-history
   # checkout is what makes semgrep's own baseline handling work; and
-  # ci/semgrep-rules.sh builds the rule set into .semgrep-cache/ inside the
+  # ci/common/semgrep/semgrep-rules.sh builds the rule set into .semgrep-cache/ inside the
   # workspace, which the read-only workspace mount must not swallow — the
   # directory is gitignored and excluded from the SCA scan, so only it
   # rides read-write over the read-only workspace.
@@ -312,18 +312,18 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .semgrep-cache
-          key: semgrep-rules-${{ hashFiles('ci/semgrep-rules.list') }}
+          key: semgrep-rules-${{ hashFiles('ci/common/semgrep/semgrep-rules.list') }}
       - name: Download the preparation's contract
         uses: ./.github/actions/fetch
         with:
           name: sast-contract
       - name: Load the preparation's contract as data
-        run: ci/load-contract.sh reports/sast.env
+        run: .github/scripts/load-contract.sh reports/sast.env
       - name: Semgrep SAST in the pinned image
         uses: ./.github/actions/image-run
         with:
           image: semgrep/semgrep:1.187.0@sha256:0c8dfa7aa1ca8c50233ec9110e8cd88d139dedd603d56507493f74c6f4b3e062
-          script: apk add --no-cache "py3-yaml=${PYYAML_VERSION}" && ci/run-sast.sh
+          script: apk add --no-cache "py3-yaml=${PYYAML_VERSION}" && ci/common/wrappers/run-sast.sh
           mounts: reports .semgrep-cache
           open-mounts: reports
           envs: SAST_SCAN_ARGS SAST_BLOCKING PYYAML_VERSION

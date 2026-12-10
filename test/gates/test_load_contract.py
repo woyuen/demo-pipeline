@@ -16,7 +16,7 @@ import subprocess
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-LOADER = REPO_ROOT / "ci" / "load-contract.sh"
+LOADER = REPO_ROOT / ".github" / "scripts" / "load-contract.sh"
 
 
 def _run_loader(
@@ -148,7 +148,7 @@ def test_a_value_with_a_line_break_fails_closed_naming_the_key(
     tmp_path: Path,
 ) -> None:
     """A continuation line means the previous key's value would span lines —
-    the contract writer refuses those (ci/gates/contracts.py), so the loader
+    the contract writer refuses those (ci/common/gates/contracts.py), so the loader
     refuses them too, naming the key."""
     contract = _contract(
         tmp_path,

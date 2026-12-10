@@ -40,10 +40,12 @@ exit "${SYFT_STUB_RC:-0}"
 @pytest.fixture
 def sandbox(tmp_path: Path) -> Path:
     root = tmp_path / "repo"
-    (root / "ci").mkdir(parents=True)
+    (root / "ci" / "common" / "tools").mkdir(parents=True)
+    (root / "ci" / "common" / "wrappers").mkdir(parents=True)
     (root / "bin").mkdir()
-    shutil.copy2(REPO_ROOT / "ci" / "lib.sh", root / "ci" / "lib.sh")
-    shutil.copy2(REPO_ROOT / "ci" / "run-sbom.sh", root / "ci" / "run-sbom.sh")
+    shutil.copy2(REPO_ROOT / "ci" / "common" / "tools" / "lib.sh",
+        root / "ci" / "common" / "tools" / "lib.sh")
+    shutil.copy2(REPO_ROOT / "ci" / "common" / "wrappers" / "run-sbom.sh", root / "ci" / "common" / "wrappers" / "run-sbom.sh")
     syft = root / "bin" / "syft"
     syft.write_text(_SYFT_STUB, encoding="utf-8")
     syft.chmod(0o755)
@@ -58,7 +60,7 @@ def _run_wrapper(sandbox: Path, **env_extra: str) -> subprocess.CompletedProcess
     env = _gate_env(sandbox)
     env.update(env_extra)
     return subprocess.run(
-        [str(sandbox / "ci" / "run-sbom.sh")],
+        [str(sandbox / "ci" / "common" / "wrappers" / "run-sbom.sh")],
         env=env,
         cwd=sandbox,
         capture_output=True,
@@ -140,7 +142,7 @@ def test_wrapper_propagates_the_tool_verdict(sandbox: Path) -> None:
 def test_wrapper_needs_the_tool_on_path(sandbox: Path) -> None:
     env = _gate_env(sandbox, PATH="/usr/bin:/bin")
     result = subprocess.run(
-        [str(sandbox / "ci" / "run-sbom.sh")],
+        [str(sandbox / "ci" / "common" / "wrappers" / "run-sbom.sh")],
         env=env,
         cwd=sandbox,
         capture_output=True,

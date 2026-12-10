@@ -42,9 +42,9 @@ pnpm hooks:install
 - `pre-commit` (every commit), in parallel: `pnpm lint`, `pnpm lint:py`
   (ruff over the gate logic), `pnpm typecheck`,
   the secret scan over the exact staged content
-  (`python3 ci/gates/local.py secrets --staged`),
+  (`python3 ci/common/gates/local.py secrets --staged`),
   the static analysis over the staged files
-  (`python3 ci/gates/local.py sast {staged_files}`),
+  (`python3 ci/common/gates/local.py sast {staged_files}`),
   and — when a `*gitlab-ci*.yml` or a `.github/workflows/*.yml` file is
   staged — its adapter schema check (the same pinned `check-jsonschema`:
   `vendor.gitlab-ci` for GitLab, the vendored `vendor.github-workflows`
@@ -53,7 +53,7 @@ pnpm hooks:install
   tool, and verdict the pipeline jobs run.
 - `pre-push` (every push), in parallel: the same checks diff-aware plus
   `pnpm test`. Both gates receive `BASELINE_COMMIT`, resolved locally by
-  `ci/baseline-commit.sh` (merge-base of `origin/main` and `HEAD`) — the
+  `ci/common/wrappers/baseline-commit.sh` (merge-base of `origin/main` and `HEAD`) — the
   baseline that CI platforms provide for free (e.g. GitLab's
   `CI_MERGE_REQUEST_DIFF_BASE_SHA` on MR pipelines) but a local clone does
   not. Findings are then reported only on changed code; when no baseline
@@ -75,11 +75,11 @@ pnpm hooks:install
   severities, skip directories) computed there and nowhere else; an input
   that cannot be encoded as a single argument (an ignore-file entry or scan
   target containing whitespace) fails the preparation. The tool executes
-  through a one-line wrapper under `ci/` that holds **no validation of its
+  through a one-line wrapper under `ci/common/wrappers/` that holds **no validation of its
   own**: it word-splits the computed argv (with `set -f`, since argv values
   carry glob tokens), runs the tool, maps the exit code, and records
   evidence. Pipelines call the same wrappers byte-for-byte. GitLab:
-  `image: $SEMGREP_IMAGE` and `script: ci/run-sast.sh`, with the baseline
+  `image: $SEMGREP_IMAGE` and `script: ci/common/wrappers/run-sast.sh`, with the baseline
   arriving as a declared adapter variable (`BASELINE_COMMIT:
   $CI_MERGE_REQUEST_DIFF_BASE_SHA` on the preparation job); GitHub: the
   same scan, whose `reports/semgrep.sarif` travels as the named artifact
@@ -102,19 +102,23 @@ The scanners are local binaries pinned through `mise.toml` (`semgrep`,
 cloning. The secret scanner makes no
 outbound call (live validation disabled); the Semgrep rules are downloaded
 once from the official semgrep-rules repository at the digest recorded in
-`ci/semgrep-rules.list` and cached in `.semgrep-cache/` (shared with CI;
+`ci/common/semgrep/semgrep-rules.list` and cached in `.semgrep-cache/` (shared with CI;
 the cache entry is keyed on the committed rules configuration). The rule
 set is built by the committed
-Python gate module (`ci/gates/semgrep_rules.py`, behind the thin
-`ci/semgrep-rules.sh` wrapper) on the pinned local tooling alone — the
+Python gate module (`ci/common/gates/semgrep_rules.py`, behind the thin
+`ci/common/semgrep/semgrep-rules.sh` wrapper) on the pinned local tooling alone — the
 mise interpreter and the virtualenv's pinned dependencies — never an ad-hoc
 install. Container images are CI-only.
 
 ## CI pipeline (GitLab)
 
 `.gitlab-ci.yml` is a thin provider adapter: every job body is a single call
-to a `pnpm` script or a shared `ci/` wrapper, so local and CI run the same
-commands. Every tool-executing gate is preceded by a **preparation** job
+to a `pnpm` script or a shared `ci/common/` script, so local and CI run the same
+commands. The provider-agnostic core lives under `ci/common/` (the Python
+gate package, the execution wrappers, the installers and their pin files),
+the GitLab adapter's job modules under `ci/gitlab/`, and the GitHub
+adapter's own plumbing under `.github/scripts/`. Every tool-executing gate
+is preceded by a **preparation** job
 (`PYTHON_IMAGE`, stdlib-only Python) that validates the gate's inputs, fails
 closed naming what is missing, and writes a **contract** — a dotenv artifact
 of single-line `KEY=VALUE` data, never sourced, never secret, carrying the
@@ -157,7 +161,7 @@ below; without it only the pending older pipelines are canceled.
 
 Every artifact the pipeline stores falls into one class (prune-transient-
 artifacts change, design D1), and the classification lives in one committed
-file, `ci/transient-artifacts.list` (one line per identity:
+file, `ci/common/transient-artifacts.list` (one line per identity:
 `<identity> <gitlab-job> <class>`, where the identity is the GitHub upload
 name where GitHub uploads it — one artifact per evidence producer since the
 single-run adapter — and the GitLab artifact's label otherwise), which the
@@ -188,7 +192,7 @@ window if a pipeline **consistently exceeds ~45 minutes** — until then any
 shorter value saves an unmeasurable share of daily storage. An expired
 transient artifact changes no verdict: expiration is a storage measure,
 never a gate, and a failed pipeline's contracts are recomputable locally
-through the committed gate entry (`ci/gates/local.py`), which fails closed
+through the committed gate entry (`ci/common/gates/local.py`), which fails closed
 with the same messages.
 
 **Operator action** (the same pattern as Auto-cancel): enable the project
@@ -237,7 +241,7 @@ measured facts that motivated the (reverted) experiment — layer reuse
 requires `--layers` on the pinned buildah, changed inputs re-execute only
 the changed steps, the login authfile stays outside a scoped graphroot,
 and a relative storage-conf path breaks buildah's build subprocesses —
-stay recorded in the `ci/run-docker-build.sh` header, so a future change
+stay recorded in the `ci/common/wrappers/run-docker-build.sh` header, so a future change
 can re-open the question with the same instruments.
 
 The known faster driver is documented, not wired: `fuse-overlayfs` ships
@@ -253,7 +257,7 @@ working as designed); with `vex/openvex.json` justifying them, the following
 run published `<registry image path>:<commit SHA>` with promoted digest
 `sha256:ad6899902d4360618e4cad6463e4ba7c88723a2fee4e2e52b3d6a3a71d5efdd5`,
 re-read from the registry and compared against the scanned digest by
-`ci/run-docker-promote.sh` before it exited 0.
+`ci/common/wrappers/run-docker-promote.sh` before it exited 0.
 
 **Measured wall-clock** (the dependency-driven scheduling above, the
 single-scanner change of 2026-12-02): the pre-change pipeline ran **~8
@@ -289,7 +293,7 @@ within the run-to-run variance of the same pipeline.
   by digest, so a concurrent pipeline overwriting `staging` cannot change
   what is scanned or published.
 - The image build is a **merged trivial pair** (design D5): no preparation
-  job. `docker-build` runs `ci/run-docker-build.sh` in the pinned buildah
+  job. `docker-build` runs `ci/common/wrappers/run-docker-build.sh` in the pinned buildah
   image
   (no daemon, `STORAGE_DRIVER=vfs`, chroot isolation — no extra runner
   capabilities; the build is cold and ephemeral, no project cache). The
@@ -308,7 +312,7 @@ within the run-to-run variance of the same pipeline.
   closed when the build, the login or the push fails, and never because a
   cache entry was unusable: that degrades to a cold build.
 - The SBOM catalogue is also a **merged trivial pair** (design D5): no
-  preparation job. `supply-chain-sbom` runs `ci/run-sbom.sh` after
+  preparation job. `supply-chain-sbom` runs `ci/common/wrappers/run-sbom.sh` after
   installing Syft, and the wrapper guards the digest contract fail-closed
   (`IMAGE_DIGEST` a sha256 identity, the registry variables present) and
   composes the catalogue argv itself. The catalogue the job produces is
@@ -318,7 +322,7 @@ within the run-to-run variance of the same pipeline.
   contract (`reports/grype-db-ok.env` — the verified-database attestation),
   the committed `vex/openvex.json` and the shared blocking severities, and
   composes the matcher argv with the image blocking verdict embedded;
-  `supply-chain-vex` runs `ci/run-vex.sh` on the pinned Alpine base (Grype
+  `supply-chain-vex` runs `ci/common/wrappers/run-vex.sh` on the pinned Alpine base (Grype
   installed at job start from its checksum-verified release): one invocation
   over `sbom:reports/sbom.syft.json` with the prefetched database (updates
   disabled — a gate never downloads a database), the committed OpenVEX and
@@ -340,9 +344,9 @@ within the run-to-run variance of the same pipeline.
   base-image bump and whenever the fresh database reports a new HIGH on the
   base.
 - The promotion is also a **merged trivial pair** (design D5): no separate
-  audit job. `docker-promote` runs `ci/run-docker-promote.sh` in the pinned
+  audit job. `docker-promote` runs `ci/common/wrappers/run-docker-promote.sh` in the pinned
   Alpine base (regctl, the release-pinned binary, installed at job start by
-  `ci/install-regctl.sh`) and audits the complete evidence set in-job, before the copy
+  `ci/common/tools/install-regctl.sh`) and audits the complete evidence set in-job, before the copy
   — every expected report exists and is non-empty (the evidence jobs'
   artifacts are downloaded into the job) and the digest the build recorded
   equals the digest the scan consumed; a failed audit exits non-zero before
@@ -363,20 +367,20 @@ within the run-to-run variance of the same pipeline.
   the preparation jobs; a pipeline without a diff base scans everything
   (full history for secrets, whole tree for analysis), and an all-zero
   value is treated as no baseline. Locally the hooks resolve the same
-  variable through `ci/baseline-commit.sh`:
-  `BASELINE_COMMIT="$(ci/baseline-commit.sh)" python3 ci/gates/local.py secrets` /
-  `python3 ci/gates/local.py sast`.
+  variable through `ci/common/wrappers/baseline-commit.sh`:
+  `BASELINE_COMMIT="$(ci/common/wrappers/baseline-commit.sh)" python3 ci/common/gates/local.py secrets` /
+  `python3 ci/common/gates/local.py sast`.
 - `sca-prepare` / `iac-prepare` validate their inputs and the shared
   blocking severities (the SCA preparation also validates the grype-db
   contract the prefetch publishes) and compute the complete tool argv;
-  `sca` runs `ci/run-sca.sh`:
+  `sca` runs `ci/common/wrappers/run-sca.sh`:
   a Grype scan of the repository source — the dependency graph declared by
   the committed lockfile and manifest (`pnpm-lock.yaml`,
   `requirements.txt`, with `package.json` added through
   `SYFT_SELECT_CATALOGERS`) — one invocation carrying both the blocking
   verdict (`--fail-on`, measured exit 2 on a finding at or above the
   threshold) and the evidence (`-o json=reports/grype-sca.json`,
-  `-o sarif=reports/grype-sca.sarif`). `iac` runs `ci/run-iac.sh`: a Trivy
+  `-o sarif=reports/grype-sca.sarif`). `iac` runs `ci/common/wrappers/run-iac.sh`: a Trivy
   configuration scan (`trivy config`) over the build and deployment
   configuration shipped with the build — the container build definition, the
   pipeline definitions and the SQL migration files are inside the scan scope;
@@ -394,13 +398,13 @@ within the run-to-run variance of the same pipeline.
   — the configuration scan's published SARIF (`reports/trivy-iac.sarif`)
   is its only report file.
 - `grype-db` prefetches the Grype vulnerability database into `.grypedb/`
-  (`ci/grype-db.sh`: a stamp beside the database marks the last download;
+  (`ci/common/wrappers/grype-db.sh`: a stamp beside the database marks the last download;
   older or missing — beyond the 24-hour window — means download), shared
   with the `sca` and `supply-chain-vex` jobs through the `grype-db` cache
   (pulled only, never pushed by a gate). Having verified the database it
   produced, the prefetch also publishes the dotenv contract
   `reports/grype-db-ok.env` (`GRYPE_DB_OK=true`) — classified transient
-  (`- grype-db transient` in `ci/transient-artifacts.list`), expiring one
+  (`- grype-db transient` in `ci/common/transient-artifacts.list`), expiring one
   hour after upload. The preparations validate that contract instead of
   the database bytes, so the `sca-prepare` and `supply-chain-vex-prepare`
   jobs declare no `grype-db` cache of their own — two full-database cache
@@ -431,18 +435,18 @@ within the run-to-run variance of the same pipeline.
   pairs, the supply-chain evidence and the CBOM documents even when their
   job fails), so a failing gate keeps its evidence and later stages share it.
 - `check-digests` runs the stdlib-only Python guard directly
-  (`PYTHONPATH=ci python3 -m gates.check_digests`, on `PYTHON_IMAGE`) over
+  (`PYTHONPATH=ci/common python3 -m gates.check_digests`, on `PYTHON_IMAGE`) over
   the pinned image file and the
   Dockerfile base images: a bare tag fails the pipeline.
 - The pipeline's own `image:` lines must be `tag@sha256` or a `$VAR`; a
-  repository-owned Semgrep rule (`ci/semgrep/pipeline-images.yml`, added as a
+  repository-owned Semgrep rule (`ci/common/semgrep/pipeline-images.yml`, added as a
   second config to the SAST gate) fails the scan on a bare or floating tag.
-- The supply-chain evidence (`ci/run-sbom.sh`, `ci/run-vex.sh` and
-  `ci/run-sign.sh` in three sequential jobs —
+- The supply-chain evidence (`ci/common/wrappers/run-sbom.sh`, `ci/common/wrappers/run-vex.sh` and
+  `ci/common/wrappers/run-sign.sh` in three sequential jobs —
   `supply-chain-sbom`, `supply-chain-vex`, `supply-chain-sign`, chained with
   `needs:`, hermetically tested under `pnpm test:py`; the CBOM chain joins
-  it as the fourth pass: `ci/run-cbom-repo.sh`, `ci/run-cbom-image.sh` and
-  `ci/run-cbom-merge.sh` in
+  it as the fourth pass: `ci/common/wrappers/run-cbom-repo.sh`, `ci/common/wrappers/run-cbom-image.sh` and
+  `ci/common/wrappers/run-cbom-merge.sh` in
   `cbom-repo` → `cbom-image` → `cbom-merge-prepare` → `cbom-merge`):
   - The SBOM is produced by Syft from a single catalogue pass over the image
     digest, in both CRA-recognised formats: SPDX (`reports/sbom.spdx.json`)
@@ -561,29 +565,29 @@ within the run-to-run variance of the same pipeline.
   jobs run on the pinned Alpine base (`ALPINE_IMAGE`) and install their tool
   at job start from a checksum-verified GitHub release: the Syft, Grype,
   Cosign, cdxgen `cbom` and cyclonedx-cli versions live in
-  `ci/tool-versions.list` (`SYFT_VERSION`, `GRYPE_VERSION`, `COSIGN_VERSION`,
+  `ci/common/tools/tool-versions.list` (`SYFT_VERSION`, `GRYPE_VERSION`, `COSIGN_VERSION`,
   `CDXGEN_CBOM_VERSION`, `CYCLONEDX_CLI_VERSION`) and are installed by
-  `ci/install-syft.sh`, `ci/install-grype.sh`, `ci/install-cosign.sh`,
-  `ci/install-cbom.sh` and `ci/install-cyclonedx-cli.sh`
+  `ci/common/tools/install-syft.sh`, `ci/common/tools/install-grype.sh`, `ci/common/tools/install-cosign.sh`,
+  `ci/common/tools/install-cbom.sh` and `ci/common/tools/install-cyclonedx-cli.sh`
   —
   alongside Trivy (the pinned `TRIVY_IMAGE` serving the `iac` job), the
   CBOMkit-theia image (the pinned `CBOMKIT_THEIA_IMAGE` serving the
   `cbom-image` job) and buildah
   (the `docker-build` job). The promotion is image-less too: its tool is the
   release-pinned regctl binary (`REGCTL_VERSION` +
-  `REGCTL_SHA256` in `ci/tool-versions.list`, installed by
-  `ci/install-regctl.sh` into the same pinned Alpine base).
+  `REGCTL_SHA256` in `ci/common/tools/tool-versions.list`, installed by
+  `ci/common/tools/install-regctl.sh` into the same pinned Alpine base).
   The release tarball is taken from the project cache when the job restored
   it (one version-keyed cache entry per tool — a version bump changes the
   key), but the release's published checksums file is fetched fresh on every
   run — never cached — and the tarball is verified against it before use
-  (`cached_release_asset` in `ci/lib.sh`): a failed checksum fetch, or a
+  (`cached_release_asset` in `ci/common/tools/lib.sh`): a failed checksum fetch, or a
   mismatch against a cached tarball, fails closed naming the tool, exactly
   as a failed download does. The cache only removes a re-download, never a
   verification. The exception is cyclonedx-cli, which publishes no
   checksums sidecar: `install-cyclonedx-cli.sh` verifies the download (and
   the cached copy, identically) against the **committed** digest
-  `CYCLONEDX_CLI_SHA256` in `ci/tool-versions.list` — reviewed in-repo with
+  `CYCLONEDX_CLI_SHA256` in `ci/common/tools/tool-versions.list` — reviewed in-repo with
   the version bump, never fetched at runtime.
 - `vexctl` (OpenVEX CLI, mise-pinned `aqua:openvex/vexctl` with release
   checksum verification) authors the statements of `vex/openvex.json` by
@@ -626,8 +630,8 @@ within the run-to-run variance of the same pipeline.
 `.github/workflows/ci.yml` (the caller), `.github/workflows/analysis.yml`
 and `.github/workflows/supply-chain.yml` (the two reusable clusters) are
 the second provider adapter: the same provider-agnostic machinery (the
-`ci/gates/` preparations, the `ci/run-*.sh` execution wrappers, the pinned
-images in `ci/tool-images.env`, the pnpm scripts) scheduled by GitHub
+`ci/common/gates/` preparations, the `ci/common/wrappers/run-*.sh` execution wrappers, the pinned
+images in `ci/common/tools/tool-images.env`, the pnpm scripts) scheduled by GitHub
 Actions as **one run per push**. A workflow file is a hard run boundary on
 GitHub — mirroring the GitLab file organization produced four independent
 runs per push, with seven in-run twins compensating for the boundary. The
@@ -737,7 +741,7 @@ promotion as a caller-level job needing both units.
   `actions/cache` v6 (bumped from v4 after the first run: v4 targets
   Node 20, which the runner deprecates; v6.1.0 targets Node 24 natively).
 - **Every job runs in its pinned image.** Every image reference in the
-  clusters is the literal digest-pinned reference of `ci/tool-images.env`
+  clusters is the literal digest-pinned reference of `ci/common/tools/tool-images.env`
   — GitHub rejects the `env` context in `container.image` (measured at
   the first push, 2026-12-03), so the workflows carry no `env:` image
   block and the wiring suite enforces the single-source parity
@@ -788,7 +792,7 @@ promotion as a caller-level job needing both units.
 - **Contracts travel as data.** GitLab injects a preparation's dotenv
   report natively; GitHub has no equivalent. The preparation's contract
   arrives as the run's cache handoff, the consuming gate job restores it
-  by the exact run key, and the committed loader (`ci/load-contract.sh`)
+  by the exact run key, and the committed loader (`.github/scripts/load-contract.sh`)
   appends its single-line `KEY=VALUE` lines to `$GITHUB_ENV` verbatim —
   never sourced, failing closed naming the missing file or the offending
   line, and carrying no gate policy of its own.
@@ -821,15 +825,15 @@ promotion as a caller-level job needing both units.
   push all succeed with it) — and records the registry-retained digest.
   The digest evidence (`reports/image-digest.txt` and the dotenv contract
   `reports/image.env`) is published even on failure as the one
-  `image-digest` artifact, loaded as data by `ci/load-contract.sh` into
+  `image-digest` artifact, loaded as data by `.github/scripts/load-contract.sh` into
   every image-consuming job. The CBOM, SBOM, matcher and signing
   documents upload under one artifact per producer with `if: always()` —
   a failing gate keeps its evidence (measured live: the matcher's
   blocking exit still published its reports) — and the caller's
   `docker-promote` downloads the wrapper's complete audited evidence set
   by name into `reports/` before the audit runs. The promotion runs in
-  the pinned Alpine base through the runtime fallback (`ci/install-regctl.sh`
-  and `ci/run-docker-promote.sh` chained in one invocation, the workspace
+  the pinned Alpine base through the runtime fallback (`ci/common/tools/install-regctl.sh`
+  and `ci/common/wrappers/run-docker-promote.sh` chained in one invocation, the workspace
   read-only, only `reports/` and the tarball cache mounted read-write
   over it) and publishes the pushed digest either way. Measured on the
   first real run (2026-12-09, push event, every job green): theia hosted
@@ -848,7 +852,7 @@ promotion as a caller-level job needing both units.
   reports), `cosign-pub`, `cosign-bundles` (the four attestation bundles)
   and `pushed-image` (the pushed digest pair). No upload declares a
   retention override, and the classification
-  (`ci/transient-artifacts.list`) is enforced entry for entry by the
+  (`ci/common/transient-artifacts.list`) is enforced entry for entry by the
   wiring suite: the handoffs declare the one-day floor
   (`secrets-contract`, `iac-contract`, `sast-contract`, `sca-contract`,
   `cbom-transport`, `cbom-contract`, `vex-contract`, `sign-contract`,
@@ -898,7 +902,7 @@ place before anything is published (prune-transient-artifacts, design D4):
   The command is the same subcommand the promotion itself verified its
   push with (`regctl artifact get --subject … --filter-artifact-type …`,
   verified against the pinned regctl 0.12.0 release sources). The
-  publication lives in the provider-agnostic `ci/run-docker-promote.sh`,
+  publication lives in the provider-agnostic `ci/common/wrappers/run-docker-promote.sh`,
   so both registries (the GitLab Container Registry and ghcr.io) hold the
   key artifact linked to their promoted digest.
 
@@ -923,7 +927,7 @@ place before anything is published (prune-transient-artifacts, design D4):
   `.github/workflows/analysis.yml` and `.github/workflows/supply-chain.yml`,
   then `pnpm test:py`).
 - **Image digests live in five places.** A digest refresh (see
-  "Refreshing a pinned image digest") updates `ci/tool-images.env` (the
+  "Refreshing a pinned image digest") updates `ci/common/tools/tool-images.env` (the
   single source), the GitLab root `variables:` block, the two cluster
   files' image references (`analysis.yml` and `supply-chain.yml` — their
   job containers and `image-run` inputs; the caller carries none), and
@@ -963,11 +967,11 @@ the TypeScript sources directly and never needs `dist/`.
 
 ### Python gate development
 
-The gate logic under `ci/gates/` is Python, tested with pytest and linted with
+The gate logic under `ci/common/gates/` is Python, tested with pytest and linted with
 ruff (all exact-pinned in `requirements.txt`, alongside the PyYAML the Semgrep
 rule-set filter parses with). The local interpreter is
 mise-pinned to the same 3.13 minor the CI gate jobs run in `PYTHON_IMAGE`
-(`ci/tool-images.env`), and the dev tooling lives in a gitignored project
+(`ci/common/tools/tool-images.env`), and the dev tooling lives in a gitignored project
 virtualenv. Bootstrap it once:
 
 ```sh
@@ -988,21 +992,21 @@ graph, the contract transport, and the unchanged committed wrappers run with
 the same tools the pipeline jobs run:
 
 ```sh
-pnpm ci:local [jobs…]    # GitLab: gitlab-ci-local over .gitlab-ci.yml + ci/templates/
+pnpm ci:local [jobs…]    # GitLab: gitlab-ci-local over .gitlab-ci.yml + ci/gitlab/
 ```
 
 With no argument every job runs; job names select a subset (they are passed
 through to the emulator untouched). The entry is a thin, policy-free
-wrapper (`ci/local-gitlab.sh`): it guards its prerequisites fail-closed —
+wrapper (`ci/gitlab/local-gitlab.sh`): it guards its prerequisites fail-closed —
 the container runtime reachable, the pinned emulator resolvable through
-mise, its emulation image present in `ci/tool-images.env` — naming what is
+mise, its emulation image present in `ci/common/tools/tool-images.env` — naming what is
 missing, then composes the emulator invocation and propagates its exit
 code. A failing emulated job fails the entry. No digest literal appears in
 any wrapper or package script; the emulation image (`LOCAL_REGISTRY_IMAGE`)
 is pinned in the same single file and refreshed by the same
 ["Refreshing a pinned image digest"](#refreshing-a-pinned-image-digest)
 procedure. The git hooks never invoke an emulator: the pre-commit and
-pre-push gates keep running through `ci/gates/local.py`. The GitHub adapter
+pre-push gates keep running through `ci/common/gates/local.py`. The GitHub adapter
 has no local emulator: its structure is enforced by the hermetic wiring
 suite, and its platform facts are proven on real runs.
 
@@ -1011,7 +1015,7 @@ suite, and its platform facts are proven on real runs.
 **Fidelity boundary — what a local run proves and what it does not.** A
 local run exercises the adapter's _structure_: the `needs:` graph, the
 contract transport (dotenv artifacts consumed as data), the unchanged
-committed wrappers (`ci/run-*.sh` byte for byte), and fail-closed behavior.
+committed wrappers (`ci/common/wrappers/run-*.sh` byte for byte), and fail-closed behavior.
 It never proves the platform's measured behavior: the runner's privilege and
 uid accommodations, the file-command permissions, the cache semantics, and
 the job token's real permissions are facts of real provider runs.
@@ -1022,7 +1026,7 @@ pinned `LOCAL_REGISTRY_IMAGE` on `127.0.0.1:5000` under a fixed container
 name, exports `CI_REGISTRY=127.0.0.1:5000` and dummy credentials (composed
 at run time, committed nowhere) into the emulated job environment, stops the
 container when the run ends, and fails closed naming port 5000 if it is
-already in use. The committed `ci/run-docker-build.sh` runs unchanged: the
+already in use. The committed `ci/common/wrappers/run-docker-build.sh` runs unchanged: the
 image is built and staged into the local registry exactly as the job does it
 in CI.
 
@@ -1154,7 +1158,7 @@ handoff.
 
 Local verification commands (executed during the trial; in CI the registry
 credentials are the per-job ephemeral `CI_REGISTRY_USER` /
-`CI_REGISTRY_PASSWORD` GitLab provides, and `ci/run-docker-build.sh` reads them
+`CI_REGISTRY_PASSWORD` GitLab provides, and `ci/common/wrappers/run-docker-build.sh` reads them
 from the environment):
 
 ```sh
@@ -1179,8 +1183,8 @@ docker run --rm --network host --cap-add SYS_ADMIN --cap-add SYS_RESOURCE \
   -e CI_REGISTRY_USER=ci-user \
   -e CI_REGISTRY_PASSWORD="<per-job ephemeral password>" \
   -v "$PWD:/work" -w /work \
-  "$(grep '^BUILDAH_IMAGE=' ci/tool-images.env | cut -d= -f2-)" \
-  ./ci/run-docker-build.sh
+  "$(grep '^BUILDAH_IMAGE=' ci/common/tools/tool-images.env | cut -d= -f2-)" \
+  ./ci/common/wrappers/run-docker-build.sh
 
 # the ground truth: the digest the registry retained for the staged image
 curl -sI --cacert reports/format-trial/tls/registry.crt \
@@ -1218,8 +1222,8 @@ docker run --rm --network host \
   -v "$PWD/reports":/work/reports \
   -v "$PWD/.tarball-cache":/work/.tarball-cache \
   -w /work \
-  "$(grep '^ALPINE_IMAGE=' ci/tool-images.env | cut -d= -f2-)" \
-  sh -c 'ci/install-regctl.sh && ci/run-docker-promote.sh'
+  "$(grep '^ALPINE_IMAGE=' ci/common/tools/tool-images.env | cut -d= -f2-)" \
+  sh -c 'ci/common/tools/install-regctl.sh && ci/common/wrappers/run-docker-promote.sh'
 # Measured (2026-12-09, regctl 0.12.0): the copy preserved the staged digest
 # exactly — the registry retained sha256:<the staged digest> for the commit
 # tag (re-read by the wrapper and confirmed against the registry's
@@ -1254,15 +1258,15 @@ docker run --rm --network host \
   -v "$PWD/reports":/work/reports \
   -v "$PWD/.tarball-cache":/work/.tarball-cache \
   -w /work \
-  "$(grep '^ALPINE_IMAGE=' ci/tool-images.env | cut -d= -f2-)" \
-  sh -c 'ci/install-regctl.sh && ci/run-docker-promote.sh'
+  "$(grep '^ALPINE_IMAGE=' ci/common/tools/tool-images.env | cut -d= -f2-)" \
+  sh -c 'ci/common/tools/install-regctl.sh && ci/common/wrappers/run-docker-promote.sh'
 # exits non-zero: "promote: registry authentication failed for 'localhost:5001'"
 ```
 
 ### Image matcher verification (real scanner)
 
 Executed against the pinned Syft 1.57.2 and Grype 0.122.1 (installed by
-`ci/install-syft.sh` / `ci/install-grype.sh`) and the pinned distroless base
+`ci/common/tools/install-syft.sh` / `ci/common/tools/install-grype.sh`) and the pinned distroless base
 the Dockerfile builds on. The matcher consumes a Syft catalogue of the image
 by digest — never a registry contact — and carries the image blocking
 verdict (`--fail-on` from the shared threshold) with the committed
@@ -1272,10 +1276,10 @@ PURL** — image-level product identifiers do not match:
 ```sh
 # the catalogue and the matcher trial (reports/ is gitignored)
 mkdir -p reports/matcher-trial
-INSTALL_DIR="$PWD/reports/grype-trial" ci/install-syft.sh
-INSTALL_DIR="$PWD/reports/grype-trial" ci/install-grype.sh
+INSTALL_DIR="$PWD/reports/grype-trial" ci/common/tools/install-syft.sh
+INSTALL_DIR="$PWD/reports/grype-trial" ci/common/tools/install-grype.sh
 GRYPE_DB_CACHE_DIR="$PWD/reports/grype-db" PATH="$PWD/reports/grype-trial:$PATH" \
-  ci/grype-db.sh
+  ci/common/wrappers/grype-db.sh
 PATH="$PWD/reports/grype-trial:$PATH" syft -q \
   docker:gcr.io/distroless/nodejs26-debian13@sha256:a84242e747fbb5aaaa0180c273b6f7130ca34b3300082192ef58eea96089eb3c \
   -o syft-json=reports/matcher-trial/sbom.syft.json
@@ -1302,7 +1306,7 @@ findings live in the report, and no promotion job runs.
 
 The SCA gate is one Grype invocation over the repository source (measured on
 the pinned Grype 0.122.1 with a locally prefetched database; the measured
-facts are recorded in the `ci/run-sca.sh` header): the complete reports are
+facts are recorded in the `ci/common/wrappers/run-sca.sh` header): the complete reports are
 written before the blocking exit (`--fail-on` exits 2 on a finding at or
 above the threshold), a finding a committed `not_affected` statement justifies
 stays outside the blocking set (it moves to `ignoredMatches`), and the source
@@ -1321,15 +1325,15 @@ statements. The trial:
 
 ```sh
 # the pinned Grype (checksum-verified install) and the prefetched database
-INSTALL_DIR="$PWD/reports/grype-trial" ci/install-grype.sh
+INSTALL_DIR="$PWD/reports/grype-trial" ci/common/tools/install-grype.sh
 GRYPE_DB_CACHE_DIR="$PWD/reports/grype-db" PATH="$PWD/reports/grype-trial:$PATH" \
-  ci/grype-db.sh
+  ci/common/wrappers/grype-db.sh
 
 # the real gate against this checkout: preparation + wrapper through the
 # local entry — exits 0 with reports/grype-sca.json and reports/grype-sca.sarif
 # written (this repository is clean)
 PATH="$PWD/reports/grype-trial:$PATH" GRYPE_DB_CACHE_DIR="$PWD/reports/grype-db" \
-  VEX_FILE=vex/openvex.json python3 ci/gates/local.py sca
+  VEX_FILE=vex/openvex.json python3 ci/common/gates/local.py sca
 ```
 
 A deliberately vulnerable dependency sample (a `requirements.txt` pinning e.g.
@@ -1342,7 +1346,7 @@ report's `ignoredMatches`.
 ### Refreshing a pinned image digest
 
 Every base image is referenced as `tag@sha256:<digest>`; a bare tag is refused
-by the digest guard (`PYTHONPATH=ci python3 -m gates.check_digests`, the
+by the digest guard (`PYTHONPATH=ci/common python3 -m gates.check_digests`, the
 `check-digests` job). To update a pin:
 
 1. Resolve the new digest:
@@ -1354,7 +1358,7 @@ by the digest guard (`PYTHONPATH=ci python3 -m gates.check_digests`, the
    python:3.13-slim`, then pin the resolved digest — and keep the local
    interpreter on the same 3.13 minor (`mise.toml`).
 2. Update the reference — the two `ARG` pins at the top of the `Dockerfile`
-   (build stage, distroless runtime), the entry in `ci/tool-images.env`
+   (build stage, distroless runtime), the entry in `ci/common/tools/tool-images.env`
    (Trivy — `aquasec/trivy` serves the `iac` job; buildah serves the
    `docker-build` job; Alpine serves
    the `grype-db`, `sca`, supply-chain and promotion jobs; `python:3.13-slim` is
@@ -1364,7 +1368,7 @@ by the digest guard (`PYTHONPATH=ci python3 -m gates.check_digests`, the
    `image:` line in `.gitlab-ci.yml`
    that reuses the Node build image — and commit the change for review.
    Every digest is now declared in five places and they must move
-   together: the pinned file `ci/tool-images.env` (the single source),
+   together: the pinned file `ci/common/tools/tool-images.env` (the single source),
    the GitLab root `variables:` block, the two GitHub cluster files'
    image references (`analysis.yml` and `supply-chain.yml` — their job
    containers and `image-run` inputs; the caller carries none), and the
@@ -1380,9 +1384,9 @@ by the digest guard (`PYTHONPATH=ci python3 -m gates.check_digests`, the
    rebuild-and-GC pattern there would re-open the install-script question
    for that tool too.
    A supply-chain tool version bump is the same kind of reviewable change:
-   bump the version in `ci/tool-versions.list` (`SYFT_VERSION`,
+   bump the version in `ci/common/tools/tool-versions.list` (`SYFT_VERSION`,
    `GRYPE_VERSION`, `COSIGN_VERSION` or `CDXGEN_CBOM_VERSION`; the
-   installers (`ci/install-*.sh`) verify the downloaded artifact against
+   installers (`ci/common/tools/install-*.sh`) verify the downloaded artifact against
    the release's published checksums file at job start — and for
    cyclonedx-cli, `CYCLONEDX_CLI_VERSION` and `CYCLONEDX_CLI_SHA256`
    **together**, since the committed digest is that release's integrity
@@ -1390,7 +1394,7 @@ by the digest guard (`PYTHONPATH=ci python3 -m gates.check_digests`, the
    than the Alpine base ships — the C++ runtime libraries (`libstdc++`,
    `libgcc`) and, for the .NET cyclonedx-cli, ICU (`icu-libs`) — and both
    installers preinstall them from the base's own repository at job start
-   (`ensure_apk_packages` in `ci/lib.sh`; measured on the first run,
+   (`ensure_apk_packages` in `ci/common/tools/lib.sh`; measured on the first run,
    2026-12-02; no-op where no package manager exists, and the
    checksum/digest verification stays fail-closed). regctl is the same
    kind of bump with no sidecar: bump `REGCTL_VERSION` and `REGCTL_SHA256`
@@ -1399,22 +1403,22 @@ by the digest guard (`PYTHONPATH=ci python3 -m gates.check_digests`, the
    `install-regctl.sh` verifies the download and the cached copy against
    it before anything is installed). The binary is static: no runtime
    libraries to preinstall.
-3. Re-run the gates it feeds: `PYTHONPATH=ci python3 -m gates.check_digests`,
+3. Re-run the gates it feeds: `PYTHONPATH=ci/common python3 -m gates.check_digests`,
    `pnpm lint`,
    `pnpm lint:py`, `pnpm typecheck`, `pnpm test`, `pnpm test:py`,
    `pnpm build`, then rebuild the image and
    rerun the scanners without a baseline
-   (`python3 ci/gates/local.py secrets`, `python3 ci/gates/local.py sast`):
+   (`python3 ci/common/gates/local.py secrets`, `python3 ci/common/gates/local.py sast`):
    full history for secrets, whole tree for static analysis. For a Grype
    version bump, re-run **both vulnerability gates** — the SCA source scan
-   (`ci/run-sca.sh` with a prefetched `GRYPE_DB_CACHE_DIR`, trial commands
+   (`ci/common/wrappers/run-sca.sh` with a prefetched `GRYPE_DB_CACHE_DIR`, trial commands
    above) and the matcher pass against a catalogued image — clean on this
    repository, and once on a deliberately vulnerable lockfile and a
    deliberately vulnerable base image, so the verdict path is proven
    against the new scanner version; a fresh database also re-reports the
    base, so re-check `vex/openvex.json` (see below). For a `TRIVY_IMAGE`
    digest bump, rerun the IaC gate inside the new pinned image
-   (`ci/run-iac.sh`) — clean on this repository — and once on a
+   (`ci/common/wrappers/run-iac.sh`) — clean on this repository — and once on a
    deliberately misconfigured Dockerfile. For a buildah bump, re-run the
    build, the matcher and the promotion against the trial registry (the
    commands above): the recorded digest must equal the registry's
@@ -1426,7 +1430,7 @@ by the digest guard (`PYTHONPATH=ci python3 -m gates.check_digests`, the
    the copy must preserve the staged digest, the authentication failure
    must still fail the wrapper closed, and the retained-digest read must
    still equal the staged digest. For a supply-chain tool
-   version bump (`ci/tool-versions.list`), re-run the supply-chain evidence
+   version bump (`ci/common/tools/tool-versions.list`), re-run the supply-chain evidence
    gate against a staged image: the install scripts verify the new release
    checksums, the SBOM (both formats), the OpenVEX, the attestations, the
    signature and the offline verification must all succeed, and a
@@ -1441,9 +1445,9 @@ by the digest guard (`PYTHONPATH=ci python3 -m gates.check_digests`, the
 Local scanner binaries follow the same discipline through `mise.toml`: bump
 the version (and checksum, where the backend supports one), run
 `mise install`, and re-run the hooks. Semgrep rules are refreshed by bumping
-`SEMGREP_RULES_SHA` in `ci/semgrep-rules.list` (the mandatory pin is the
+`SEMGREP_RULES_SHA` in `ci/common/semgrep/semgrep-rules.list` (the mandatory pin is the
 only revision mechanism — the cache key changes with it) and re-running
-`python3 ci/gates/local.py sast` without
+`python3 ci/common/gates/local.py sast` without
 a baseline (whole-tree scan). `vexctl` (OpenVEX authoring for
 `vex/openvex.json`) is mise-pinned through the aqua backend, which verifies
 the GitHub release checksums; the supply-chain job applies and attests these

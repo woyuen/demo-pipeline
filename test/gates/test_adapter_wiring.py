@@ -17,7 +17,7 @@ import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-TRANSIENT_ARTIFACTS = REPO_ROOT / "ci" / "transient-artifacts.list"
+TRANSIENT_ARTIFACTS = REPO_ROOT / "ci/common/transient-artifacts.list"
 TRANSIENT_WINDOW = "1 hour"
 TRANSIENT_CLASS = "transient"
 EVIDENCE_CLASS = "evidence"
@@ -40,7 +40,7 @@ def _classification() -> dict[str, str]:
         assert len(fields) == 3, f"malformed classification line: '{line}'"
         _github_name, gitlab_job, artifact_class = fields
         assert artifact_class in (TRANSIENT_CLASS, EVIDENCE_CLASS), (
-            f"unknown class '{artifact_class}' in ci/transient-artifacts.list"
+            f"unknown class '{artifact_class}' in ci/common/transient-artifacts.list"
         )
         if gitlab_job == "-":
             continue
@@ -67,7 +67,7 @@ def _retention_defects(
         if name not in classes:
             defects.append(
                 f"retention: job '{name}' publishes artifacts but is"
-                " classified in no ci/transient-artifacts.list line"
+                " classified in no ci/common/transient-artifacts.list line"
             )
             continue
         job_class = classes[name]
@@ -92,7 +92,7 @@ def _retention_defects(
     for name, artifact_class in sorted(classes.items()):
         if name not in jobs:
             defects.append(
-                f"retention: ci/transient-artifacts.list classifies job"
+                f"retention: ci/common/transient-artifacts.list classifies job"
                 f" '{name}' which publishes no artifacts in the adapter"
             )
         elif artifact_class == TRANSIENT_CLASS and "artifacts" not in jobs[name]:
@@ -161,7 +161,7 @@ def _adapter() -> tuple[list[str], dict[str, dict]]:
     root = yaml.safe_load((REPO_ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8"))
     stages = list(root.get("stages", []))
     jobs: dict[str, dict] = {}
-    for template in sorted((REPO_ROOT / "ci" / "templates").glob("*.yml")):
+    for template in sorted((REPO_ROOT / "ci" / "gitlab").glob("*.yml")):
         doc = yaml.safe_load(template.read_text(encoding="utf-8")) or {}
         for name, job in doc.items():
             if isinstance(job, dict) and "script" in job:
@@ -215,9 +215,9 @@ def test_no_template_references_the_removed_gates() -> None:
                 assert token not in script, (
                     f"{name}: script references the removed gate '{token}': {script}"
                 )
-    for template in (REPO_ROOT / "ci" / "templates").glob("*.yml"):
+    for template in (REPO_ROOT / "ci" / "gitlab").glob("*.yml"):
         assert "vuln-db" not in template.name
-    assert not (REPO_ROOT / "ci" / "templates" / "vuln-db.yml").exists()
+    assert not (REPO_ROOT / "ci" / "gitlab" / "vuln-db.yml").exists()
 
 
 def test_the_repository_cbom_pass_starts_at_pipeline_start() -> None:
@@ -238,8 +238,8 @@ def test_the_repository_cbom_job_runs_the_pinned_wrapper_on_alpine() -> None:
     _, jobs = _adapter()
     job = jobs["cbom-repo"]
     assert job["image"] == "$ALPINE_IMAGE"
-    assert job["before_script"] == ["ci/install-cbom.sh"]
-    assert job["script"] == ["ci/run-cbom-repo.sh"]
+    assert job["before_script"] == ["ci/common/tools/install-cbom.sh"]
+    assert job["script"] == ["ci/common/wrappers/run-cbom-repo.sh"]
     artifacts = job["artifacts"]
     assert artifacts["when"] == "always"
     assert "reports/cbom.repo.cdx.json" in artifacts["paths"]
@@ -263,7 +263,7 @@ def test_the_image_cbom_job_scans_the_staged_digest_on_the_theia_image() -> None
     assert (job.get("variables") or {}).get("CBOMKIT_THEIA_BIN") == (
         "/app/cbomkit-theia"
     )
-    assert job["script"] == ["ci/run-cbom-image.sh"]
+    assert job["script"] == ["ci/common/wrappers/run-cbom-image.sh"]
     assert "cbomkit-theia" not in " ".join(job["script"])
     artifacts = job["artifacts"]
     assert artifacts["when"] == "always"
@@ -286,7 +286,7 @@ def test_the_cbom_merge_preparation_runs_on_python_and_publishes_the_contract() 
     _, jobs = _adapter()
     job = jobs["cbom-merge-prepare"]
     assert job["image"] == "$PYTHON_IMAGE"
-    assert job["script"] == ["PYTHONPATH=ci python3 -m gates.supply_chain cbom"]
+    assert job["script"] == ["PYTHONPATH=ci/common python3 -m gates.supply_chain cbom"]
     artifacts = job["artifacts"]
     assert artifacts["when"] == "always"
     assert artifacts["reports"]["dotenv"] == "reports/supply-chain-cbom.env"
@@ -316,8 +316,8 @@ def test_the_cbom_merge_execution_runs_on_alpine_with_the_installer() -> None:
     _, jobs = _adapter()
     job = jobs["cbom-merge"]
     assert job["image"] == "$ALPINE_IMAGE"
-    assert job["before_script"] == ["ci/install-cyclonedx-cli.sh"]
-    assert job["script"] == ["ci/run-cbom-merge.sh"]
+    assert job["before_script"] == ["ci/common/tools/install-cyclonedx-cli.sh"]
+    assert job["script"] == ["ci/common/wrappers/run-cbom-merge.sh"]
     artifacts = job["artifacts"]
     assert artifacts["when"] == "always"
     assert "reports/cbom.cdx.json" in artifacts["paths"]
@@ -375,9 +375,9 @@ def _rule_set_cache_defects(jobs: dict[str, dict]) -> list[str]:
         return defects
     entry = matches[0]
     key = entry.get("key")
-    if not isinstance(key, dict) or key.get("files") != ["ci/semgrep-rules.list"]:
+    if not isinstance(key, dict) or key.get("files") != ["ci/common/semgrep/semgrep-rules.list"]:
         defects.append(
-            "the rule-set cache must be keyed on ci/semgrep-rules.list,"
+            "the rule-set cache must be keyed on ci/common/semgrep/semgrep-rules.list,"
             f" found {key!r}"
         )
     if entry.get("policy") != "pull-push":
@@ -405,9 +405,9 @@ def test_a_rule_set_cache_keyed_on_the_wrong_file_is_refused() -> None:
     """The deliberate bad sample: the cache key pointed at another pin
     file fails the check — the entry must change with the rules sha bump."""
     jobs = copy.deepcopy(_adapter()[1])
-    jobs["sast"]["cache"]["key"]["files"] = ["ci/tool-versions.list"]
+    jobs["sast"]["cache"]["key"]["files"] = ["ci/common/tools/tool-versions.list"]
     defects = _rule_set_cache_defects(jobs)
-    assert any("ci/semgrep-rules.list" in defect for defect in defects), defects
+    assert any("ci/common/semgrep/semgrep-rules.list" in defect for defect in defects), defects
 
 
 def _contract_downloader(job: dict) -> set[str]:
@@ -520,8 +520,8 @@ def test_the_promotion_runs_on_the_pinned_alpine_base() -> None:
     _, jobs = _adapter()
     job = jobs["docker-promote"]
     assert job.get("image") == "$ALPINE_IMAGE"
-    assert job.get("before_script") == ["ci/install-regctl.sh"]
-    assert job.get("script") == ["ci/run-docker-promote.sh"]
+    assert job.get("before_script") == ["ci/common/tools/install-regctl.sh"]
+    assert job.get("script") == ["ci/common/wrappers/run-docker-promote.sh"]
 
 
 def test_a_promotion_hosting_drift_is_refused() -> None:
@@ -540,12 +540,12 @@ def test_a_promotion_hosting_drift_is_refused() -> None:
         assert mutated["docker-promote"].get("image") == "$ALPINE_IMAGE"
     with pytest.raises(AssertionError):
         assert mutated["docker-promote"].get("before_script") == [
-            "ci/install-regctl.sh"
+            "ci/common/tools/install-regctl.sh"
         ]
 
 
 def test_root_image_variables_match_the_pinned_file() -> None:
-    """Single source of image identity: every ci/tool-images.env entry is
+    """Single source of image identity: every ci/common/tools/tool-images.env entry is
     declared once in the root variables block with the same value, and the
     root declares no image variable the pinned file does not pin. The
     emulation entries are the documented exception (local-emulation change,
@@ -555,20 +555,20 @@ def test_root_image_variables_match_the_pinned_file() -> None:
     variables = root.get("variables") or {}
     emulation = frozenset({"LOCAL_REGISTRY_IMAGE", "ACT_RUNNER_IMAGE", "ACT_NODE_IMAGE"})
     pinned: dict[str, str] = {}
-    for line in (REPO_ROOT / "ci" / "tool-images.env").read_text(
+    for line in (REPO_ROOT / "ci" / "common" / "tools" / "tool-images.env").read_text(
         encoding="utf-8"
     ).splitlines():
         if not line or line.startswith("#"):
             continue
         name, sep, value = line.partition("=")
-        assert sep, f"malformed entry in ci/tool-images.env: '{line}'"
+        assert sep, f"malformed entry in ci/common/tools/tool-images.env: '{line}'"
         pinned[name] = value
     for name, value in pinned.items():
         if name in emulation:
             continue
         assert variables.get(name) == value, (
             f"the root variables value for {name} does not match the pinned"
-            f" reference in ci/tool-images.env"
+            f" reference in ci/common/tools/tool-images.env"
         )
     extra = sorted(
         name for name in variables if name.endswith("_IMAGE") and name not in pinned
@@ -598,7 +598,7 @@ def test_the_installer_jobs_carry_the_version_scoped_tarball_cache() -> None:
         assert len(tarball) == 1, f"{name}: no tarball cache declared"
         key = tarball[0].get("key") or {}
         assert key.get("prefix") == prefix
-        assert list(key.get("files") or []) == ["ci/tool-versions.list"]
+        assert list(key.get("files") or []) == ["ci/common/tools/tool-versions.list"]
         assert tarball[0].get("policy") == "pull-push"
         # The helper only caches when the variable names the directory: the
         # cache declaration and the variable are one contract.

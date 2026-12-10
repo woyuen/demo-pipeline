@@ -1,10 +1,10 @@
-"""Pytest bootstrap for the gate-logic suite: make ci/gates importable (D7)."""
+"""Pytest bootstrap for the gate-logic suite: make ci/common/gates importable (D7)."""
 
 import os
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ci"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ci" / "common"))
 
 # The supply-chain test trio's shared sandbox vocabulary (design D4 of the
 # degrease change): the digest and registry constants the three files carry

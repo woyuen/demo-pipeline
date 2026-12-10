@@ -8,7 +8,7 @@ Enforced here: the union of the two cluster files is job-for-job the union
 of the four GitLab stage templates (same names, identical commands, the
 same dependency edges), each job declared once; the composites are
 policy-free and referenced only by their in-repo paths; every image
-reference is the identical pinned entry of ci/tool-images.env; least
+reference is the identical pinned entry of ci/common/tools/tool-images.env; least
 privilege including the caller-level promotion; the prefetch declared
 once with its per-run cache handoff; every gate contract and the database
 transport riding per-run cache entries with exact run-naming keys (no
@@ -31,14 +31,14 @@ CLUSTERS = (
     REPO_ROOT / ".github" / "workflows" / "supply-chain.yml",
 )
 TEMPLATES = tuple(
-    REPO_ROOT / "ci" / "templates" / f"{stage}.yml"
+    REPO_ROOT / "ci" / "gitlab" / f"{stage}.yml"
     for stage in ("check", "build", "package", "secure")
 )
 COMPOSITES = {
     name: REPO_ROOT / ".github" / "actions" / name / "action.yml"
     for name in ("node-setup", "image-run", "publish", "fetch")
 }
-CLASSIFICATION = REPO_ROOT / "ci" / "transient-artifacts.list"
+CLASSIFICATION = REPO_ROOT / "ci/common/transient-artifacts.list"
 
 TRANSIENT_CLASS = "transient"
 EVIDENCE_CLASS = "evidence"
@@ -126,7 +126,7 @@ EVIDENCE_UPLOADS = {
 
 # The promotion (the caller's docker-promote job) downloads this complete
 # set by name into reports/ — the wrapper's audited evidence set: every
-# file ci/run-docker-promote.sh audits. The CBOM scan passes' own
+# file ci/common/wrappers/run-docker-promote.sh audits. The CBOM scan passes' own
 # documents (cbom-repo, cbom-image) are inputs of the merge chain, not of
 # the promotion's audit.
 PROMOTION_DOWNLOADS = frozenset(EVIDENCE_UPLOADS) - {
@@ -206,7 +206,7 @@ def _call_scripts(job: dict) -> list[str]:
     for step in _steps(job):
         uses = _uses(step)
         run = _run(step)
-        if run.startswith("ci/load-contract.sh"):
+        if run.startswith(".github/scripts/load-contract.sh"):
             continue
         if uses.startswith("./.github/actions/image-run"):
             script = str((step.get("with") or {}).get("script") or "")
@@ -225,7 +225,7 @@ def _template_scripts(job: dict) -> list[str]:
 
 def _pinned_images() -> dict[str, str]:
     entries = {}
-    for line in (REPO_ROOT / "ci" / "tool-images.env").read_text(
+    for line in (REPO_ROOT / "ci" / "common" / "tools" / "tool-images.env").read_text(
         encoding="utf-8"
     ).splitlines():
         name, _, value = line.partition("=")
@@ -560,7 +560,7 @@ def _classification_defects(workflows: list[dict]) -> list[str]:
                     if name not in {identity for identity, _ in classes}:
                         defects.append(
                             f"job '{job_name}' uploads '{name}', classified"
-                            " in no ci/transient-artifacts.list line"
+                            " in no ci/common/transient-artifacts.list line"
                         )
                         continue
                     artifact_class = next(
@@ -622,7 +622,7 @@ def _promotion_defects(caller: dict) -> list[str]:
     if extras:
         defects.append(f"promotion downloads non-evidence artifacts: {extras}")
     scripts = " ".join(_call_scripts(promote))
-    if "ci/run-docker-promote.sh" not in scripts:
+    if "ci/common/wrappers/run-docker-promote.sh" not in scripts:
         defects.append("the promotion does not run the committed audit wrapper")
     return defects
 
@@ -671,7 +671,7 @@ def _sast_cache_defects(workflows: list[dict]) -> list[str]:
         step
         for step in _steps(sast)
         if _uses(step).startswith("actions/cache@")
-        and "ci/semgrep-rules.list" in str((step.get("with") or {}).get("key") or "")
+        and "ci/common/semgrep/semgrep-rules.list" in str((step.get("with") or {}).get("key") or "")
     ]
     if not entries:
         defects.append("the sast job declares no rule-set cache keyed on the pin")

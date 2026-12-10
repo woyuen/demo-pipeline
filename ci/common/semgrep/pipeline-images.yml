@@ -1,0 +1,41 @@
+# Repository-owned Semgrep rules for the CI adapters. Wired into the SAST
+# preparation as a second --config (ci/common/gates/sast.py), so the same scan (hook
+# and CI) enforces them. They are YAML-targeted; the scan reaches only YAML
+# sources by virtue of `languages: [yaml]`.
+
+rules:
+  # Every image reference either adapter declares must be an immutable
+  # identity: tag@sha256. A variable reference is accepted because a pinned
+  # block carries the digest: the GitLab root `variables:` block ($VAR), the
+  # GitHub workflow-level `env:` block (${{ env.VAR }}). A bare or floating
+  # tag — inline in an `image:`, a job `container:`, or a runtime invocation
+  # inside a run step — is rejected.
+  - id: gitlab-ci-image-tag-digest
+    languages: [yaml]
+    message: >-
+      Every pipeline image reference must be pinned as tag@sha256 (a bare or
+      floating tag is rejected): the GitLab adapter's `image:` lines, the
+      GitHub workflow's job `container:` images, and the images it invokes
+      through the container runtime. Reference a variable that holds the
+      pinned digest, or pin the literal directly.
+    severity: ERROR
+    metadata:
+      category: security
+      technology: [gitlab-ci, github-actions]
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern-either:
+                  - pattern: "image: $VAL"
+                  - pattern: |
+                      image:
+                        name: $VAL
+                  - pattern: "container: $VAL"
+              - metavariable-regex:
+                  metavariable: $VAL
+                  regex: '^(?!\$)"?[^"\s]+"?(?<!@sha256:[0-9a-f]{64})$'
+          - patterns:
+              - pattern: "run: $SCRIPT"
+              - metavariable-regex:
+                  metavariable: $SCRIPT
+                  regex: '(?s)docker\s+(?:run|create)\b.*?(?<![@\w$"])[A-Za-z0-9._/-]+:[A-Za-z0-9._-]+(?![\w@-])(?:\s|\\)*sh\s+-c'

@@ -132,12 +132,13 @@ def _write_docs(root: Path, grype_record: dict) -> None:
 @pytest.fixture
 def sandbox(tmp_path: Path) -> Path:
     root = tmp_path / "repo"
-    (root / "ci" / "gates").mkdir(parents=True)
+    (root / "ci" / "common" / "gates").mkdir(parents=True)
+    (root / "ci" / "common" / "wrappers").mkdir(parents=True)
     (root / "bin").mkdir()
     (root / "tmpdir").mkdir()
     for module in _GATE_MODULES:
-        shutil.copy2(REPO_ROOT / "ci" / "gates" / module, root / "ci" / "gates" / module)
-    shutil.copy2(REPO_ROOT / "ci" / "run-sign.sh", root / "ci" / "run-sign.sh")
+        shutil.copy2(REPO_ROOT / "ci" / "common" / "gates" / module, root / "ci" / "common" / "gates" / module)
+    shutil.copy2(REPO_ROOT / "ci" / "common" / "wrappers" / "run-sign.sh", root / "ci" / "common" / "wrappers" / "run-sign.sh")
     (root / "vex").mkdir()
     (root / "vex" / "openvex.json").write_text(_VEX_STATEMENT, encoding="utf-8")
     _write_docs(root, {"matches": [], "ignoredMatches": []})
@@ -152,7 +153,7 @@ def _gate_env(sandbox: Path, **extra: str) -> dict[str, str]:
     env = supply_chain_env(sandbox, sandbox / "cosign.log")
     env.update(
         {
-            "PYTHONPATH": str(sandbox / "ci"),
+            "PYTHONPATH": str(sandbox / "ci" / "common"),
             "TMPDIR": str(sandbox / "tmpdir"),
             "VEX_FILE": str(sandbox / "vex" / "openvex.json"),
         }
@@ -169,7 +170,7 @@ def _run_wrapper(sandbox: Path, **env_extra: str) -> subprocess.CompletedProcess
     env.update(contract)
     env.update(env_extra)
     return subprocess.run(
-        [str(sandbox / "ci" / "run-sign.sh")],
+        [str(sandbox / "ci" / "common" / "wrappers" / "run-sign.sh")],
         env=env,
         cwd=sandbox,
         capture_output=True,
@@ -461,7 +462,7 @@ def test_driver_needs_cosign_on_path(sandbox: Path) -> None:
     env.update(contract)
     env["PATH"] = "/usr/bin:/bin"
     result = subprocess.run(
-        [str(sandbox / "ci" / "run-sign.sh")],
+        [str(sandbox / "ci" / "common" / "wrappers" / "run-sign.sh")],
         env=env,
         cwd=sandbox,
         capture_output=True,
@@ -499,7 +500,7 @@ def test_private_key_appears_in_no_log_or_artifact(sandbox: Path) -> None:
 def _secure_job_block(job: str) -> str:
     """The job block from any template (the promotion's dependencies span
     check.yml/build.yml/secure.yml)."""
-    for template in sorted((REPO_ROOT / "ci" / "templates").glob("*.yml")):
+    for template in sorted((REPO_ROOT / "ci" / "gitlab").glob("*.yml")):
         lines = template.read_text(encoding="utf-8").splitlines()
         start = next(
             (i for i, line in enumerate(lines) if line.startswith(f"{job}:")),
@@ -516,7 +517,7 @@ def _secure_job_block(job: str) -> str:
             len(lines),
         )
         return "\n".join(lines[start:end])
-    raise AssertionError(f"no job block found for '{job}' in ci/templates/")
+    raise AssertionError(f"no job block found for '{job}' in ci/gitlab/")
 
 
 def _inline_or_block_list(block: str, key: str) -> list[str]:
