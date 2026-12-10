@@ -44,6 +44,15 @@ secrets:
   image:
     name: $KINGFISHER_IMAGE
     entrypoint: [""]
+  # The isolation declaration (design D1 of harden-pipeline-isolation):
+  # the job container runs on the dedicated network-isolated runner — the
+  # runner's config.toml carries network_mode = "none", and its helper
+  # container performs the checkout, so only the job script's network is
+  # disabled. The scan is offline by construction (live validation
+  # disabled). The pinned local emulator cannot reproduce a runner's
+  # network mode: the local run keeps its network, and the platform run is
+  # the behavioral proof (the local-fidelity note in the README).
+  tags: [network-isolated]
   needs: [secrets-prepare]
   dependencies: [secrets-prepare]
   script:
@@ -63,6 +72,20 @@ check-digests:
   needs: []
   script:
     - PYTHONPATH=ci/common python3 -m gates.check_digests
+
+# The adapter governance gate (design D2 of harden-pipeline-isolation): the
+# GitHub adapter executes only the committed action allowlist's references
+# at their pinned identities and only the exact per-job token grants the
+# grants map names — the same validation and the same committed data files
+# the GitHub analysis cluster's twin job runs, so the two adapters fail
+# identically. Runs on the pinned Python image, no Node install; the local
+# hook entry (gates.local) chains the same validation into the commit.
+governance:
+  stage: check
+  image: $PYTHON_IMAGE
+  needs: []
+  script:
+    - PYTHONPATH=ci/common python3 -m gates.adapter_governance
 
 # Grype vulnerability-database prefetch for the supply-chain gate (design
 # D6): downloads the Grype vulnerability database once per 24-hour window
@@ -106,9 +129,17 @@ grype-db:
   # change): the dotenv the sca-prepare and supply-chain-vex-prepare jobs
   # validate instead of the database bytes. It is transient
   # (prune-transient-artifacts, design D2): it crosses one job boundary
-  # and expires one hour after upload.
+  # and expires one hour after upload. The file also rides the paths
+  # bundle — the platform delivers a dotenv report's file to the
+  # downloading jobs, and the two consuming preparations read the file
+  # fail-closed — while the pinned local emulator injects the dotenv's
+  # variables but materializes no report file (measured 2026-12-10,
+  # gitlab-ci-local 4.77.1): the paths entry is what closes the local
+  # emulation.
   artifacts:
     expire_in: 1 hour
+    paths:
+      - reports/grype-db-ok.env
     reports:
       dotenv: reports/grype-db-ok.env
 
@@ -142,6 +173,14 @@ iac:
   image:
     name: $TRIVY_IMAGE
     entrypoint: [""]
+  # The isolation declaration (design D1 of harden-pipeline-isolation):
+  # the job container runs on the dedicated network-isolated runner (the
+  # runner's config.toml carries network_mode = "none"): the scan consumes
+  # the checkout and the bundled checks, no database, so its network is
+  # disabled. The pinned local emulator cannot reproduce a runner's
+  # network mode: the local run keeps its network, and the platform run is
+  # the behavioral proof (the local-fidelity note in the README).
+  tags: [network-isolated]
   needs: [iac-prepare]
   dependencies: [iac-prepare]
   script:

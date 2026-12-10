@@ -18,15 +18,17 @@
 # artifact upload. A restore miss fails closed through the preparation's
 # own contract validation (the loader names the missing file).
 #
-# Least privilege: contents: read at workflow level, no other scope, no
-# repository secret. Every action is pinned by full commit SHA.
+# Least privilege: the workflow-level default is the empty map (nothing
+# inherited — every job declares its exact grant from the committed grants
+# map, ci/common/gates/job-grants.map, enforced by the governance gate), no
+# repository secret. Every action is a committed allowlist entry at its
+# pinned identity (ci/common/gates/action-allowlist.list).
 name: analysis
 
 on:
   workflow_call:
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   # Biome format verification plus lint, through the pinned command surface.
@@ -36,6 +38,8 @@ jobs:
   # that lockfile.
   lint:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     container: node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -58,6 +62,8 @@ jobs:
   # cache handoff (design D5).
   secrets-prepare:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     container: python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
     env:
       BASELINE_COMMIT: ${{ github.event.pull_request.base.sha }}
@@ -94,6 +100,8 @@ jobs:
   # into the container by name.
   secrets:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     needs: [secrets-prepare]
     steps:
       # Measured amendment (runs of 2026-12-04): the platform's diff base
@@ -117,6 +125,10 @@ jobs:
           script: ci/common/wrappers/run-secrets.sh
           mounts: reports
           open-mounts: reports
+          # The isolation (design D1 of harden-pipeline-isolation): the
+          # scan is offline by construction — live validation disabled —
+          # so its invocation has no network.
+          network: none
           envs: SECRETS_SCAN_ARGS SECRETS_BLOCKING
       - name: Publish the SARIF evidence
         if: always()
@@ -130,6 +142,8 @@ jobs:
   # Python gate runs on the pinned Python image, no Node install.
   check-digests:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     container: python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -137,6 +151,26 @@ jobs:
           persist-credentials: false
       - name: Validate the pinned image identities
         run: PYTHONPATH=ci/common python3 -m gates.check_digests
+
+  # The adapter governance gate (design D2 of harden-pipeline-isolation):
+  # every action reference and token grant this adapter executes is a
+  # committed allowlist entry (ci/common/gates/action-allowlist.list) and an
+  # exact per-job grant (ci/common/gates/job-grants.map) — the same
+  # validation and the same committed data files the GitLab check-stage twin
+  # runs, so the two adapters fail identically. Runs on the pinned Python
+  # image, no Node install; the local hook entry (gates.local) chains the
+  # same validation into the commit.
+  governance:
+    runs-on: ubuntu-24.04
+    container: python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Validate the adapter's authorized actions and token grants
+        run: PYTHONPATH=ci/common python3 -m gates.adapter_governance
 
   # IaC preparation (the check template's design D1): validates the
   # committed ignore file and the blocking severities, and writes the
@@ -146,6 +180,8 @@ jobs:
   # per-run cache handoff (design D5).
   iac-prepare:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     container: python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -167,14 +203,21 @@ jobs:
   # preparation's contract, loaded as data by .github/scripts/load-contract.sh (design
   # D4). Runs after the preparation job (needs guarantees ordering), uses
   # bundled checks (no database, no cache), and blocks on CRITICAL/HIGH
-  # findings that no ignore-file entry covers. The image's ENTRYPOINT is
-  # `trivy` — cleared so the script runs in sh. Produces
+  # findings that no ignore-file entry covers. Produces
   # reports/trivy-iac.sarif, kept even on failure.
+  #
+  # Converted from the container-job form to the runtime-invocation form —
+  # the proven fallback shape on this adapter (single-run adapter design
+  # D3) — so the scan is network-isolated (design D1 of
+  # harden-pipeline-isolation): Trivy's bundled checks need no database and
+  # the scan consumes the checkout, so its invocation runs with no network.
+  # The image's ENTRYPOINT is `trivy` — the composite clears it so the
+  # script runs in sh. The conversion is a measured platform fact re-proven
+  # on the change's first run.
   iac:
     runs-on: ubuntu-24.04
-    container:
-      image: aquasec/trivy:0.76.2@sha256:6fa071ef8daa2e58b90cbf1710bedca91adbb3bf98693533226f442035b836a6
-      options: --entrypoint ""
+    permissions:
+      contents: read
     needs: [iac-prepare]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -186,8 +229,14 @@ jobs:
           name: iac-contract
       - name: Load the preparation's contract as data
         run: .github/scripts/load-contract.sh reports/iac.env
-      - name: Trivy configuration scan
-        run: ci/common/wrappers/run-iac.sh
+      - name: Trivy configuration scan in the pinned image
+        uses: ./.github/actions/image-run
+        with:
+          image: aquasec/trivy:0.76.2@sha256:6fa071ef8daa2e58b90cbf1710bedca91adbb3bf98693533226f442035b836a6
+          script: ci/common/wrappers/run-iac.sh
+          mounts: reports
+          network: none
+          envs: IAC_VERDICT_ARGS IAC_SARIF_ARGS
       - name: Publish the SARIF evidence
         if: always()
         uses: ./.github/actions/publish
@@ -199,6 +248,8 @@ jobs:
   # Node setup is the composite (the GitLab .node template's twin).
   build:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     container: node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -214,6 +265,8 @@ jobs:
   # setup as the build job.
   test:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     container: node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -232,6 +285,8 @@ jobs:
   # requirements.txt.
   gate-logic:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     container: python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -249,6 +304,8 @@ jobs:
   # The contract travels as the per-run cache handoff (design D5).
   sast-prepare:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     container: python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
     env:
       BASELINE_COMMIT: ${{ github.event.pull_request.base.sha }}
@@ -279,8 +336,15 @@ jobs:
   # container runtime with the workspace mounted read-only and only the
   # writable directories mounted read-write over it: the report directory
   # (opened 0777 for the image's own user) and the rule-set cache. The
-  # contract variables and the PyYAML tracking pin (a package, not an
-  # image: no digest) are passed into the container by name.
+  # PyYAML tracking pin (a package, not an image: no digest) is passed
+  # into the provision container by name.
+  #
+  # The invocation is split in two (design D1 of harden-pipeline-isolation):
+  # a networked provision step — the PyYAML install and the rule-set build,
+  # the fetch the scan must not carry — and the isolated scan step, whose
+  # `--network none` leaves the scan (the local rules.json and the
+  # checkout) with no egress. The builder short-circuits on the complete
+  # entry the provision step wrote, so the isolated scan needs no PyYAML.
   #
   # Measured amendment (first real run, 2026-12-04): the full-history
   # checkout is what makes semgrep's own baseline handling work; and
@@ -296,6 +360,8 @@ jobs:
   # rules.json).
   sast:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     needs: [sast-prepare]
     env:
       PYYAML_VERSION: "6.0.3-r0"
@@ -319,14 +385,30 @@ jobs:
           name: sast-contract
       - name: Load the preparation's contract as data
         run: .github/scripts/load-contract.sh reports/sast.env
+      # The provision step (design D1 of harden-pipeline-isolation): the
+      # PyYAML install (the image's own package manager, a tracking pin)
+      # and the rule-set build — the fetch the scan must not carry — run
+      # networked, writing into the mounted rule-set cache.
+      - name: Provision the PyYAML install and the rule set in the pinned image
+        uses: ./.github/actions/image-run
+        with:
+          image: semgrep/semgrep:1.187.0@sha256:0c8dfa7aa1ca8c50233ec9110e8cd88d139dedd603d56507493f74c6f4b3e062
+          script: apk add --no-cache "py3-yaml=${PYYAML_VERSION}" && ci/common/semgrep/semgrep-rules.sh
+          mounts: .semgrep-cache
+          envs: PYYAML_VERSION
+      # The isolated scan (design D1 of harden-pipeline-isolation): the
+      # rule set is complete (the builder short-circuits on the entry the
+      # provision step wrote), so the scan needs no network — Semgrep runs
+      # over the local rules.json and the checkout with `--network none`.
       - name: Semgrep SAST in the pinned image
         uses: ./.github/actions/image-run
         with:
           image: semgrep/semgrep:1.187.0@sha256:0c8dfa7aa1ca8c50233ec9110e8cd88d139dedd603d56507493f74c6f4b3e062
-          script: apk add --no-cache "py3-yaml=${PYYAML_VERSION}" && ci/common/wrappers/run-sast.sh
+          script: ci/common/wrappers/run-sast.sh
           mounts: reports .semgrep-cache
           open-mounts: reports
-          envs: SAST_SCAN_ARGS SAST_BLOCKING PYYAML_VERSION
+          network: none
+          envs: SAST_SCAN_ARGS SAST_BLOCKING
       - name: Publish the SARIF evidence
         if: always()
         uses: ./.github/actions/publish

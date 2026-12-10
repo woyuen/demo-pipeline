@@ -126,6 +126,13 @@ def sandbox(tmp_path: Path) -> Path:
     apk = root / "bin" / "apk"
     apk.write_text(_APK_STUB, encoding="utf-8")
     apk.chmod(0o755)
+    # The fixture libraries the runtime-library staging searches: the C++
+    # runtime and ICU, the shared libraries the caxa-packaged cdxgen alias
+    # and the cyclonedx-cli musl binary dynamically link.
+    lib = root / "lib"
+    lib.mkdir()
+    for name in ("libstdc++.so.6", "libgcc_s.so.1", "libicuuc.so.76"):
+        (lib / name).write_text("lib\n", encoding="utf-8")
     return root
 
 
@@ -134,6 +141,10 @@ def _base_env(sandbox: Path) -> dict[str, str]:
         "PATH": f"{sandbox / 'bin'}{os.pathsep}/usr/bin:/bin",
         "FAKE_NOW": str(_NOW),
         "APK_STUB_LOG": str(sandbox / "apk.log"),
+        # The runtime-library staging (design D1 of harden-pipeline-
+        # isolation) searches the base's library paths; the sandbox stages
+        # fixture libraries there instead (the seam the helper honors).
+        "RUNTIME_LIB_DIRS": str(sandbox / "lib"),
     }
 
 
@@ -399,6 +410,33 @@ def test_cbom_installer_preinstalls_the_cxx_runtime(
     assert "add --no-cache libstdc++ libgcc" in log, log
 
 
+def test_cbom_installer_stages_the_runtime_libraries_beside_the_binary(
+    sandbox: Path, release: Path
+) -> None:
+    """The isolated scan invocations (design D1 of harden-pipeline-
+    isolation) run the binary in a fresh container whose /usr/local/bin is
+    the mounted bin directory: the installer stages the runtime libraries
+    beside the binary, so they travel with it (LD_LIBRARY_PATH)."""
+    result = _run_install(sandbox, "cbom")
+    assert result.returncode == 0, result.stderr
+    staged = {p.name for p in (sandbox / "usr-local").iterdir()}
+    assert {"libstdc++.so.6", "libgcc_s.so.1"} <= staged, staged
+
+
+def test_cbom_installer_fails_closed_when_no_runtime_library_matches(
+    sandbox: Path, release: Path
+) -> None:
+    """The bad sample: the staging searches the configured library paths
+    and finds nothing — the binary cannot run without the libraries, so
+    the installer fails closed and installs nothing."""
+    sandbox_run = _run_install(
+        sandbox, "cbom", RUNTIME_LIB_DIRS=str(sandbox / "empty")
+    )
+    assert sandbox_run.returncode != 0
+    assert "no runtime library matched" in sandbox_run.stdout + sandbox_run.stderr
+    assert not (sandbox / "usr-local" / "cbom").exists()
+
+
 def test_cbom_installer_fails_closed_when_the_runtime_preinstall_fails(
     sandbox: Path, release: Path
 ) -> None:
@@ -605,6 +643,19 @@ def test_committed_digest_installer_preinstalls_icu(
     assert result.returncode == 0, result.stderr
     log = (sandbox / "apk.log").read_text(encoding="utf-8")
     assert "add --no-cache icu-libs" in log, log
+
+
+def test_committed_digest_installer_stages_the_runtime_libraries(
+    sandbox: Path, cli_release: Path
+) -> None:
+    """The isolated validation invocation (design D1 of harden-pipeline-
+    isolation) runs the binary in a fresh container whose /usr/local/bin is
+    the mounted bin directory: the installer stages the C++ runtime and ICU
+    libraries beside the binary (LD_LIBRARY_PATH)."""
+    result = _run_install(sandbox, "cyclonedx-cli")
+    assert result.returncode == 0, result.stderr
+    staged = {p.name for p in (sandbox / "usr-local").iterdir()}
+    assert {"libstdc++.so.6", "libgcc_s.so.1", "libicuuc.so.76"} <= staged, staged
 
 
 # --- committed-digest installer (regctl) ---------------------------------------

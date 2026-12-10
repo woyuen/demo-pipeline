@@ -35,7 +35,20 @@ The set classification, committed as data (per provider, asserted by the wiring 
 | grype-db, docker-build, sbom, cbom-image, sign, docker-promote | no — networked by design | excluded, documented |
 
 - **GitHub:** the invocation composite gains a `network` input; the scan invocation passes the isolation flag (`--network none`) to the inner container. The five installer-chained invocations split into two steps: a networked provision step (the installer, writing into the mounted bin/cache directories — warm after the first run of a version) and the isolated scan step. The configuration-scan job converts from the job-container form to the runtime-invocation form (the proven fallback shape on this adapter) so its scan can be isolated; the conversion is a measured platform fact re-proven on the change's first run.
-- **GitLab:** the two clean job containers (secrets, iac) declare the job container's network isolation — the runner's helper container performs the checkout, so only the job script's network is disabled. Support in the pinned local emulator is a measured fact with a contingency: the declaration stays either way and the suites assert it; the platform run is the behavioral proof.
+- **GitLab:** the two clean job containers (secrets, iac) declare their
+  isolation with the dedicated runner tag `network-isolated` — the runner
+  assigned to that tag carries `network_mode = "none"` in its
+  `config.toml`, and the runner's helper container performs the checkout,
+  so only the job script's network is disabled. GitLab's Docker executor
+  has no per-job YAML network mode (`network_mode` is a runner
+  configuration, global to a runner), so the tag is the per-job
+  declaration that scopes a runner configuration to exactly these jobs;
+  the runner registration is the documented operator action. Support in
+  the pinned local emulator is a measured fact (measured 2026-12-10: the
+  emulator has no per-job network mode and ignores the tags — the local
+  run keeps its network), and the contingency holds: the declaration
+  stands, the suites assert it, the local-fidelity documentation says so,
+  and the platform run is the behavioral proof.
 - **Residual:** GitLab's five installer-chained pinned-Alpine job containers (sast's `apk` install, sca, vex, cbom-repo, cbom-merge) cannot split provision from scan inside one container; they are the committed residual set with that reason — recorded beside the isolated set, asserted by the suites, never silent.
 
 ### D2: The adapter governance gate (actions + token posture)

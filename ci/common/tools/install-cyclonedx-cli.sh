@@ -47,6 +47,13 @@ trap 'rm -rf "$tmp"' EXIT
 # of the degrease change).
 from=$(committed_release_asset cyclonedx-cli "$base/$asset" "$digest" "$tmp") || exit 1
 
+# The C++ runtime and ICU libraries the .NET binary dynamically link are
+# staged beside it — before the binary installs, so a failed staging
+# installs nothing: the isolated validation invocation (design D1 of
+# harden-pipeline-isolation) runs the binary in a fresh container whose
+# /usr/local/bin is the mounted bin directory, reached over
+# LD_LIBRARY_PATH.
+stage_runtime_libs "$install_dir" 'libstdc++.so*' 'libgcc_s.so*' 'libicu*.so*' || exit 1
 mkdir -p "$install_dir"
 cp "$from" "$install_dir/cyclonedx"
 chmod 0755 "$install_dir/cyclonedx"

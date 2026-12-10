@@ -1,0 +1,43 @@
+# The committed per-job token grants (design D2 of
+# harden-pipeline-isolation): the single source for the GitHub adapter's
+# token posture — nothing is inherited. Every workflow's workflow-level
+# permissions are the empty map, and every job (and reusable-workflow call)
+# declares exactly the scopes this file names for it. A job with no
+# permissions block, or a grant outside its entry, fails the adapter
+# governance gate (gates.adapter_governance), naming the job. Adding a job
+# is an explicit, reviewable change to this file. Format: one
+# `job = scope:access,scope:access` entry per line; comments with `#`.
+# The registry writers (docker-build, supply-chain-sign, docker-promote,
+# the supply-chain call) carry packages: write; the staged-image pullers
+# (cbom-image, supply-chain-sbom) packages: read; the transient-artifact
+# prune carries the artifact-management scope actions: write; everything
+# else is checkout-only contents: read.
+lint = contents:read
+secrets-prepare = contents:read
+secrets = contents:read
+check-digests = contents:read
+governance = contents:read
+iac-prepare = contents:read
+iac = contents:read
+build = contents:read
+test = contents:read
+gate-logic = contents:read
+sast-prepare = contents:read
+sast = contents:read
+grype-db = contents:read
+docker-build = contents:read,packages:write
+sca-prepare = contents:read
+sca = contents:read
+cbom-repo = contents:read
+cbom-image = contents:read,packages:read
+cbom-merge-prepare = contents:read
+cbom-merge = contents:read
+supply-chain-sbom = contents:read,packages:read
+supply-chain-vex-prepare = contents:read
+supply-chain-vex = contents:read
+supply-chain-sign-prepare = contents:read
+supply-chain-sign = contents:read,packages:write
+analysis = contents:read
+supply-chain = contents:read,packages:write
+docker-promote = contents:read,packages:write
+prune-transients = contents:read,actions:write

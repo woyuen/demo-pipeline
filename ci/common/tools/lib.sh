@@ -69,6 +69,43 @@ ensure_apk_packages() {
   fi
 }
 
+# stage_runtime_libs INSTALL_DIR PATTERN...
+# Stages the shared libraries the release binaries dynamically link (the
+# ones ensure_apk_packages preinstalled) from the base's library paths
+# into INSTALL_DIR, beside the binary. The isolated scan invocations (design
+# D1 of the harden-pipeline-isolation change) run the binary in a fresh
+# container where INSTALL_DIR is the mounted bin directory, so the runtime
+# libraries must travel with the binary; the consumer passes
+# LD_LIBRARY_PATH=/usr/local/bin. A no-op where no package manager exists
+# (the hermetic test sandboxes, any non-Alpine host carrying the libraries
+# another way); a failed copy or an unmatched pattern fails closed, naming
+# it — the binary cannot run without the libraries. The searched library
+# paths are RUNTIME_LIB_DIRS (default "/lib /usr/lib") — the seam the
+# hermetic tests use to stage fixture libraries.
+stage_runtime_libs() {
+  _dest=$1
+  shift
+  if ! command -v apk >/dev/null 2>&1; then
+    return 0
+  fi
+  _dirs=${RUNTIME_LIB_DIRS:-"/lib /usr/lib"}
+  _matched=0
+  for _dir in $_dirs; do
+    for _pattern in "$@"; do
+      for _lib in "$_dir"/$_pattern; do
+        [ -e "$_lib" ] || continue
+        mkdir -p "$_dest"
+        cp -L "$_lib" "$_dest/" || return 1
+        _matched=1
+      done
+    done
+  done
+  if [ "$_matched" -ne 1 ]; then
+    echo "stage_runtime_libs: no runtime library matched: $*" >&2
+    return 1
+  fi
+}
+
 # tool_digest NAME
 # Reads NAME_SHA256 (for example CYCLONEDX_CLI_SHA256) from
 # ci/common/tools/tool-versions.list and prints the committed digest. This is the

@@ -30,6 +30,7 @@ _GATES = (
     "iac",
     "docker-build",
     "docker-promote",
+    "governance",
 )
 
 # The gate table (design D4 of the degrease change): one runner per gate,
@@ -138,9 +139,18 @@ def _run_docker_promote(repo_root: Path, env: dict[str, str]) -> int:
     return result.returncode
 
 
+def _run_governance(repo_root: Path, env: dict[str, str]) -> int:
+    # The adapter governance gate (design D2 of harden-pipeline-isolation):
+    # the same validation over the same committed data files the pipeline's
+    # check-stage twins run; the verdict is the gate's own exit code.
+    from gates import adapter_governance
+
+    return adapter_governance.main()
+
+
 def _runners(rest: list[str]) -> Runners:
     """The table for one invocation: the two hook entries carry the
-    invocation's remaining arguments; the other four take none."""
+    invocation's remaining arguments; the other five take none."""
     return {
         "sast": lambda repo_root, env: _run_sast(repo_root, rest, env),
         "secrets": lambda repo_root, env: _run_secrets(repo_root, rest, env),
@@ -148,6 +158,7 @@ def _runners(rest: list[str]) -> Runners:
         "iac": _run_iac,
         "docker-build": _run_docker_build,
         "docker-promote": _run_docker_promote,
+        "governance": _run_governance,
     }
 
 

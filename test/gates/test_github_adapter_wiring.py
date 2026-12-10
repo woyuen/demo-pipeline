@@ -26,6 +26,7 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CALLER = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+DEFAULT_BRANCH = "main"
 CLUSTERS = (
     REPO_ROOT / ".github" / "workflows" / "analysis.yml",
     REPO_ROOT / ".github" / "workflows" / "supply-chain.yml",
@@ -135,18 +136,15 @@ PROMOTION_DOWNLOADS = frozenset(EVIDENCE_UPLOADS) - {
     "cbom-image",
 }
 
-# Job-level permission exceptions (design D2): the registry writes, the
-# image pulls, and the caller's supply-chain call grant (whose inner jobs
-# scope themselves narrower).
-_JOB_PERMISSION_EXCEPTIONS = {
-    "docker-build": {"packages": "write"},
-    "cbom-image": {"packages": "read"},
-    "supply-chain-sbom": {"packages": "read"},
-    "supply-chain-sign": {"packages": "write"},
-    "docker-promote": {"packages": "write"},
-    "prune-transients": {"actions": "write"},
-    "supply-chain": {"packages": "write"},  # the call job's grant
-}
+# The grants map (design D2 of harden-pipeline-isolation) is the single
+# source of the token posture: the suite consumes the same committed data
+# the governance gate enforces, so the two verdicts can never drift.
+_GRANTS = REPO_ROOT / "ci" / "common" / "gates" / "job-grants.map"
+
+# The committed network-isolation sets (design D1 of
+# harden-pipeline-isolation): per provider, the gates that run network-
+# isolated, the residual, and the documented networked-by-design exclusion.
+_ISOLATION = REPO_ROOT / "ci" / "common" / "gates" / "network-isolation.list"
 
 # The caller's GitHub-only plumbing job: GitLab bounds its transients'
 # residency by expire_in, so no template job prunes them — the parity
@@ -297,8 +295,28 @@ def _classification() -> dict[tuple[str, str], str]:
 def _composition_defects(caller: dict, clusters: list[dict]) -> list[str]:
     defects: list[str] = []
     triggers = _triggers(caller)
-    if sorted(triggers) != ["pull_request", "push"]:
-        defects.append(f"the caller's triggers are {sorted(triggers)}")
+    # The trigger policy (design D3 of harden-pipeline-isolation): one
+    # pipeline per commit state — the push trigger is the default branch's
+    # filter alone, pull_request carries the change requests.
+    push = triggers.get("push")
+    if not isinstance(push, dict) or "branches" not in push:
+        defects.append(
+            "the caller's push trigger declares no branches filter:"
+            " a push to a branch with an open change request would start"
+            " two pipelines"
+        )
+    elif push["branches"] != [DEFAULT_BRANCH]:
+        defects.append(
+            f"the caller's push trigger targets {push.get('branches')}:"
+            f" the filter must name the default branch ('{DEFAULT_BRANCH}')"
+        )
+    if "pull_request" not in triggers:
+        defects.append("the caller declares no pull_request trigger")
+    if sorted(set(triggers) - {"push", "pull_request"}):
+        defects.append(
+            f"the caller declares the unexpected triggers"
+            f" {sorted(set(triggers) - {'push', 'pull_request'})}"
+        )
     calls = [
         str(job.get("uses") or "")
         for job in (caller.get("jobs") or {}).values()
@@ -370,6 +388,13 @@ def _union_defects(caller: dict, clusters: list[dict]) -> list[str]:
             if not s.startswith(("npm ", "pnpm "))
             and "Install the pinned pnpm" not in s
         ]
+        # The provision step of the isolation split (design D1 of
+        # harden-pipeline-isolation): the GitHub sast job's provision chains
+        # the rule-set builder the GitLab residual runs inside its networked
+        # scan container (the pinned image's own PyYAML install). The
+        # builder is transport, not a different gate command; everything
+        # else must still match entry for entry.
+        gate_cluster = [s for s in gate_cluster if s != "ci/common/semgrep/semgrep-rules.sh"]
         if [s.split() for s in gate_template] != [s.split() for s in gate_cluster]:
             defects.append(
                 f"job '{name}' runs different commands than its GitLab"
@@ -439,23 +464,128 @@ def _image_defects(workflows: list[dict]) -> list[str]:
     return defects
 
 
-def _permission_defects(workflows: list[dict]) -> list[str]:
+def _grants_map() -> dict[str, dict[str, str]]:
+    """The committed per-job grants, through the gate module's own loader
+    (one audit site for the data's shape)."""
+    from gates import adapter_governance
+
+    return adapter_governance.load_grants(_GRANTS)
+
+
+def _isolation_entries() -> dict[tuple[str, str], str]:
+    """The committed isolation classification: (provider, job) -> class.
+    A residual entry must carry its reason — committed data, never
+    silence."""
+    entries: dict[tuple[str, str], str] = {}
+    for line in _ISOLATION.read_text(encoding="utf-8").splitlines():
+        line = line.partition("#")[0].strip()
+        if not line:
+            continue
+        fields = line.split()
+        assert len(fields) >= 3, f"malformed isolation line: '{line}'"
+        provider, artifact_class, job = fields[:3]
+        assert artifact_class in ("isolated", "residual", "excluded"), (
+            f"unknown class '{artifact_class}' in {_ISOLATION.name}: '{line}'"
+        )
+        if artifact_class == "residual":
+            assert len(fields) > 3, f"residual entry without its reason: '{line}'"
+        assert entries.get((provider, job), artifact_class) == artifact_class
+        entries[(provider, job)] = artifact_class
+    return entries
+
+
+def _isolation_defects(workflows: list[dict]) -> list[str]:
+    """The network isolation (design D1 of harden-pipeline-isolation):
+    every isolated-set invocation carries the composite's network input
+    set to "none"; the residual entries declare no flag (their hosting
+    form cannot honor one); and only isolated-set jobs pass the flag —
+    the classification is the committed data, and the flag never drifts
+    outside it."""
     defects: list[str] = []
+    entries = _isolation_entries()
+    isolated = {job for (provider, job), artifact_class in entries.items() if provider == "github" and artifact_class == "isolated"}
+    residual = {job for (provider, job), artifact_class in entries.items() if provider == "github" and artifact_class == "residual"}
+    jobs: dict[str, dict] = {}
+    for doc in workflows:
+        jobs.update(doc.get("jobs") or {})
+    for job in sorted(isolated | residual):
+        if job not in jobs:
+            defects.append(f"the github isolation classification names '{job}', which declares no cluster job")
+            continue
+        scans = 0
+        for step in _steps(jobs[job]):
+            if not _uses(step).startswith("./.github/actions/image-run"):
+                continue
+            with_block = step.get("with") or {}
+            script = str(with_block.get("script") or "")
+            flag = str(with_block.get("network") or "")
+            is_scan = "wrappers/run-" in script
+            if flag == "none" and not is_scan:
+                defects.append(
+                    f"job '{job}': a non-scan invocation carries the isolation"
+                    " flag — provision keeps its network (design D1)"
+                )
+            if is_scan:
+                scans += 1
+                if job in isolated and flag != "none":
+                    defects.append(
+                        f"the isolated gate '{job}' carries no"
+                        " network-isolation flag on its scan invocation"
+                    )
+                if job in residual and flag == "none":
+                    defects.append(
+                        f"the residual gate '{job}' declares the isolation"
+                        " flag its hosting form cannot support"
+                    )
+        if scans == 0:
+            defects.append(f"job '{job}' declares no scan invocation (no run-*.sh wrapper step)")
+    for name, job in jobs.items():
+        for step in _steps(job):
+            if (
+                _uses(step).startswith("./.github/actions/image-run")
+                and str((step.get("with") or {}).get("network") or "") == "none"
+                and name not in isolated
+            ):
+                defects.append(
+                    f"job '{name}' passes the network-isolation flag but is in"
+                    " no github isolated-set entry"
+                )
+    return defects
+
+
+def _permission_defects(workflows: list[dict]) -> list[str]:
+    """The token posture (design D2 of harden-pipeline-isolation): nothing
+    is inherited — every workflow's level is the empty map and every job
+    declares exactly its committed grants-map entry."""
+    defects: list[str] = []
+    grants = _grants_map()
     for doc in workflows:
         text = _doc_name(doc)
+        if doc.get("permissions") != {}:
+            defects.append(
+                f"{text}: the workflow-level permission default is"
+                f" {doc.get('permissions')}: the posture is the empty map"
+                " (nothing inherited)"
+            )
         for job_name, job in (doc.get("jobs") or {}).items():
             granted = job.get("permissions")
+            expected = grants.get(job_name)
             if granted is None:
-                continue
-            expected = {"contents": "read", **_JOB_PERMISSION_EXCEPTIONS.get(job_name, {})}
-            if job_name not in _JOB_PERMISSION_EXCEPTIONS and granted != {"contents": "read"}:
                 defects.append(
-                    f"job '{job_name}' grants {granted}: only contents: read"
-                    " (and the documented registry exceptions) is permitted"
+                    f"job '{job_name}' declares no permissions block: an"
+                    " added job starts from a zero-scope token, never an"
+                    " inherited one"
                 )
-            elif granted != expected:
+                continue
+            if expected is None:
                 defects.append(
-                    f"job '{job_name}' grants {granted}, expected {expected}"
+                    f"job '{job_name}' has no entry in the committed grants map"
+                )
+                continue
+            if granted != expected:
+                defects.append(
+                    f"job '{job_name}' grants {granted}, the grants map"
+                    f" grants {expected}"
                 )
         if "${{ secrets." in str(doc):
             defects.append(f"{text} references a repository secret")
@@ -752,6 +882,86 @@ def test_the_sast_job_caches_the_rule_set_keyed_on_the_pin() -> None:
     assert _sast_cache_defects(clusters) == []
 
 
+def test_the_isolated_invocations_carry_the_network_flag() -> None:
+    """The committed tree (design D1 of harden-pipeline-isolation): every
+    github isolated-set invocation passes the composite's network input as
+    "none", and the flag lives nowhere else."""
+    caller, clusters = _all_docs()
+    assert _isolation_defects([caller, *clusters]) == []
+
+
+def test_an_isolated_invocation_missing_the_flag_is_refused() -> None:
+    """The deliberate bad sample: an isolated-set invocation stripped of
+    its network flag fails the check naming the gate — a compromised
+    offline-capable scanner must not be able to exfiltrate."""
+    caller, clusters = _all_docs()
+    mutated = [dict(doc) for doc in clusters]
+    jobs = dict(mutated[0].get("jobs") or {})
+    job = dict(jobs["secrets"])
+    steps = [
+        step
+        for step in job["steps"]
+        if not (
+            _uses(step).startswith("./.github/actions/image-run")
+            and "run-secrets.sh" in str((step.get("with") or {}).get("script") or "")
+        )
+    ]
+    steps.append(
+        {
+            "name": "Kingfisher secret scan in the pinned image",
+            "uses": "./.github/actions/image-run",
+            "with": {
+                "image": "ghcr.io/mongodb/kingfisher:2.6.0@sha256:6752e3542e7d9c5e72dfeac093c745e59ab2bd04bfdf59b1d8ae2915510a8111",
+                "script": "ci/common/wrappers/run-secrets.sh",
+                "mounts": "reports",
+                "envs": "SECRETS_SCAN_ARGS SECRETS_BLOCKING",
+            },
+        }
+    )
+    job["steps"] = steps
+    jobs["secrets"] = job
+    mutated[0]["jobs"] = jobs
+    defects = _isolation_defects([caller, *mutated])
+    assert any("'secrets'" in defect for defect in defects), defects
+
+
+def test_a_flag_outside_the_isolated_set_is_refused() -> None:
+    """The deliberate bad sample (the other direction): an invocation with
+    the isolation flag on a job the classification does not isolate fails
+    the check naming the job — the committed data is the classification,
+    and a silent network restriction must never appear unrecorded."""
+    caller, clusters = _all_docs()
+    mutated = [dict(doc) for doc in clusters]
+    jobs = dict(mutated[1].get("jobs") or {})
+    job = dict(jobs["docker-build"])
+    steps = list(job["steps"])
+    steps[1] = {**steps[1], "with": {**steps[1]["with"], "network": "none"}}
+    job["steps"] = steps
+    jobs["docker-build"] = job
+    mutated[1]["jobs"] = jobs
+    defects = _isolation_defects([caller, *mutated])
+    assert any("'docker-build'" in defect for defect in defects), defects
+
+
+def test_the_gitlab_residual_is_the_five_installer_chained_containers() -> None:
+    """The residual as data (design D1): GitLab's five installer-chained
+    job containers cannot split provision from scan inside one container —
+    the committed residual set with that reason, asserted by both suites
+    as data."""
+    residual = {
+        job
+        for (provider, job), artifact_class in _isolation_entries().items()
+        if provider == "gitlab" and artifact_class == "residual"
+    }
+    assert residual == {"sast", "sca", "supply-chain-vex", "cbom-repo", "cbom-merge"}
+    residual_github = {
+        job
+        for (provider, job), artifact_class in _isolation_entries().items()
+        if provider == "github" and artifact_class == "residual"
+    }
+    assert residual_github == set()
+
+
 def test_a_sast_job_missing_its_rule_set_cache_is_refused() -> None:
     """The deliberate bad sample: the sast job stripped of its rule-set
     cache step fails the check — an unchanged pin must skip the rules
@@ -855,6 +1065,68 @@ def test_a_permission_outside_the_exceptions_is_refused() -> None:
     mutated[1]["jobs"] = jobs
     defects = _permission_defects(mutated)
     assert any("'sast'" in defect for defect in defects), defects
+
+
+def test_a_job_without_a_permissions_block_is_refused() -> None:
+    """The deliberate bad sample (design D2 of harden-pipeline-isolation):
+    a job stripped of its permissions block fails the check naming the
+    job — an added job starts from a zero-scope token, never an inherited
+    one, and the governance gate refuses it in the pipeline and the hook."""
+    caller, clusters = _all_docs()
+    mutated = [dict(caller), *clusters]
+    jobs = dict(mutated[1].get("jobs") or {})
+    job = dict(jobs["sast"])
+    del job["permissions"]
+    jobs["sast"] = job
+    mutated[1]["jobs"] = jobs
+    defects = _permission_defects(mutated)
+    assert any("'sast'" in defect and "no permissions block" in defect for defect in defects), defects
+
+
+def test_a_non_empty_workflow_level_default_is_refused() -> None:
+    """The deliberate bad sample: a workflow-level default other than the
+    empty map fails the check naming the file — nothing is inherited."""
+    caller, clusters = _all_docs()
+    mutated = [dict(caller), *clusters]
+    mutated[1]["permissions"] = {"contents": "read"}
+    defects = _permission_defects(mutated)
+    assert any("empty map" in defect for defect in defects), defects
+
+
+def test_a_job_outside_the_grants_map_is_refused() -> None:
+    """The deliberate bad sample: a job with no grants-map entry fails the
+    check naming the job — the map is the single source, and it stays in
+    sync with the workflows."""
+    caller, clusters = _all_docs()
+    mutated = [dict(caller), *clusters]
+    jobs = dict(mutated[1].get("jobs") or {})
+    jobs["added-job"] = {"permissions": {"contents": "read"}}
+    mutated[1]["jobs"] = jobs
+    defects = _permission_defects(mutated)
+    assert any("'added-job'" in defect for defect in defects), defects
+
+
+def test_a_push_trigger_without_the_default_branch_filter_is_refused() -> None:
+    """The deliberate bad sample (design D3 of harden-pipeline-isolation):
+    an unfiltered push trigger fails the check — a push to a branch with an
+    open change request would start two pipelines that both build, scan,
+    and promote."""
+    caller, clusters = _all_docs()
+    mutated = dict(caller)
+    mutated[True] = {"push": True, "pull_request": {}}
+    defects = _composition_defects(mutated, clusters)
+    assert any("branches filter" in defect for defect in defects), defects
+
+
+def test_a_push_filter_on_the_wrong_branch_is_refused() -> None:
+    """The deliberate bad sample: the filter naming a branch other than the
+    default fails the check naming the branch — the change-request run is
+    the only pipeline a feature branch gets."""
+    caller, clusters = _all_docs()
+    mutated = dict(caller)
+    mutated[True] = {"push": {"branches": ["feature"]}, "pull_request": {}}
+    defects = _composition_defects(mutated, clusters)
+    assert any("'feature'" in defect for defect in defects), defects
 
 
 def test_a_missing_baseline_variable_is_refused() -> None:

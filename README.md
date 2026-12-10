@@ -135,7 +135,7 @@ while the analysis gates still run):
 
 | Stage     | Jobs                                                                                                                                                                                                                     |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `check`   | `lint`, `secrets-prepare` → `secrets`, `check-digests`, `iac-prepare` → `iac`, `grype-db`                                                                                                                                |
+| `check`   | `lint`, `secrets-prepare` → `secrets`, `check-digests`, `governance`, `iac-prepare` → `iac`, `grype-db`                                                                                                                  |
 | `build`   | `build`, `test`, `gate-logic`, `sast-prepare` → `sast`, `sca-prepare` → `sca`                                                                                                                                            |
 | `package` | `docker-build` (merged trivial pair, `needs: []`)                                                                                                                                                                        |
 | `secure`  | `cbom-repo` (`needs: []`), `cbom-image`, `cbom-merge-prepare` → `cbom-merge`, `supply-chain-vex-prepare` → `supply-chain-vex`, `supply-chain-sign-prepare` → `supply-chain-sign`, `docker-promote` (merged trivial pair) |
@@ -143,6 +143,61 @@ while the analysis gates still run):
 The image flow is **stage → scan → evidence → promote** (design D1), with the
 scan meaning the Grype matcher pass over the Syft catalogue of the staged
 digest:
+
+### One pipeline per commit state
+
+The root declares the dedup `workflow: rules`: merge-request pipelines for
+change requests, branch pipelines only for the default branch, and an open
+merge request suppressing the branch pipeline — a commit state starts at
+most one pipeline on each provider. Two tradeoffs are accepted with it:
+
+- **A branch push without an open merge request starts no pipeline.** The
+  feedback moves to the change request: open (or update) the merge request
+  and its pipeline runs the full chain for that state.
+- **A merge-request run promotes under the platform's merge-request SHA** —
+  on GitLab the source-branch tip (`CI_COMMIT_SHA` of the merge-request
+  pipeline). The published tag always identifies exactly what that run
+  built and scanned; the trunk run promotes under the trunk SHA. The
+  GitHub twin documents the same asymmetry with the merge-commit SHA its
+  `pull_request` run carries.
+
+### Network isolation of the offline-capable gates
+
+The gates whose tools need no network once their inputs are local run with
+network access disabled (design D1 of the pipeline-isolation change); the
+classification is committed data
+(`ci/common/gates/network-isolation.list`) — the isolated, residual and
+networked-by-design sets per provider, asserted by both wiring suites:
+
+- **GitHub**: the scan invocation passes the `image-run` composite's
+  `network: none` input, which reaches the inner container as
+  `--network none`. The five installer-chained gates (static analysis,
+  dependency scan, VEX matcher, repository CBOM, CBOM merge) split into a
+  networked **provision** step — the tool installer or rule-set build,
+  writing into the mounted bin/cache directories — and an isolated
+  **scan** step; the configuration-scan job converted from the
+  container-job form to the runtime-invocation form so its scan can be
+  isolated. The clean pair (secrets, configuration scan) isolates in one
+  step.
+- **GitLab**: the two clean job containers (secrets, configuration scan)
+  declare the dedicated runner tag `network-isolated`; that runner's
+  `config.toml` carries `network_mode = "none"`, and the runner's helper
+  container performs the checkout, so only the job script's network is
+  disabled (see Operator actions below for the runner registration). The
+  five installer-chained Alpine job containers are the committed residual:
+  their provision (the `apk` install) and scan share one container, so
+  they cannot split without new prefetch machinery — recorded beside the
+  isolated set with that reason, never silent.
+- **Local fidelity**: `gitlab-ci-local` has no per-job network mode (its
+  `--network` is global, and the local entry runs `--network host` for the
+  loopback registry), so the local emulation runs every job **with**
+  network; the isolation is proven on the platform runs, not locally. The
+  `--network none` of the GitHub composite is likewise a platform
+  behavior.
+
+The excluded gates are networked by design (the vulnerability-database
+download, the base-image pulls, the registry pull and push, the signature
+upload, the promotion copy) — the same file records them.
 
 ### Outdated pipelines are canceled
 
@@ -200,6 +255,45 @@ setting **Keep artifacts from the most recent successful pipelines**
 (Settings → CI/CD → General pipelines). History then prunes itself — the
 retention settings above apply — while the last green pipeline's evidence
 stays browsable.
+
+### Operator actions: turning the pipeline-path governance into enforcement
+
+The pipeline's own definition files are owner-governed (design D4 of the
+pipeline-isolation change): `.github/CODEOWNERS` (the one location both
+platforms read) assigns owners to both adapters' definitions, the
+provider-agnostic core under `ci/common/`, and the guard and gate tests
+under `test/gates/` — the hermetic coverage check fails closed when a
+pipeline-critical path has no owner entry. The settings that turn the
+ownership into enforcement live outside the repository (a commit cannot
+flip them), so they are documented as operator actions, each with its
+platform settings path:
+
+- **Required owner review on the pipeline paths.** GitHub: a ruleset
+  including the pipeline paths with required review
+  (**Settings → Rules → Rulesets**, or branch protection
+  **Settings → Branches** with a matching path rule). GitLab: protected
+  branches with merge checks on the same paths
+  (**Settings → Repository → Protected branches**).
+- **GitLab protected runners assigned to the registry-writing jobs**
+  (`docker-build`, `supply-chain-sign`, `docker-promote`): tag the trusted
+  runners and assign the tags to those jobs
+  (**Settings → CI/CD → Runners**). The same tag class isolates the two
+  clean scans (see Network isolation above): the dedicated
+  `network-isolated` runner's `config.toml` carries
+  `network_mode = "none"`, which is what disables the secrets and
+  configuration-scan containers' network while the runner's helper
+  performs the checkout.
+- **GitLab's Token Access limited to this project**
+  (**Settings → CI/CD → Token Access**): project-scoped tokens only, so a
+  token minted in another project cannot drive this pipeline's registry
+  chains.
+- **GitHub's organization-level action allowlist**, the platform-native
+  complement of the repository's committed allowlist: restrict the
+  actions an organization member may reference to the reviewed set
+  (**Organization settings → Actions → General → Actions permissions**,
+  "Allow selected actions and reusable workflows"), on top of the
+  governance gate that checks every `uses:` reference against
+  `ci/common/gates/action-allowlist.list`.
 
 **Runner image caching.** The runners should keep pulled images on the node
 instead of starting from a blank machine every job: in the GitLab Runner's
@@ -623,7 +717,8 @@ within the run-to-run variance of the same pipeline.
   `check-digests`, `docker-build`, `cbom-repo`, `cbom-image`,
   `cbom-merge-prepare`, `cbom-merge`, `supply-chain-sbom`,
   `supply-chain-vex`, `supply-chain-sign`, `docker-promote`) do not extend
-  it, so they never install Node dependencies.
+  it, so they never install Node dependencies. The `governance` job joins
+  them (the check-stage twin on both adapters, the pinned Python image).
 
 ## CI pipeline (GitHub Actions)
 
@@ -643,9 +738,10 @@ promotion as a caller-level job needing both units.
   dependency graph has no edges:
   - `analysis.yml` — every job that consumes neither the staged image
     digest nor the vulnerability database: `lint`, the secrets pair
-    (`secrets-prepare` → `secrets`), `check-digests`, the iac pair, the
-    production `build` and `test`, `gate-logic`, the sast pair. Starts at
-    run start.
+    (`secrets-prepare` → `secrets`), `check-digests`, `governance` (the
+    governance gate's twin of the GitLab check-stage job), the iac pair,
+    the production `build` and `test`, `gate-logic`, the sast pair. Starts
+    at run start.
   - `supply-chain.yml` — every consumer of the digest and/or the
     database: the run's single `grype-db` prefetch, `docker-build`, the
     sca pair (`sca-prepare` → `sca`), the CBOM chain (`cbom-repo`,
@@ -682,7 +778,8 @@ promotion as a caller-level job needing both units.
   wrapper runs in the image's shell, the workspace mounted read-only, the
   writable directories pre-created runner-owned and mounted read-write
   over it, the environment passed by name — parameterized by the image,
-  the env list, the mounts and the chained script), `publish` (one named
+  the env list, the mounts and the chained script; the `network` input is
+  the isolated scans' `--network none`), `publish` (one named
   evidence upload) and `fetch` (the by-name evidence download). Each
   composite is policy-free; a local composite is referenced by its
   in-repo path and reviewed with the commit that changes it — the
@@ -718,28 +815,31 @@ promotion as a caller-level job needing both units.
   cache, its contracts expire in one hour by themselves, and its
   evidence is measured small (the runs of 2026-12-10: ~5 MB per
   pipeline).
-- **Token and triggers.** `permissions: contents: read` at workflow
-  level; the job-scoped exceptions are the registry-writing jobs
-  (`docker-build`, `supply-chain-sign`, and the caller's
-  `docker-promote`), which grant themselves `packages: write` at job
-  level, the two image-pulling jobs (`cbom-image`, `supply-chain-sbom`),
-  which grant themselves `packages: read` at job level, and the caller's
-  `supply-chain` call, which grants `packages: write` because a called
-  job cannot exceed the caller's grant (its jobs scope themselves
-  narrower inside). No other job declares a permission, and the wiring
-  suite refuses any scope outside those jobs. Triggers are `push` and
-  `pull_request` on the caller only, `pull_request_target` never used,
-  and no repository secret is referenced — a fork's pull request runs the
+- **Token and triggers.** The workflow-level permission default is the empty
+  map (`permissions: {}`) — nothing is inherited: every job and call
+  declares its exact grant from the committed grants map
+  (`ci/common/gates/job-grants.map`), and the two registries of the
+  posture — that grants map and the action allowlist
+  (`ci/common/gates/action-allowlist.list`, every external action pinned by
+  full commit SHA: `actions/checkout` v7
+  (`persist-credentials: false`), `actions/upload-artifact` v7,
+  `actions/download-artifact` v8, `actions/cache` v6 (bumped from v4 after
+  the first run: v4 targets Node 20, which the runner deprecates; v6.1.0
+  targets Node 24 natively)) — are enforced by the governance gate
+  (`ci/common/gates/adapter_governance.py`), a check-stage job on both
+  adapters and a pre-commit hook entry (`ci/common/gates/local.py
+  governance`). Triggers are `push` (filtered to the default branch) and
+  `pull_request` on the caller only, `pull_request_target` never used, and
+  no repository secret is referenced — a fork's pull request runs the
   checks unprivileged, and its read-only token fails the ghcr.io pushes
   closed (the documented fork-safety consequence: a red `docker-build`
   job on the fork, the digest and signing chains never start, the
   promotion never runs, while the analysis cluster still runs and
-  publishes its evidence). The runner is pinned
-  (`runs-on: ubuntu-24.04`), and every external action is pinned by full
-  commit SHA: `actions/checkout` v7 (`persist-credentials: false`),
-  `actions/upload-artifact` v7, `actions/download-artifact` v8,
-  `actions/cache` v6 (bumped from v4 after the first run: v4 targets
-  Node 20, which the runner deprecates; v6.1.0 targets Node 24 natively).
+  publishes its evidence). The trigger policy is one pipeline per commit
+  state (the GitLab section's tradeoffs apply symmetrically: a branch push
+  without an open pull request starts no pipeline; a `pull_request` run
+  promotes under the merge-commit SHA the event carries). The runner is
+  pinned (`runs-on: ubuntu-24.04`).
 - **Every job runs in its pinned image.** Every image reference in the
   clusters is the literal digest-pinned reference of `ci/common/tools/tool-images.env`
   — GitHub rejects the `env` context in `container.image` (measured at
@@ -1054,6 +1154,13 @@ pinned images as committed):
   conf is v2 format — the containers stack rejects
   v1 (measured: "registries.conf must be in v2 format but is in v1"). It is
   a generated host temporary file — committed nowhere, outlived by nothing.
+- The emulator injects a dotenv report's variables into the downloading
+  jobs but materializes no report file (measured 2026-12-10, 4.77.1; the
+  platform delivers both) — which is why the `grype-db` job also carries
+  its verification contract under `artifacts:paths`: the file is what the
+  two consuming preparations read fail-closed, and without the paths
+  entry the emulated `sca-prepare` and `supply-chain-vex-prepare` named
+  the missing contract.
 
 gitlab-ci-local's own output, verbatim and expected (not silenced): it warns
 about overriding the predefined variables `CI_REGISTRY,CI_REGISTRY_IMAGE`

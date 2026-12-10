@@ -1,0 +1,41 @@
+# The committed network-isolation sets (design D1 of
+# harden-pipeline-isolation): per provider, which offline-capable gates
+# execute their tool with network access disabled, which provider hosting
+# form cannot isolate them (the residual), and which gates are networked
+# by design (the exclusion — not a gap, a documented fact). The wiring
+# suites assert both directions offline: every isolated-set invocation
+# carries its provider's isolation flag (the inner invocation's network on
+# GitHub, the dedicated network-isolated runner on GitLab), and every
+# committed residual entry exists with its reason. The classification is
+# committed data: adding a gate to the isolated set is an explicit,
+# reviewable change to this file. Format:
+#   provider class job -- reason
+# Classes: isolated (the invocation runs with no network), residual
+# (this provider's hosting form cannot isolate it without new prefetch
+# machinery), excluded (networked by design).
+github isolated secrets -- offline by design (live validation disabled)
+github isolated iac -- the scan consumes the checkout and the bundled checks, no database
+github isolated sast -- provision (the rule set) and scan split into two steps; the scan consumes the prefetched rule set
+github isolated sca -- provision (the installer) and scan split; the scan consumes the run's database artifact
+github isolated supply-chain-vex -- provision (the installer) and scan split; the matcher consumes the catalogue and the run's database artifact
+github isolated cbom-repo -- provision (the installer) and scan split; the scan consumes the checkout
+github isolated cbom-merge -- provision (the installer) and scan split; the validation consumes the merged document
+github excluded grype-db -- downloads the vulnerability database
+github excluded docker-build -- pulls the base image and pushes the staged image to the registry
+github excluded supply-chain-sbom -- pulls the staged image from the registry
+github excluded cbom-image -- scans the staged image from the registry
+github excluded supply-chain-sign -- pushes the attestations and the signature into the registry
+github excluded docker-promote -- copies the digest between registry endpoints
+gitlab isolated secrets -- the job container runs on the dedicated network-isolated runner (its config.toml carries network_mode = "none"; the runner's helper container performs the checkout)
+gitlab isolated iac -- the job container runs on the dedicated network-isolated runner (the scan consumes the checkout and the bundled checks, no database)
+gitlab excluded grype-db -- downloads the vulnerability database
+gitlab excluded docker-build -- pulls the base image and pushes the staged image to the registry
+gitlab excluded supply-chain-sbom -- pulls the staged image from the registry
+gitlab excluded cbom-image -- scans the staged image from the registry
+gitlab excluded supply-chain-sign -- pushes the attestations and the signature into the registry
+gitlab excluded docker-promote -- copies the digest between registry endpoints
+gitlab residual sast -- the pinned Semgrep image's PyYAML install (apk) and the scan share one job container: provision and scan cannot split inside one container
+gitlab residual sca -- the Grype installer and the scan share the pinned-Alpine job container: provision and scan cannot split inside one container
+gitlab residual supply-chain-vex -- the Grype installer and the matcher share the pinned-Alpine job container: provision and scan cannot split inside one container
+gitlab residual cbom-repo -- the cdxgen installer and the scan share the pinned-Alpine job container: provision and scan cannot split inside one container
+gitlab residual cbom-merge -- the cyclonedx-cli installer and the validation share the pinned-Alpine job container: provision and scan cannot split inside one container

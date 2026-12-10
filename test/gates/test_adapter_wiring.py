@@ -512,6 +512,63 @@ def test_a_newer_pipeline_cancels_the_outdated_ones() -> None:
     assert (root.get("default") or {}).get("interruptible") is True
 
 
+def _workflow_rules_defects(root: dict) -> list[str]:
+    """The trigger policy (design D3 of harden-pipeline-isolation): one
+    pipeline per commit state — merge-request pipelines for change
+    requests, branch pipelines only for the default branch, and an open
+    merge request suppresses the branch pipeline. The same function judges
+    the committed root and the deliberately bad samples."""
+    defects = []
+    rules = (root.get("workflow") or {}).get("rules") or []
+    conditions = [rule.get("if") for rule in rules]
+    expected = [
+        '$CI_PIPELINE_SOURCE == "merge_request_event"',
+        "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH",
+    ]
+    if conditions != expected:
+        defects.append(
+            f"the root's workflow rules are {conditions}: the dedup recipe"
+            f" is {expected} (merge-request pipelines, default-branch branch"
+            " pipelines, an open merge request suppressing the branch pipeline)"
+        )
+    return defects
+
+
+def test_the_root_declares_the_dedup_workflow_rules() -> None:
+    """The trigger policy asserted offline: the root declares the dedup
+    recipe — a push to a branch with an open merge request starts exactly
+    one pipeline (the merge-request run); a push to a branch without an
+    open change request starts none; the default branch's push starts the
+    branch pipeline."""
+    root = yaml.safe_load((REPO_ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8"))
+    assert _workflow_rules_defects(root) == []
+
+
+def test_a_root_without_the_workflow_rules_is_refused() -> None:
+    """The deliberate bad sample: a root whose workflow declares no rules
+    fails the check naming the missing recipe — every branch push would
+    start a pipeline, doubling with the merge-request run."""
+    root = yaml.safe_load((REPO_ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8"))
+    mutated = dict(root)
+    mutated["workflow"] = {k: v for k, v in (root.get("workflow") or {}).items() if k != "rules"}
+    defects = _workflow_rules_defects(mutated)
+    assert any("workflow rules" in defect for defect in defects), defects
+
+
+def test_a_root_with_an_open_recipe_is_refused() -> None:
+    """The deliberate bad sample: the classic duplicate-pipeline recipe —
+    branch pipelines for every branch beside the merge-request pipelines —
+    fails the check naming the wrong conditions."""
+    root = yaml.safe_load((REPO_ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8"))
+    mutated = dict(root)
+    mutated["workflow"] = {
+        **(root.get("workflow") or {}),
+        "rules": [{"if": "$CI_COMMIT_BRANCH"}],
+    }
+    defects = _workflow_rules_defects(mutated)
+    assert any("$CI_COMMIT_BRANCH" in defect for defect in defects), defects
+
+
 def test_the_promotion_runs_on_the_pinned_alpine_base() -> None:
     """The promotion job (design D1 of the regctl change): its image is the
     pinned ALPINE_IMAGE base — the grype-db shape, regctl installed at job
@@ -619,3 +676,133 @@ def test_no_gate_policy_appears_inline() -> None:
                     f"{name}: the gate policy token '{token}' belongs to the"
                     f" preparation, not to the adapter: {script}"
                 )
+
+
+# --- the network-isolation classification (design D1 of the
+# harden-pipeline-isolation change): the committed data file names, per
+# provider, the gates that run network-isolated, the residual, and the
+# networked-by-design exclusion. GitLab's isolation declaration is the
+# dedicated runner tag: the two clean job containers run on the
+# network-isolated runner (its config.toml carries network_mode = "none";
+# the runner's helper container performs the checkout). A tag-only
+# declaration is the per-job mechanism GitLab's Docker executor offers —
+# the runner's own network mode is runner-global (advanced configuration),
+# so the tag is what scopes it to exactly these jobs.
+
+ISOLATION_LIST = REPO_ROOT / "ci" / "common" / "gates" / "network-isolation.list"
+ISOLATED_RUNNER_TAG = "network-isolated"
+
+
+def _isolation_entries() -> dict[tuple[str, str], str]:
+    """The committed isolation classification: (provider, job) -> class.
+    A residual entry must carry its reason — committed data, never
+    silence."""
+    entries: dict[tuple[str, str], str] = {}
+    for line in ISOLATION_LIST.read_text(encoding="utf-8").splitlines():
+        line = line.partition("#")[0].strip()
+        if not line:
+            continue
+        fields = line.split()
+        assert len(fields) >= 3, f"malformed isolation line: '{line}'"
+        provider, artifact_class, job = fields[:3]
+        assert artifact_class in ("isolated", "residual", "excluded"), (
+            f"unknown class '{artifact_class}' in {ISOLATION_LIST.name}: '{line}'"
+        )
+        if artifact_class == "residual":
+            assert len(fields) > 3, f"residual entry without its reason: '{line}'"
+        assert entries.get((provider, job), artifact_class) == artifact_class
+        entries[(provider, job)] = artifact_class
+    return entries
+
+
+def _network_isolation_defects(jobs: dict[str, dict]) -> list[str]:
+    """The GitLab isolation declaration: every isolated-set job declares
+    the dedicated network-isolated runner tag; a residual job declares no
+    such tag (its runner must keep the network); and only isolated-set
+    jobs carry the tag. The same function judges the committed adapter and
+    the deliberately bad samples."""
+    defects = []
+    entries = _isolation_entries()
+    gitlab = {
+        job: artifact_class
+        for (provider, job), artifact_class in entries.items()
+        if provider == "gitlab" and artifact_class in ("isolated", "residual")
+    }
+    for job, artifact_class in sorted(gitlab.items()):
+        if job not in jobs:
+            defects.append(
+                f"the gitlab isolation classification names '{job}', which"
+                " declares no adapter job"
+            )
+            continue
+        tags = jobs[job].get("tags") or []
+        if artifact_class == "isolated" and ISOLATED_RUNNER_TAG not in tags:
+            defects.append(
+                f"the isolated job '{job}' declares no '{ISOLATED_RUNNER_TAG}'"
+                " runner tag: its container would run with network access"
+            )
+        if artifact_class == "residual" and ISOLATED_RUNNER_TAG in tags:
+            defects.append(
+                f"the residual job '{job}' declares the '{ISOLATED_RUNNER_TAG}'"
+                " tag its hosting form cannot support"
+            )
+    for name in sorted(jobs):
+        if ISOLATED_RUNNER_TAG in (jobs[name].get("tags") or []) and gitlab.get(name) != "isolated":
+            defects.append(
+                f"job '{name}' carries the '{ISOLATED_RUNNER_TAG}' tag but is"
+                " in no gitlab isolated-set entry"
+            )
+    return defects
+
+
+def test_the_gitlab_isolation_declaration_conforms() -> None:
+    """The committed tree: the two clean job containers declare the
+    network-isolated runner tag, the residual declares no tag, and the tag
+    lives nowhere else."""
+    _, jobs = _adapter()
+    assert _network_isolation_defects(jobs) == []
+
+
+def test_an_isolated_job_without_the_tag_is_refused() -> None:
+    """The deliberate bad sample: an isolated-set job stripped of its
+    runner tag fails the check naming the job — its container would run
+    with network access, and a compromised scanner could exfiltrate."""
+    _, jobs = _adapter()
+    mutated = copy.deepcopy(jobs)
+    del mutated["secrets"]["tags"]
+    defects = _network_isolation_defects(mutated)
+    assert any("'secrets'" in defect for defect in defects), defects
+
+
+def test_a_residual_job_with_the_tag_is_refused() -> None:
+    """The deliberate bad sample: a residual job claiming the
+    network-isolated runner fails the check naming the job — the tag
+    promises an isolation the installer-chained container cannot honor."""
+    _, jobs = _adapter()
+    mutated = copy.deepcopy(jobs)
+    mutated["sca"]["tags"] = [ISOLATED_RUNNER_TAG]
+    defects = _network_isolation_defects(mutated)
+    assert any("'sca'" in defect for defect in defects), defects
+
+
+def test_a_tag_outside_the_isolated_set_is_refused() -> None:
+    """The deliberate bad sample (the other direction): the tag on a job
+    the classification does not isolate fails the check naming the job —
+    the committed data is the classification."""
+    _, jobs = _adapter()
+    mutated = copy.deepcopy(jobs)
+    mutated["docker-build"]["tags"] = [ISOLATED_RUNNER_TAG]
+    defects = _network_isolation_defects(mutated)
+    assert any("'docker-build'" in defect for defect in defects), defects
+
+
+def test_the_residual_entries_carry_their_reason() -> None:
+    """The residual is committed data, never silence: the gitlab residual
+    set is exactly the five installer-chained job containers, each with a
+    reason naming the hosting-form constraint."""
+    residual = {
+        job
+        for (provider, job), artifact_class in _isolation_entries().items()
+        if provider == "gitlab" and artifact_class == "residual"
+    }
+    assert residual == {"sast", "sca", "supply-chain-vex", "cbom-repo", "cbom-merge"}

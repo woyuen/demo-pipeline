@@ -1,0 +1,13 @@
+# The committed GitHub action allowlist (design D2 of
+# harden-pipeline-isolation): the only action references the GitHub adapter
+# may execute. An entry is either an external action at its pinned full
+# commit identity — pinned is the integrity, this list is the decision, so
+# adding an action is an explicit, reviewable change to this file — or a
+# local composite path pattern under .github/actions/. Any other `uses:`
+# reference fails the adapter governance gate (gates.adapter_governance),
+# which names the offending file and reference. Both adapters run the same
+# gate (the check-stage twin on GitLab), so the list is provider-agnostic
+# data here in ci/common/.
+actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+./.github/actions/*

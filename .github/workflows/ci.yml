@@ -10,20 +10,24 @@
 # per-ref concurrency is the twin of GitLab's on_new_commit: interruptible,
 # declared here because the concurrency applies to the composed run.
 #
-# Least privilege and fork safety: contents: read at workflow level, no
-# repository secret; the job-level exceptions are the two registry writes
-# (the supply-chain call grant, which its jobs scope themselves narrower,
-# and the promotion's) — the read-only token of a fork's pull request
-# fails the registry chains closed while the analysis evidence still
-# publishes. Every action is pinned by full commit SHA.
+# Least privilege and fork safety: the workflow-level default is the empty
+# map (nothing inherited — every job and call declares its exact grant from
+# the committed grants map, ci/common/gates/job-grants.map, enforced by the
+# governance gate), no repository secret; the registry-writing exceptions are
+# the two registry writes (the supply-chain call grant, which its jobs scope
+# themselves narrower, and the promotion's). The read-only token of a fork's
+# pull request fails the registry chains closed while the analysis evidence
+# still publishes. Every action is a committed allowlist entry at its pinned
+# identity (ci/common/gates/action-allowlist.list, the governance gate).
 name: ci
 
 on:
   push:
+    branches:
+      - main
   pull_request:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

@@ -21,6 +21,13 @@ pre-commit:
       # from the index against HEAD. The local gate entry chains the same
       # preparation, tool, and verdict the pipeline jobs run (design D1).
       run: mise exec -- python3 ci/common/gates/local.py secrets --staged
+    governance:
+      # The adapter governance gate (design D2 of harden-pipeline-isolation):
+      # the committed workflows' action allowlist and grants-map posture,
+      # through the same local gate entry the pipeline's check-stage jobs
+      # run — the same validation, the same committed data, no provider
+      # boundary.
+      run: mise exec -- python3 ci/common/gates/local.py governance
     sast:
       # Staged files only (lefthook omits staged deletions and quotes paths).
       # The local gate entry chains the same preparation, tool, and verdict
