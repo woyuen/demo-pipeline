@@ -25,7 +25,7 @@
 # producer wrote no contract, and its consumers never run); the consumers
 # restore the exact key with no restore-keys fallback; a restore miss
 # fails closed through the preparations' own contract validation. The
-# cross-run shared caches (the 18-hour database window, the release
+# cross-run shared caches (the 24-hour database window, the release
 # tarballs) keep their semantic keys.
 #
 # Least privilege: the workflow-level default is the empty map (nothing
@@ -45,7 +45,7 @@ permissions: {}
 
 jobs:
   # Grype vulnerability-database prefetch (the GitLab check template's
-  # design D6): downloads the database once per 18-hour window into
+  # design D6): downloads the database once per 24-hour window into
   # ci/cache/grypedb/ and shares it across runs through the shared cache; the
   # database it produced — with the GRYPE_DB_OK verification contract it
   # writes beside the same verification — travels to this run's consumers
@@ -68,7 +68,7 @@ jobs:
         with:
           persist-credentials: false
       # The cross-run shared caches: the grype release tarball keyed on the
-      # tool version file, and the database under the shared 18-hour key
+      # tool version file, and the database under the shared 24-hour key
       # (the prefix fallback is the shared window's own semantics — a stale
       # shared entry is refreshed by the committed script).
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -93,7 +93,7 @@ jobs:
       # verification contract travel as run-scoped artifacts — the
       # transport measured green (2026-12-09); the platform's cache
       # service carries a saved entry only to the next run, so it is used
-      # only between runs (the shared 18-hour entry above).
+      # only between runs (the shared 24-hour entry above).
       - name: Publish the prefetched database for this run's consumers
         uses: ./.github/actions/publish
         with:
