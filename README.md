@@ -158,9 +158,13 @@ below; without it only the pending older pipelines are canceled.
 Every artifact the pipeline stores falls into one class (prune-transient-
 artifacts change, design D1), and the classification lives in one committed
 file, `ci/transient-artifacts.list` (one line per identity:
-`<github-upload-name> <gitlab-job> <class>`), which the wiring suites
-(`pnpm test:py`) enforce entry for entry on both providers — an artifact
-declaration that is classified nowhere fails the suite:
+`<identity> <gitlab-job> <class>`, where the identity is the GitHub upload
+name where GitHub uploads it — one artifact per evidence producer since the
+single-run adapter — and the GitLab artifact's label otherwise), which the
+wiring suites (`pnpm test:py`) enforce entry for entry on both providers —
+an artifact declaration that is classified nowhere fails the suite. On
+GitHub the handoffs ride per-run cache entries, so no transient identity is
+uploaded there at all and the cleanup workflow is gone:
 
 - **Transient** — exists only to cross a job boundary: the four gate
   contract dotenvs (`secrets-prepare`, `iac-prepare`, `sast-prepare`,
@@ -615,262 +619,223 @@ within the run-to-run variance of the same pipeline.
 
 ## CI pipeline (GitHub Actions)
 
-`.github/workflows/check.yml`, `.github/workflows/build.yml`,
-`.github/workflows/package.yml` and `.github/workflows/secure.yml` are the
-second provider adapter: the same provider-agnostic machinery (the
+`.github/workflows/ci.yml` (the caller), `.github/workflows/analysis.yml`
+and `.github/workflows/supply-chain.yml` (the two reusable clusters) are
+the second provider adapter: the same provider-agnostic machinery (the
 `ci/gates/` preparations, the `ci/run-*.sh` execution wrappers, the pinned
 images in `ci/tool-images.env`, the pnpm scripts) scheduled by GitHub
-Actions. The check workflow carries the `check` stage, the build workflow
-the `build` stage, the package workflow the `package` stage, and the secure
-workflow the `secure` stage — the supply-chain evidence chain over the
-staged image and the promotion. Every GitLab stage is ported.
+Actions as **one run per push**. A workflow file is a hard run boundary on
+GitHub — mirroring the GitLab file organization produced four independent
+runs per push, with seven in-run twins compensating for the boundary. The
+`workflow_call` composition removes it: the caller declares the only
+push and pull_request triggers, calls the two clusters, and hosts the
+promotion as a caller-level job needing both units.
 
-- **Job-for-job parity.** Each workflow declares the same jobs as the GitLab
-  stage template it mirrors: the check workflow the seven check-stage jobs
-  (`lint`, `secrets-prepare` → `secrets`, `check-digests`, `grype-db`,
-  `iac-prepare` → `iac`), the build workflow the seven build-stage jobs
-  (`build`, `test`, `gate-logic`, `sast-prepare` → `sast`, `sca-prepare` →
-  `sca`), the package workflow the single merged-trivial-pair job
-  `docker-build` — each running the identical command its GitLab counterpart
-  runs (`pnpm lint`, `pnpm build`, `pnpm test`, the two
-  `PYTHONPATH=ci python3 -m gates.…` preparations per gate,
-  `ci/run-secrets.sh`, `ci/run-iac.sh`, `ci/run-sast.sh`, `ci/run-sca.sh`,
-  the `ci/gates` digest guard, the `ci/lint-py.sh` + `ci/test-py.sh` chain,
-  the grype-db pair, and `ci/run-docker-build.sh`) with the same dependency
-  edges. No gate flag, severity threshold, or exit-code mapping is written
-  inline; the wiring suite (`test/gates/test_github_adapter_wiring.py`,
-  hermetic, run by `pnpm test:py`) is parameterized over all four
-  (workflow, template, job-set) descriptors and enforces the parity, the
-  image pins, the in-run twin set and twin parity, and the least-privilege
-  frame.
-- **Token and triggers.** `permissions: contents: read` at workflow level;
-  the job-scoped exceptions are the registry-writing jobs (`docker-build`
-  in the package workflow; in the secure workflow `docker-build`,
-  `supply-chain-sign` and `docker-promote`), which grant themselves
-  `packages: write` at job level, and — secure workflow only — the two
-  image-pulling jobs (`cbom-image`, `supply-chain-sbom`), which grant
-  themselves `packages: read` at job level. No other job declares a
-  permission, no workflow carries a scope at workflow level, and the
-  wiring suite refuses any scope outside those five jobs. Triggers
-  are `push` and `pull_request` only, `pull_request_target` never used, and
-  no repository secret is referenced — a fork's pull request runs the checks
-  unprivileged, and on the package and secure workflows its read-only token
-  fails the ghcr.io pushes closed (the documented fork-safety consequence: a
-  red `docker-build` twin on the fork, the digest and signing chains never
-  start, the promotion never runs, while the analysis twins still run and
-  publish their evidence). The runner
-  is pinned (`runs-on: ubuntu-24.04`), and every action is pinned by full
+- **The cluster cut (design D1).** The clusters are cut where the
+  dependency graph has no edges:
+  - `analysis.yml` — every job that consumes neither the staged image
+    digest nor the vulnerability database: `lint`, the secrets pair
+    (`secrets-prepare` → `secrets`), `check-digests`, the iac pair, the
+    production `build` and `test`, `gate-logic`, the sast pair. Starts at
+    run start.
+  - `supply-chain.yml` — every consumer of the digest and/or the
+    database: the run's single `grype-db` prefetch, `docker-build`, the
+    sca pair (`sca-prepare` → `sca`), the CBOM chain (`cbom-repo`,
+    `cbom-image`, `cbom-merge-prepare` → `cbom-merge`), the SBOM
+    catalogue (`supply-chain-sbom`), the VEX chain
+    (`supply-chain-vex-prepare` → `supply-chain-vex`) and the signing
+    chain (`supply-chain-sign-prepare` → `supply-chain-sign`). Starts at
+    run start — the image is staged while the analysis gates still run.
+  - `docker-promote` is the caller's own job: it needs both workflow
+    units, downloads the wrapper's complete audited evidence set by name
+    from the same run into `reports/`, and runs the committed audit
+    wrapper unchanged.
+    Zero twins: every job is declared once and runs once per run.
+- **Job-for-job parity on the union (design D2).** The wiring suite
+  (`test/gates/test_github_adapter_wiring.py`, hermetic, run by
+  `pnpm test:py`) asserts that the union of the two cluster files' jobs —
+  plus the caller's promotion — is job-for-job the union of the four
+  GitLab stage templates: the same names, the identical commands (each
+  job's chained script or run step, split on the `&&` joins), and the
+  same dependency edges (the caller's two unit edges stand in for the
+  cross-stage ones). No gate flag, severity threshold, or exit-code
+  mapping is written inline; the suite's deliberately non-conforming
+  samples (a template job missing from the union or declared twice, an
+  inline tool flag, a bare-tag image, a permission outside the
+  exceptions, a handoff uploaded as an artifact or keyed without the run
+  identity, a promotion download left out, a composite carrying gate
+  policy) fail it.
+- **Repeated steps are local composites (design D3).** Four composites
+  under `.github/actions/` factor the measured step patterns:
+  `node-setup` (checkout, the pinned pnpm store cache keyed on the
+  committed lockfile — the key computed in the workflow, hashFiles being
+  unavailable in composite steps — and the frozen install), `image-run`
+  (the runtime-invocation shape: the entrypoint cleared so the committed
+  wrapper runs in the image's shell, the workspace mounted read-only, the
+  writable directories pre-created runner-owned and mounted read-write
+  over it, the environment passed by name — parameterized by the image,
+  the env list, the mounts and the chained script), `publish` (one named
+  evidence upload) and `fetch` (the by-name evidence download). Each
+  composite is policy-free; a local composite is referenced by its
+  in-repo path and reviewed with the commit that changes it — the
+  documented exception to SHA-pinning external actions (a
+  repository-local file carries no external reference to pin; the same
+  tracking-pin class as the PyYAML apk package). The four external
+  actions keep their full-SHA pins.
+- **Handoffs ride the run's cache; artifacts carry evidence only (design
+  D5).** Every job-boundary carrier that is not proof — the gate
+  contracts (the preparation dotenvs), the CBOM transport bundle, and the
+  vulnerability-database transport with its `GRYPE_DB_OK` verification
+  contract inside it — travels as a per-run `actions/cache` entry whose
+  exact key names the run (`handoff-<name>-run-${{ github.run_id }}`):
+  the producer saves at its post-step — `needs:` places the save ahead of
+  every restore, and `actions/cache` saves only on job success, which is
+  already the fail-closed semantics (a failed producer wrote no
+  contract, and its consumers never run) — the consumers restore the
+  exact key with no `restore-keys` fallback, and a restore miss fails
+  closed through the consuming preparation's own contract validation,
+  naming the missing handoff. The cache pool is separate from the
+  artifact storage the quota bills: only evidence is uploaded, so the
+  heavy handoffs cost the quota nothing. GitLab needs no counterpart: its
+  heavy transport already rides the runner cache, its contracts expire in
+  one hour by themselves, and its evidence is measured small (the runs of
+  2026-12-10: ~5 MB per pipeline).
+- **Token and triggers.** `permissions: contents: read` at workflow
+  level; the job-scoped exceptions are the registry-writing jobs
+  (`docker-build`, `supply-chain-sign`, and the caller's
+  `docker-promote`), which grant themselves `packages: write` at job
+  level, the two image-pulling jobs (`cbom-image`, `supply-chain-sbom`),
+  which grant themselves `packages: read` at job level, and the caller's
+  `supply-chain` call, which grants `packages: write` because a called
+  job cannot exceed the caller's grant (its jobs scope themselves
+  narrower inside). No other job declares a permission, and the wiring
+  suite refuses any scope outside those jobs. Triggers are `push` and
+  `pull_request` on the caller only, `pull_request_target` never used,
+  and no repository secret is referenced — a fork's pull request runs the
+  checks unprivileged, and its read-only token fails the ghcr.io pushes
+  closed (the documented fork-safety consequence: a red `docker-build`
+  job on the fork, the digest and signing chains never start, the
+  promotion never runs, while the analysis cluster still runs and
+  publishes its evidence). The runner is pinned
+  (`runs-on: ubuntu-24.04`), and every external action is pinned by full
   commit SHA: `actions/checkout` v7 (`persist-credentials: false`),
   `actions/upload-artifact` v7, `actions/download-artifact` v8,
   `actions/cache` v6 (bumped from v4 after the first run: v4 targets
   Node 20, which the runner deprecates; v6.1.0 targets Node 24 natively).
-- **Contracts travel as data.** GitLab injects a preparation's dotenv report
-  natively; GitHub has no equivalent. The preparations upload their contracts
-  (`reports/secrets.env`, `reports/iac.env`, `reports/sast.env`,
-  `reports/sca.env`) as named artifacts, the gate jobs download them by name,
-  and the committed loader (`ci/load-contract.sh`) appends their single-line
-  `KEY=VALUE` lines to `$GITHUB_ENV` verbatim — never sourced, failing closed
-  naming the missing artifact or the offending line, and carrying no gate
-  policy of its own.
 - **Every job runs in its pinned image.** Every image reference in the
-  workflow is the literal digest-pinned reference of `ci/tool-images.env`
-  — GitHub rejects the `env` context in `container.image` (measured at the
-  first push, 2026-12-03), so the workflow carries no `env:` block and the
-  wiring suite enforces the single-source parity entry-for-entry instead.
-  Where the runner
-  can host the image, the job is a `container:` job (the Node, Python and
-  Trivy images), clearing the entrypoint of the tool-entrypoint image
-  (Trivy — the twin of GitLab's `entrypoint: [""]`). Where it cannot —
-  measured on the first run: the pinned Alpine base is musl and ships no
-  bash (`grype-db`, and in the build workflow `sca`, which runs the same
-  fallback shape with grype installed through the writable bin mount), the
-  Kingfisher image's container user cannot write the runner's file-commands
-  directory (`secrets`), the Semgrep image is musl without bash
-  (`sast`), and the pinned buildah image's user-namespace setup is refused
-  inside the job container (`docker-build` in the package workflow,
-  measured at the first real run, 2026-12-08:
-  `unshare(CLONE_NEWUSER): Operation not permitted`) — the job runs on the
-  GitHub-hosted runner and invokes the same
-  digest-pinned image through the container runtime, with the image's
-  entrypoint cleared (the Kingfisher entrypoint IS the tool; buildah's too),
-  in one
-  invocation that chains the committed scripts, with the workspace mounted
-  read-only and only the directories the job must write mounted read-write
-  over it: the scanner never writes into the project. Three measured
-  accommodations make the writes work: the writable directories are
-  pre-created runner-owned (a cache-restore miss leaves no directory, and
-  docker would create the mount point root-owned, unwritable by the runner
-  uid), the report directory is opened for the image's own uid
+  clusters is the literal digest-pinned reference of `ci/tool-images.env`
+  — GitHub rejects the `env` context in `container.image` (measured at
+  the first push, 2026-12-03), so the workflows carry no `env:` image
+  block and the wiring suite enforces the single-source parity
+  entry-for-entry, including the `image-run` composite's image input. The
+  composites carry no image of their own: the literal arrives as the
+  input, still the identical pinned entry. Where the runner can host the
+  image, the job is a `container:` job (the Node, Python and Trivy
+  images, and the theia image), clearing the entrypoint of the
+  tool-entrypoint images (Trivy, theia — the twin of GitLab's
+  `entrypoint: [""]`). Where it cannot — measured on the first runs: the
+  pinned Alpine base is musl and ships no bash (`grype-db`, `sca`,
+  `cbom-repo`, `cbom-merge`, `supply-chain-sbom`, `supply-chain-vex`,
+  `supply-chain-sign`, `docker-promote` — the ones running on Alpine),
+  the Kingfisher image's container user cannot write the runner's
+  file-commands directory (`secrets`), the Semgrep image is musl without
+  bash (`sast`), and the pinned buildah image's user-namespace setup is
+  refused inside the job container (`docker-build`, measured at the first
+  real run, 2026-12-08:
+  `unshare(CLONE_NEWUSER): Operation not permitted`) — the job runs on
+  the GitHub-hosted runner and invokes the same digest-pinned image
+  through the container runtime, with the image's entrypoint cleared, in
+  one invocation that chains the committed scripts, with the workspace
+  mounted read-only and only the directories the job must write mounted
+  read-write over it: the scanner never writes into the project. Three
+  measured accommodations make the writes work: the writable directories
+  are pre-created runner-owned (a cache-restore miss leaves no directory,
+  and docker would create the mount point root-owned, unwritable by the
+  runner uid), the report directory is opened for the image's own uid
   (`chmod 0777 reports` — Kingfisher's `app` user writes the SARIF), and
-  the grype-db and sca containers run as the runner's own uid with grype
-  installed through a writable bin mount (grype creates its database
-  directory 700-root, which the cache save's tar cannot read otherwise).
-  The buildah container's measured accommodation is different in kind: the
+  the grype containers run as the runner's own uid with grype installed
+  through a writable bin mount (grype creates its database directory
+  700-root, which the cache save's tar cannot read otherwise). The
+  buildah container's measured accommodation is different in kind: the
   runner's Docker confinement refuses the user-namespace setup buildah
-  needs (`unshare(CLONE_NEWUSER)`) even in a plain `docker run` — measured
-  locally on the same daemon, `--security-opt seccomp=unconfined` alone is
-  still refused; the pair with `--security-opt apparmor=unconfined` lets
-  the build through, and the real run of 2026-12-08 froze the pair.
-  The `sast` job additionally passes the PyYAML tracking pin into the
-  container by name (`PYYAML_VERSION`, the same tracking pin the GitLab
-  template carries: a package is not an image and carries no digest), and
-  the two diff-scoped tool jobs (`secrets` in the check workflow, `sast` in
-  the build workflow) check out the full history (`fetch-depth: 0`):
-  measured on the runs of 2026-12-04, the default shallow checkout lacks the
-  pull request's base commit object, which the tools' own baseline handling
-  (semgrep's `--baseline-commit`, kingfisher's `--since-commit`) resolves
-  through git inside the container.
-- **Concurrency.** A newer run on the same ref cancels the outdated
-  in-progress one (`concurrency` with `cancel-in-progress: true`), and it
-  needs no operator project setting. The documented deviation: GitLab's
-  cancel-everything-on-first-failure (`on_job_failure: all`) has no GitHub
-  equivalent — a failing job marks the run failed but in-flight siblings run
-  to completion.
-- **The prefetch twin (the build workflow's second documented deviation).**
-  GitLab declares the cross-stage `grype-db` need in the single pipeline
-  graph; GitHub Actions expresses `needs` only within one workflow run, so
-  the build workflow declares its own `grype-db` prefetch job — the
-  identical twin of the check workflow's (the same committed script pair, no
-  verdict of its own) — and `sca-prepare` needs it within the workflow,
-  `sca` needs both it and `sca-prepare`: the only way the GitLab edge
-  survives as a real, fail-closed dependency. The same-run handoff rides a
-  run-scoped artifact: the twin publishes the database it produced
-  (`if-no-files-found: error`, `retention-days: 1`) and its consumers
-  download it by name. The measured reason (runs of 2026-12-04): the
-  platform's cache is best-effort and cannot carry the handoff — the two
-  workflows' twins race the shared key's reservation (the loser's save is a
-  warning that leaves no entry), an entry existing outside the run's restore
-  scope skips the save globally, and even a save key the build workflow alone
-  declares left the consumers without the database. The cache stays where it
-  is reliable: the twin restores the shared `grype-db` entry for the
-  committed script's 18-hour restore-plus-early-exit, and carries no cache
-  save of its own — the check workflow's twin maintains the shared entry, so
-  a lost save costs only a redundant download on a later run. The prefetch
-  wrapper itself learned the third measured fact: **a stamp is not a
-  database** — a cache directory holding the stamp alone (a partial restore,
-  or a save a failed consumer job's post-step still wrote) is treated as
-  holding no database, and the download runs; the shared entry self-heals
-  when the check workflow's uncontended twin rewrites it.
-- **The package stage and its ghcr.io push.** The package workflow's
-  `docker-build` job mirrors the GitLab stage's merged trivial pair: the
-  unchanged `ci/run-docker-build.sh` builds the committed Dockerfile with
-  buildah (no daemon, `STORAGE_DRIVER: vfs`, `BUILDAH_ISOLATION: chroot`),
-  pushes `:staging` to the platform registry, and records the
-  registry-retained digest. The registry is ghcr.io with the per-job
-  workflow token — the GitHub twin of GitLab's ephemeral
+  needs even in a plain `docker run` — measured locally on the same
+  daemon, `--security-opt seccomp=unconfined` alone is still refused; the
+  pair with `--security-opt apparmor=unconfined` lets the build through,
+  and the real run of 2026-12-08 froze the pair. The `sast` job
+  additionally passes the PyYAML tracking pin into the container by name
+  (`PYYAML_VERSION`, the same tracking pin the GitLab template carries: a
+  package is not an image and carries no digest), and the two diff-scoped
+  tool jobs (`secrets`, `sast`) check out the full history
+  (`fetch-depth: 0`): measured on the runs of 2026-12-04, the default
+  shallow checkout lacks the pull request's base commit object, which the
+  tools' own baseline handling (semgrep's `--baseline-commit`,
+  kingfisher's `--since-commit`) resolves through git inside the
+  container.
+- **Contracts travel as data.** GitLab injects a preparation's dotenv
+  report natively; GitHub has no equivalent. The preparation's contract
+  arrives as the run's cache handoff, the consuming gate job restores it
+  by the exact run key, and the committed loader (`ci/load-contract.sh`)
+  appends its single-line `KEY=VALUE` lines to `$GITHUB_ENV` verbatim —
+  never sourced, failing closed naming the missing file or the offending
+  line, and carrying no gate policy of its own.
+- **The prefetch and its handoff.** The single `grype-db` job (in the
+  supply-chain cluster, needed by the SCA and VEX chains exactly as the
+  GitLab `needs:` graph declares) downloads the database once per
+  18-hour window: it restores the shared `grype-db` cache entry (the
+  prefix fallback is the shared window's own semantics — a stale entry is
+  refreshed by the committed script) and saves it back, so a fresh entry
+  is a restore-plus-early-exit. The database it produced — with the
+  `GRYPE_DB_OK` contract the script writes beside the same verification —
+  travels to this run's consumers as the per-run handoff entry (design
+  D5), whose save only happens on success; a prefetch that produced no
+  database fails the job and publishes no contract. With one prefetch per
+  run the four-workflows' twin race is gone by construction (the runs of
+  2026-12-04 measured the two twins racing the shared key's reservation —
+  the loser's save is a warning that leaves no entry — which is why the
+  same-run handoff must not be the shared entry). The prefetch wrapper's
+  third measured fact stands: **a stamp is not a database** — a cache
+  directory holding the stamp alone is treated as holding no database,
+  and the download runs.
+- **The supply-chain chain and the promotion.** `docker-build` (in the
+  supply-chain cluster, starting at run start) pushes `:staging` to ghcr.io
+  with the per-job workflow token — the GitHub twin of GitLab's ephemeral
   `CI_REGISTRY_USER`/`CI_REGISTRY_PASSWORD` pair, minted for the job and
-  revoked at job end, never stored: the job env maps
-  `CI_REGISTRY=ghcr.io`, the literal lowercase image path
-  (`ghcr.io/woyuen/demo-pipeline` — ghcr refuses uppercase paths), the
-  actor as the user, and `${{ github.token }}` as the password, passed
-  into the build container by name. Measured on the first real run
-  (2026-12-08): the push job passes — build, login and staging push all
-  succeed with the per-job token (no one-time package setting was needed).
+  revoked at job end, never stored (measured 2026-12-08: build, login and
+  push all succeed with it) — and records the registry-retained digest.
   The digest evidence (`reports/image-digest.txt` and the dotenv contract
-  `reports/image.env`) is published as the named artifacts `image-digest`
-  and `image-digest-contract` with `if: always()`, so a job that fails
-  after the registry retained a digest still carries the handoff the
-  secure workflow downloads by name and loads with `ci/load-contract.sh`
-  (measured 2026-12-09).
-- **The secure stage: in-run twins, the evidence chain, the promotion.**
-  The secure workflow mirrors the GitLab secure template's ten jobs
-  (`cbom-repo`, `cbom-image`, `cbom-merge-prepare` → `cbom-merge`,
-  `supply-chain-sbom`, `supply-chain-vex-prepare` → `supply-chain-vex`,
-  `supply-chain-sign-prepare` → `supply-chain-sign`, `docker-promote`) over
-  the identical committed commands, and redeclares the cross-stage
-  producers as in-run twins (the package workflow's documented deviation
-  generalized): `docker-build` (the byte-identical twin of the package
-  job), `grype-db` (the prefetch twin, restore-only), and the four
-  analysis pairs (`sast-prepare` + `sast`, `secrets-prepare` + `secrets`,
-  `sca-prepare` + `sca`, `iac-prepare` + `iac`) — the price of GitHub's
-  run-scoped artifact boundary, since the promotion's in-job audit needs
-  the four analysis SARIFs and the staged digest inside one run. The twins
-  are copies and the copy is enforced: the wiring suite's twin-parity
-  check compares each twin with its standalone counterpart in
-  `package.yml`/`build.yml`/`check.yml` entry for entry, so a drifted copy
-  fails `pnpm test:py`. The staged digest travels by name from the twin's
-  `image-digest`/`image-digest-contract` artifacts, loaded as data by
-  `ci/load-contract.sh` into every image-consuming job; the CBOM, SBOM,
-  matcher and signing documents upload under their own names with
-  `if: always()` — a failing gate keeps its evidence (measured live the
-  same day: the matcher's blocking exit still published its reports) —
-  and the promotion downloads the wrapper's complete audited evidence set
-  by name into `reports/` before the audit runs. The promotion runs in the
-  pinned Alpine base through the runtime fallback (the grype-db shape —
-  `ci/install-regctl.sh` and `ci/run-docker-promote.sh` chained in one
-  invocation, the workspace read-only, only `reports/` and the tarball
-  cache mounted read-write over it) and
-  publishes the pushed digest either way. Measured on the first real run
-  (2026-12-09, push event, every job green): theia hosted its container
-  form; the same-run ghcr pull worked with the sibling jobs'
-  `packages: read` token (no one-time package setting); Cosign's four
-  attestation pushes and the digest signature succeeded with the per-job
-  workflow token; and the promotion's copy published the commit-SHA tag
-  with the retained digest matching the staged one (skopeo's copy, at the
-  time of the measurement — the promotion's tool is the release-pinned
-  regctl binary since the regctl change).
-- **SARIF evidence.** `secrets` publishes `reports/kingfisher.sarif`, `iac`
-  publishes `reports/trivy-iac.sarif`, `sast` publishes
-  `reports/semgrep.sarif`, and `sca` publishes `reports/grype-sca.json` and
-  `reports/grype-sca.sarif` as artifacts with `if: always()`, so a blocking
-  verdict still carries its evidence. In the secure workflow the same
-  always-publish covers the CBOM documents, the SBOM set, the matcher's
-  reports, the signing evidence (the public key and the four attestation
-  bundles) and the pushed digest, each under its own name.
-- **Artifact retention: the one-day fallback and the cleanup beside it.**
-  GitHub's retention floor is one day, so every transient upload — the
-  seven contract uploads (`secrets-contract`, `iac-contract`,
-  `sast-contract`, `sca-contract`, `cbom-contract`, `vex-contract`,
-  `sign-contract`), the pre-validation `cbom-merged` document, and the
-  `grype-db` transport — declares `retention-days: 1`, while no evidence
-  upload (the reports, documents, bundles, digest records) declares any
-  retention and keeps the platform default. The wiring suite enforces the
-  classification entry for entry against `ci/transient-artifacts.list`,
-  the same committed file the GitLab templates and the
-  [cleanup workflow](#the-cleanup-run) consume — the two providers cannot
-  drift. The one-day floor is only the fallback: the cleanup workflow
-  deletes exactly these names minutes after each stage workflow completes,
-  whatever its conclusion, so transient bytes normally live minutes, not
-  the day the platform forces as a worst case.
-
-### The cleanup run
-
-GitHub has no sub-day retention, so `.github/workflows/cleanup.yml` runs
-beside the one-day fallback: it triggers on `workflow_run` over exactly the
-four stage workflows (`check`, `build`, `package`, `secure`) with
-`types: [completed]` — success **and** failure — and prunes the completed
-run's transient artifacts minutes after the run ends. The trigger never
-touches the triggering run's recorded conclusion: a failing cleanup is
-visible only as its own failed run.
-
-- **Least privilege.** The workflow grants nothing at workflow level
-  (`permissions: {}`); its single job grants only `actions: write` at job
-  level — the artifact-management scope — and every action it uses
-  (the checkout) is pinned by full commit SHA like the other workflows'. A
-  fork pull request is unaffected beyond intent: the cleanup's workflow
-  file lives on the default branch and runs with the repository's token,
-  deleting only that completed run's transient names.
-- **The deletion list is one committed source.** The wrapper
-  (`ci/run-cleanup.sh`, POSIX sh, the `run-*.sh` family) consumes
-  `ci/transient-artifacts.list` as its only deletion list: it lists the
-  completed run's artifacts through the Actions REST API
-  (`gh api`) and deletes exactly the names classified `transient` there.
-  Evidence is never touched — a failing gate's reports stay downloadable
-  after the cleanup — and no artifact of any other run is addressed.
-- **Fail-closed guards.** The wrapper names and refuses every missing
-  input before anything is listed: the triggering run id, the API base,
-  the repository, the token variable, the classification file, and the
-  `gh` client itself.
-- **The `gh` client is a tracking dependency.** The cleanup runs on the
-  hosted runner with the platform's own `gh` CLI — runner-provided, not a
-  digest-pinnable image (the PyYAML apk precedent: a package is not an
-  image and carries no digest). The token reaches the client through its
-  `GH_TOKEN` environment variable only, never an argument.
-- **Standing act limitation:** `workflow_run` never fires under the local
-  emulation (`act` does not run this trigger type), so the cleanup's real
-  behavior — the listing, the deletion, the evidence left intact — is
-  proven on real provider runs only, like every other platform fact on
-  this page.
+  `reports/image.env`) is published even on failure as the one
+  `image-digest` artifact, loaded as data by `ci/load-contract.sh` into
+  every image-consuming job. The CBOM, SBOM, matcher and signing
+  documents upload under one artifact per producer with `if: always()` —
+  a failing gate keeps its evidence (measured live: the matcher's
+  blocking exit still published its reports) — and the caller's
+  `docker-promote` downloads the wrapper's complete audited evidence set
+  by name into `reports/` before the audit runs. The promotion runs in
+  the pinned Alpine base through the runtime fallback (`ci/install-regctl.sh`
+  and `ci/run-docker-promote.sh` chained in one invocation, the workspace
+  read-only, only `reports/` and the tarball cache mounted read-write
+  over it) and publishes the pushed digest either way. Measured on the
+  first real run (2026-12-09, push event, every job green): theia hosted
+  its container form; the same-run ghcr pull worked with the sibling
+  jobs' `packages: read` token (no one-time package setting); Cosign's
+  four attestation pushes and the digest signature succeeded with the
+  per-job workflow token; and the promotion's copy published the
+  commit-SHA tag with the retained digest matching the staged one.
+- **Evidence uploads: one artifact per producer (design D4).** The
+  uploads are exactly the run's proof: `image-digest` (the digest pair),
+  `kingfisher-sarif`, `semgrep-sarif`, `trivy-iac-sarif`, `grype-sca`
+  (the SCA report pair), `cbom-repo`, `cbom-image`, `cbom-merged` (the
+  validated document, published once by the merge execution — the
+  GitHub-only re-upload under a second name is gone, matching the GitLab
+  shape), `sbom` (the three-document set), `matcher` (the matcher's four
+  reports), `cosign-pub`, `cosign-bundles` (the four attestation bundles)
+  and `pushed-image` (the pushed digest pair). No upload declares a
+  retention override, and the classification
+  (`ci/transient-artifacts.list`) is enforced entry for entry by the
+  wiring suite: GitHub uploads evidence only. There is no cleanup
+  workflow: with no transient uploads there is nothing to prune — the
+  handoff cache entries evict themselves under the platform's own
+  retention, and the artifact list stays inside the storage quota.
 
 ### The verification key in the registry
 
@@ -918,7 +883,8 @@ place before anything is published (prune-transient-artifacts, design D4):
 - **Action SHAs.** The four actions are pinned by full commit SHA, resolved
   against the official repositories. To bump a pinned major tag (never a
   mutable reference), resolve the tag to the commit it points to and update
-  the `uses:` lines:
+  the `uses:` lines (in the three workflow files and, for checkout and
+  cache, in the composites that carry them):
 
   ```sh
   git ls-remote https://github.com/actions/checkout 'refs/tags/v7*'
@@ -929,16 +895,16 @@ place before anything is published (prune-transient-artifacts, design D4):
   An action bump is an explicit reviewable change, like an image digest: land
   it, and let the hooks and one real run re-prove the workflow
   (`mise exec -- check-jsonschema --builtin-schema vendor.github-workflows
-  .github/workflows/check.yml`, the same command for
-  `.github/workflows/build.yml`, `.github/workflows/package.yml` and
-  `.github/workflows/secure.yml`, then `pnpm test:py`).
-- **Image digests now live in five places.** A digest refresh (see
+  .github/workflows/ci.yml`, the same command for
+  `.github/workflows/analysis.yml` and `.github/workflows/supply-chain.yml`,
+  then `pnpm test:py`).
+- **Image digests live in five places.** A digest refresh (see
   "Refreshing a pinned image digest") updates `ci/tool-images.env` (the
-  single source), the GitLab root `variables:` block, and the job image
-  references of the four GitHub workflows — `check.yml`, `build.yml`,
-  `package.yml` and `secure.yml` (their containers and runtime
-  invocations) — in one reviewable change; all four adapters' wiring
-  suites fail until everything matches the pinned file.
+  single source), the GitLab root `variables:` block, the two cluster
+  files' image references (`analysis.yml` and `supply-chain.yml` — their
+  job containers and `image-run` inputs; the caller carries none), and
+  the Dockerfile's two `ARG` pins, in one reviewable change; the adapters'
+  wiring suites fail until everything matches the pinned file.
 - The workflow is schema-checked in `pre-commit` (staged
   `.github/workflows/*.yml` against the vendored `vendor.github-workflows`
   builtin, the same pinned `check-jsonschema`), so a malformed workflow is
@@ -999,75 +965,24 @@ the same tools the pipeline jobs run:
 
 ```sh
 pnpm ci:local [jobs…]    # GitLab: gitlab-ci-local over .gitlab-ci.yml + ci/templates/
-pnpm ci:local:gh [jobs…] # GitHub: act over .github/workflows/*.yml
 ```
 
 With no argument every job runs; job names select a subset (they are passed
-through to the emulator untouched). Both entries are thin, policy-free
-wrappers (`ci/local-gitlab.sh`, `ci/local-github.sh`): each guards its
-prerequisites fail-closed — the container runtime reachable, the pinned
-emulator resolvable through mise, its emulation images present in
-`ci/tool-images.env` — naming what is missing, then composes the emulator
-invocation and propagates its exit code. A failing emulated job fails the
-entry. No digest literal appears in any wrapper or package script; the
-emulation images (`LOCAL_REGISTRY_IMAGE`, `ACT_RUNNER_IMAGE`,
-`ACT_NODE_IMAGE`) are pinned in the same single file and refreshed by the
-same ["Refreshing a pinned image digest"](#refreshing-a-pinned-image-digest)
+through to the emulator untouched). The entry is a thin, policy-free
+wrapper (`ci/local-gitlab.sh`): it guards its prerequisites fail-closed —
+the container runtime reachable, the pinned emulator resolvable through
+mise, its emulation image present in `ci/tool-images.env` — naming what is
+missing, then composes the emulator invocation and propagates its exit
+code. A failing emulated job fails the entry. No digest literal appears in
+any wrapper or package script; the emulation image (`LOCAL_REGISTRY_IMAGE`)
+is pinned in the same single file and refreshed by the same
+["Refreshing a pinned image digest"](#refreshing-a-pinned-image-digest)
 procedure. The git hooks never invoke an emulator: the pre-commit and
-pre-push gates keep running through `ci/gates/local.py`.
+pre-push gates keep running through `ci/gates/local.py`. The GitHub adapter
+has no local emulator: its structure is enforced by the hermetic wiring
+suite, and its platform facts are proven on real runs.
 
-#### The GitHub entry
-
-`pnpm ci:local:gh` needs docker and the mise-provisioned act pin. The wrapper
-reads the pinned `ACT_RUNNER_IMAGE` (act's `-P` mapping for the workflows'
-`ubuntu-24.04` label — the mapping that also suppresses act's first-run
-default-image prompt, so no act configuration file is created), seeds act's
-persistent `act-toolcache` volume with node for both libc worlds (the glibc
-node extracted from the pinned `NODE_IMAGE`, the musl one from the pinned
-`ACT_NODE_IMAGE`, plus a generated libc-detecting launcher — act's
-JavaScript actions exec node inside the job container and the workflow
-images lack it, and act's CLI container options are ignored for jobs that
-declare `container:`), and extends the emulated PATH so the launcher is
-found. act auto-detects and bind-mounts the docker daemon socket into every
-emulated job by default (the workflows' fallback jobs run docker on the
-runner through it). No local registry is started. The package workflow's
-`docker-build` job cannot be exercised locally at all — measured on its
-first attempt (2026-12-08): act fails to create the job container before
-any step (`failed to create container: 'no command specified'` — the
-pinned buildah image declares no `CMD`, and act creates `container:` job
-containers with a fixed entrypoint and no command), on top of the
-JavaScript-step limitation below and with no delivery path for the
-registry variables into a `container:` job (`--container-options` is
-ignored there; the workflow env pins ghcr.io by design). The real run is
-the package job's proof.
-
-Measured divergences of act (0.2.99), verbatim where quoted, recorded
-2026-12-08:
-
-- act runs the selected job's `needs:` chain first (`pnpm ci:local:gh sast`
-  starts with `sast-prepare`), fetches the referenced actions from
-  github.com on demand, runs the job containers with the workflows' own
-  pinned images on host networking, uses a synthetic `GITHUB_TOKEN` (no
-  OIDC, no real token), and its artifact and cache handling are its own.
-- act's `--job` flag takes exactly one job name (repeating it finds no
-  stages), so requested job names run as sequential act invocations,
-  stopping at the first failure. A job name that exists in both workflows
-  selects act's first match (`-j grype-db` runs the build.yml twin and
-  silently skips the check.yml one; `-j docker-build` selects the package
-  workflow's job).
-- **The local GitHub run cannot complete on this toolchain.** The
-  workflows' JavaScript steps (`actions/upload-artifact`,
-  `actions/cache`, `actions/download-artifact`) fail with
-  `Input does not meet YAML 1.2 "Core Schema" specification:
-  include-hidden-files` (then `overwrite`, and the same class for the
-  cache/download actions' boolean inputs) — act's own embedded
-  `@actions/core` validation rejects the boolean inputs the real runner
-  would materialize from the actions' `action.yml` defaults. No act
-  option bypasses it (`--env` is deleted for `uses:` steps,
-  `--container-options` is ignored for jobs declaring `container:`, and
-  there is no input-validation skip flag). Measured at the docker API:
-  hyphenated env names do reach container processes, so the gap is in
-  act's delivery, not the container runtime.
+#### The GitLab entry
 
 **Fidelity boundary — what a local run proves and what it does not.** A
 local run exercises the adapter's _structure_: the `needs:` graph, the
@@ -1076,20 +991,6 @@ committed wrappers (`ci/run-*.sh` byte for byte), and fail-closed behavior.
 It never proves the platform's measured behavior: the runner's privilege and
 uid accommodations, the file-command permissions, the cache semantics, and
 the job token's real permissions are facts of real provider runs.
-
-**What the GitHub entry proves locally today, and what it does not.** The
-fail-closed guards, the job-name selection, and the emulator's exit-code
-propagation — the behavior hermetically tested in
-`test/gates/test_local_github.py` — plus structural inspection of the
-workflows (`act --list`). The JavaScript steps above are act-blocked (and
-the package job's container is act-uncreatable), so a
-full green GitHub run — and with it any claim about the workflows' behavior
-under act — waits for an act fix; the wrapper is ready for it as-is. As
-everywhere on this page: platform facts (the runner's privilege and uid
-accommodations, the file-command permissions, the cache semantics, the
-token's real permissions) are proven on real provider runs only.
-
-#### The GitLab entry
 
 `pnpm ci:local` needs docker and the mise-provisioned pins (`mise install`
 provisions `gitlab-ci-local` and a static `rsync`). The wrapper starts the
@@ -1440,11 +1341,11 @@ by the digest guard (`PYTHONPATH=ci python3 -m gates.check_digests`, the
    that reuses the Node build image — and commit the change for review.
    Every digest is now declared in five places and they must move
    together: the pinned file `ci/tool-images.env` (the single source),
-   the GitLab root `variables:` block, and the job image references of
-   the four GitHub workflows, `check.yml`, `build.yml`, `package.yml`
-   and `secure.yml` (their containers and runtime invocations) — all
-   four adapters' wiring suites fail until everything matches the pinned
-   file. For quay.io images, measure the registry's rebuild behavior
+   the GitLab root `variables:` block, the two GitHub cluster files'
+   image references (`analysis.yml` and `supply-chain.yml` — their job
+   containers and `image-run` inputs; the caller carries none), and the
+   Dockerfile's two `ARG` pins — the adapters' wiring suites fail until
+   everything matches the pinned file. For quay.io images, measure the registry's rebuild behavior
    first: the `skopeo/stable` stream used to rebuild its tags — including
    the versioned ones — and garbage-collect the previously pinned
    manifests (measured twice, 2026-12-08 and 2026-12-09, the runner's

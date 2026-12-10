@@ -1,61 +1,71 @@
-# The committed artifact classification (prune-transient-artifacts, design
-# D1): the single source both providers' wiring suites and the GitHub
-# cleanup consume, so the two adapters cannot drift and no artifact is
-# unclassified. One line per identity:
+# The committed artifact classification (the prune-transient-artifacts
+# change's grammar, amended by the single-run adapter change): the single
+# source both providers' wiring suites consume, so the two adapters cannot
+# drift and no artifact is unclassified. One line per identity:
 #
-#   <github-upload-name> <gitlab-job> <class>
+#   <identity> <gitlab-job> <class>
 #
-# <gitlab-job> names the GitLab job whose artifact block publishes the
-# identity; `-` where a provider has no counterpart (the grype-db
-# transport travels by GitHub artifact only — GitLab shares the database
-# by cache — and the grype-db contract travels by GitLab artifact only —
-# GitHub's rewritten prefetch is the follow-up change's rewire).
+# <identity> names the artifact: the GitHub upload name where GitHub
+# uploads it, otherwise the GitLab artifact's label — on GitHub the
+# handoffs ride per-run cache entries and only evidence is uploaded, one
+# artifact per producer, so several GitLab labels fold into one upload
+# (the sbom set, the matcher reports, the cosign bundles, the digest and
+# pushed-image pairs). <gitlab-job> names the GitLab job whose artifact
+# block publishes the identity; `-` where a provider has no counterpart
+# (the grype-db transport and its verification contract travel by cache
+# on both providers — GitLab's shared 18-hour entry, GitHub's per-run
+# handoff entry).
 # <class> is:
 #   transient — exists only to cross a job boundary: expires one hour
-#     after upload on GitLab (`expire_in: 1 hour`), declares one-day
-#     retention on GitHub (`retention-days: 1`), and is deleted by the
-#     GitHub cleanup after the run completes;
+#     after upload on GitLab (`expire_in: 1 hour`). No GitHub identity
+#     carries this class any more: the one-day uploads and the cleanup
+#     that pruned them are deleted with the artifact handoff.
 #   evidence  — the run's proof (gate reports, SBOM/CBOM/VEX documents,
 #     attestation bundles, the public key, digest records): keeps the
 #     platform default retention on both providers, never expires by
-#     declaration, never deleted.
+#     declaration.
 # An artifact declaration on either provider with no line here fails the
 # wiring suites — fail closed on the classification itself.
 #
-# Transient identities (the seven GitLab contract blocks, the GitHub-only
-# transport and the GitLab-only contract):
+# Transient identities (GitLab only; the one-hour window):
 secrets-contract secrets-prepare transient
 iac-contract iac-prepare transient
 sast-contract sast-prepare transient
 sca-contract sca-prepare transient
-cbom-contract cbom-merge-prepare transient
-cbom-merged cbom-merge-prepare transient
+cbom-transport cbom-merge-prepare transient
 vex-contract supply-chain-vex-prepare transient
 sign-contract supply-chain-sign-prepare transient
-grype-db - transient
 - grype-db transient
-# Evidence identities (platform default retention everywhere):
+# Evidence identities (platform default retention everywhere; on GitHub
+# the consolidated uploads carry these names, and the GitLab labels beside
+# them ride the same jobs):
 kingfisher-sarif secrets evidence
-trivy-iac-sarif iac evidence
 semgrep-sarif sast evidence
+trivy-iac-sarif iac evidence
+grype-sca sca evidence
 grype-sca-json sca evidence
 grype-sca-sarif sca evidence
 image-digest docker-build evidence
 image-digest-contract docker-build evidence
 cbom-repo cbom-repo evidence
 cbom-image cbom-image evidence
+cbom-merged cbom-merge evidence
 cbom-validated cbom-merge evidence
+sbom supply-chain-sbom evidence
 sbom-spdx supply-chain-sbom evidence
 sbom-cdx supply-chain-sbom evidence
 sbom-syft supply-chain-sbom evidence
+matcher supply-chain-vex evidence
 grype-json supply-chain-vex evidence
 grype-cdx supply-chain-vex evidence
 grype-sarif supply-chain-vex evidence
 vex-openvex supply-chain-vex evidence
 cosign-pub supply-chain-sign evidence
+cosign-bundles supply-chain-sign evidence
 cosign-sbom-spdx-bundle supply-chain-sign evidence
 cosign-sbom-cdx-bundle supply-chain-sign evidence
 cosign-vex-bundle supply-chain-sign evidence
 cosign-cbom-bundle supply-chain-sign evidence
+pushed-image docker-promote evidence
 pushed-image-digest docker-promote evidence
 pushed-image-contract docker-promote evidence

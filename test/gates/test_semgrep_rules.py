@@ -714,11 +714,14 @@ jobs:
 # The committed workflows carry only digest-pinned references.
 
 
-def test_the_committed_build_workflow_carries_no_bare_image() -> None:
-    findings = _findings(
-        (REPO_ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
-    )
-    assert findings == []
+def test_the_committed_workflows_carry_no_bare_image() -> None:
+    for name in ("ci", "analysis", "supply-chain"):
+        findings = _findings(
+            (REPO_ROOT / ".github" / "workflows" / f"{name}.yml").read_text(
+                encoding="utf-8"
+            )
+        )
+        assert findings == [], (name, findings)
 
 
 # GitLab samples (the rule's original reach, kept as the patterns are

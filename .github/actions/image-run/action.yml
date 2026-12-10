@@ -1,0 +1,78 @@
+name: Run the job's pinned image
+description: >-
+  The measured runtime-invocation shape (single-run adapter design D3): the
+  entrypoint cleared so the committed wrapper runs in the image's shell, the
+  workspace mounted read-only, the writable directories pre-created
+  runner-owned and mounted read-write over it, the environment passed by
+  name. Policy-free: the image, the env list and the chained script are
+  inputs — no gate flag, threshold, or exit-code mapping lives here. The
+  image input value is the identical pinned entry of ci/tool-images.env,
+  enforced by the repository-owned Semgrep rule and the wiring suite.
+inputs:
+  image:
+    description: The digest-pinned image reference (a ci/tool-images.env entry).
+    required: true
+  script:
+    description: The chained committed commands (the before_script/script pair).
+    required: true
+  envs:
+    description: Whitespace-separated --env tokens (NAME from the job env, or NAME=VALUE).
+    required: false
+    default: ""
+  mounts:
+    description: Whitespace-separated workspace directories mounted read-write over the read-only workspace.
+    required: false
+    default: ""
+  open-mounts:
+    description: Whitespace-separated mounts opened 0777 for the image's own user (the measured report-dir accommodation).
+    required: false
+    default: ""
+  writable-bin:
+    description: A workspace directory mounted over /usr/local/bin (the grype installers' writable bin mount).
+    required: false
+    default: ""
+  user:
+    description: '"runner" executes the container as the runner''s own uid.'
+    required: false
+    default: ""
+  security:
+    description: '"unconfined" adds the two measured security options (buildah''s user-namespace).'
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        IMAGE_REF: ${{ inputs.image }}
+        CHAINED_SCRIPT: ${{ inputs.script }}
+        RUN_ENVS: ${{ inputs.envs }}
+        RUN_MOUNTS: ${{ inputs.mounts }}
+        RUN_OPEN_MOUNTS: ${{ inputs.open-mounts }}
+      run: |
+        args=(--rm --entrypoint "" --volume "$PWD":/work:ro)
+        for dir in $RUN_MOUNTS; do
+          # Pre-created runner-owned (measured: docker would create a
+          # missing mount point root-owned, unwritable by the job).
+          mkdir -p "$dir"
+          args+=(--volume "$PWD/$dir":/work/"$dir")
+        done
+        for dir in $RUN_OPEN_MOUNTS; do
+          # Opened for the image's own user (the measured report-dir
+          # accommodation of the secrets and sast jobs).
+          chmod 0777 "$dir"
+        done
+        if [ -n "${{ inputs.writable-bin }}" ]; then
+          mkdir -p "${{ inputs.writable-bin }}"
+          args+=(--volume "$PWD/${{ inputs.writable-bin }}":/usr/local/bin)
+        fi
+        if [ "${{ inputs.user }}" = "runner" ]; then
+          args+=(--user "$(id -u):$(id -g)")
+        fi
+        if [ "${{ inputs.security }}" = "unconfined" ]; then
+          args+=(--security-opt seccomp=unconfined --security-opt apparmor=unconfined)
+        fi
+        for token in $RUN_ENVS; do
+          args+=(--env "$token")
+        done
+        docker run "${args[@]}" --workdir /work "$IMAGE_REF" sh -c "$CHAINED_SCRIPT"

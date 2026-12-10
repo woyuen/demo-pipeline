@@ -1,0 +1,156 @@
+# GitHub adapter caller (single-run adapter design D1): the one workflow a
+# push or pull request starts. It composes the two reusable cluster files
+# into a single run — every job of the adapter executes once — and hosts
+# the promotion as a caller-level job needing both clusters: the wrapper's
+# complete audited evidence set is downloaded by name from the same run
+# into reports/, and the committed audit wrapper runs unchanged.
+#
+# The reusable files declare only the workflow_call trigger; this caller
+# declares the only push and pull_request triggers in the repository. The
+# per-ref concurrency is the twin of GitLab's on_new_commit: interruptible,
+# declared here because the concurrency applies to the composed run.
+#
+# Least privilege and fork safety: contents: read at workflow level, no
+# repository secret; the job-level exceptions are the two registry writes
+# (the supply-chain call grant, which its jobs scope themselves narrower,
+# and the promotion's) — the read-only token of a fork's pull request
+# fails the registry chains closed while the analysis evidence still
+# publishes. Every action is pinned by full commit SHA.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The analysis cluster: every job that consumes neither the staged image
+  # digest nor the vulnerability database (single-run adapter design D1).
+  # The call grants only the read scope its jobs use.
+  analysis:
+    uses: ./.github/workflows/analysis.yml
+    permissions:
+      contents: read
+
+  # The supply-chain cluster: every job that consumes the digest and/or
+  # the vulnerability database. The call grants packages: write because
+  # the called jobs cannot exceed the caller's grant; each job inside
+  # declares its own narrower scope (the two image pulls' read, the two
+  # registry writes' write).
+  supply-chain:
+    uses: ./.github/workflows/supply-chain.yml
+    permissions:
+      contents: read
+      packages: write
+
+  # Image promotion (the GitLab secure template's docker-promote): the
+  # merged trivial pair — no separate audit job. The wrapper audits the
+  # complete evidence set in-job, before the copy: every expected report
+  # exists and is non-empty (the evidence artifacts are downloaded by name
+  # into reports/, if: always() keeps a failing gate's evidence published)
+  # and the digest equality between what the build recorded and what the
+  # scan consumed holds; a failed audit exits non-zero before the registry
+  # is contacted. The job writes the immutable commit-SHA tag to the
+  # registry, so it grants itself packages: write at job level. The
+  # promotion runs in the pinned Alpine base through the runtime fallback:
+  # the release-pinned regctl binary is installed at job start by the
+  # committed-digest installer, one registry-to-registry copy, no
+  # container storage involved. The pushed digest is published even on
+  # failure, so a failing promotion records what the registry retained.
+  docker-promote:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    needs: [analysis, supply-chain]
+    env:
+      CI_REGISTRY: ghcr.io
+      CI_REGISTRY_IMAGE: ghcr.io/woyuen/demo-pipeline
+      CI_REGISTRY_USER: ${{ github.actor }}
+      CI_REGISTRY_PASSWORD: ${{ github.token }}
+      # The commit under build: the run's commit, the immutable tag the
+      # promotion publishes.
+      CI_COMMIT_SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      # The release asset the installer fetches is cached across runs,
+      # keyed on the tool version file — a version bump changes the key.
+      # The committed digest of the cached asset is verified at every run,
+      # so the cache only removes a re-download.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .tarball-cache
+          key: regctl-release-${{ hashFiles('ci/tool-versions.list') }}
+      # The wrapper's complete audited evidence set, downloaded by name
+      # into reports/: the analysis gates' SARIFs, the SCA reports, the
+      # SBOM in both formats plus the native catalogue, the matcher
+      # reports and the applied OpenVEX, the validated merged CBOM, the
+      # public signing key, the attestation bundles, and the staged
+      # digest evidence.
+      - name: Download the staged digest evidence
+        uses: ./.github/actions/fetch
+        with:
+          name: image-digest
+      - name: Download the Kingfisher SARIF
+        uses: ./.github/actions/fetch
+        with:
+          name: kingfisher-sarif
+      - name: Download the Semgrep SARIF
+        uses: ./.github/actions/fetch
+        with:
+          name: semgrep-sarif
+      - name: Download the Trivy IaC SARIF
+        uses: ./.github/actions/fetch
+        with:
+          name: trivy-iac-sarif
+      - name: Download the Grype SCA evidence
+        uses: ./.github/actions/fetch
+        with:
+          name: grype-sca
+      - name: Download the merged CBOM evidence
+        uses: ./.github/actions/fetch
+        with:
+          name: cbom-merged
+      - name: Download the SBOM evidence
+        uses: ./.github/actions/fetch
+        with:
+          name: sbom
+      - name: Download the matcher evidence
+        uses: ./.github/actions/fetch
+        with:
+          name: matcher
+      - name: Download the public signing key
+        uses: ./.github/actions/fetch
+        with:
+          name: cosign-pub
+      - name: Download the attestation bundles
+        uses: ./.github/actions/fetch
+        with:
+          name: cosign-bundles
+      - name: Load the staged digest contract as data
+        run: ci/load-contract.sh reports/image.env
+      - name: Audit the evidence set and promote the staged image
+        uses: ./.github/actions/image-run
+        with:
+          image: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+          script: ci/install-regctl.sh && ci/run-docker-promote.sh
+          mounts: reports .tarball-cache
+          envs: >-
+            CI_REGISTRY CI_REGISTRY_IMAGE CI_REGISTRY_USER CI_REGISTRY_PASSWORD
+            CI_COMMIT_SHA IMAGE_DIGEST TARBALL_CACHE_DIR=.tarball-cache
+      - name: Publish the pushed digest evidence
+        if: always()
+        uses: ./.github/actions/publish
+        with:
+          name: pushed-image
+          path: |
+            reports/pushed-image-digest.txt
+            reports/pushed-image.env

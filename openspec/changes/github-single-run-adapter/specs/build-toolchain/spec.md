@@ -60,21 +60,25 @@ to pin; the same tracking-pin class as the PyYAML apk package).
 - **WHEN** the workflows' invocation composites are inspected
 - **THEN** every image input value is the identical pinned entry of `ci/tool-images.env`, the repository-owned Semgrep rule covers the composite input form, and a bare or floating input fails the scan and the wiring suite
 
-#### Scenario: One artifact per producer
+#### Scenario: One artifact per evidence producer
 - **WHEN** a job produces several evidence files, or a consumer downloads them
-- **THEN** the producer publishes one named artifact carrying the files, and the consumer's by-name download restores the same file layout into `reports/` — the promotion's file-based audit unchanged
+- **THEN** the evidence producer publishes one named artifact carrying the files, and the consumer's by-name download restores the same file layout into `reports/` — the promotion's file-based audit unchanged
 
 ### Requirement: The vulnerability-database prefetch is declared within the run
 On GitHub Actions a job's dependencies SHALL be declared within its own
 workflow. The run's single prefetch job SHALL live in the workflow file
 whose jobs consume the vulnerability database, so the prefetch precedes
 its consumers exactly as the single-pipeline graph does on GitLab. The
-prefetch SHALL restore the shared cache entry and SHALL publish the
-database it produced as a named, run-scoped artifact — failing closed
-when it produced none — and its consuming jobs SHALL download that
-artifact by name and validate the prefetch's published verification
-contract. The same-run handoff SHALL NOT depend on the platform's
-best-effort cache.
+prefetch SHALL restore the shared 18-hour cache entry and SHALL publish
+the database it produced — with the `GRYPE_DB_OK` verification contract
+it writes beside the same verification — as a per-run `actions/cache`
+entry whose exact key names the run, failing closed when it produced
+none. Its consuming preparations SHALL restore that entry by the exact
+key and validate the published verification contract; the execution jobs
+SHALL consume the database from the restored entry. No handoff cache
+entry MAY be saved under a key another run could satisfy, and no
+handoff's restore MAY fall back to a `restore-keys` prefix — a run's
+handoff is either that run's own or nothing, and nothing fails closed.
 
 #### Scenario: The prefetch is a declared need within the run
 - **WHEN** the reusable files' dependency graphs are inspected
@@ -89,12 +93,16 @@ best-effort cache.
 - **THEN** it runs the identical prefetch script both providers run, holds no severity threshold or other gate policy of its own, and applies no verdict
 
 #### Scenario: The same-run handoff is deterministic
-- **WHEN** the run's prefetch job has produced a database, whatever the shared cache entry's state (never written, being written by a concurrent run, existing outside the run's restore scope, or its save failed)
-- **THEN** the consuming preparations and scans read that database — the prefetch publishes it as a run-scoped artifact the consumers download by name
+- **WHEN** the run's prefetch job has produced a database, whatever the shared cache entry's state (never written, being written by a concurrent run, or its save failed)
+- **THEN** the consuming preparations and scans read that database — the prefetch saves it, with its verification contract, under the run's exact handoff key, and the `needs` ordering places the save ahead of every restore
 
-#### Scenario: A prefetch that produced no database fails closed
+#### Scenario: A handoff restore miss fails closed
+- **WHEN** a consuming preparation finds no handoff entry for the run's exact key (a failed save, a wrong key, or a producer that never ran)
+- **THEN** the preparation exits non-zero naming the missing contract, and the gate's tool never runs — no `restore-keys` prefix restores another run's or another run-identity's entry
+
+#### Scenario: A prefetch that produced no database publishes no handoff
 - **WHEN** the prefetch's database directory holds no file at publication time
-- **THEN** the artifact upload fails the prefetch job, and the consuming gates never run on a missing database
+- **THEN** the prefetch job fails, writes no verification contract, and saves no handoff entry — the consuming gates never run on a missing database
 
 #### Scenario: A stamp without a database is treated as missing
 - **WHEN** the prefetch's cache location holds a fresh stamp and no database file (a partial restore, or a save a failed consumer job's post-step still wrote)
@@ -102,11 +110,11 @@ best-effort cache.
 
 #### Scenario: An update that leaves no database fails closed
 - **WHEN** the update exits 0 without leaving a database file in the cache location (its 'no update available' path writes nothing)
-- **THEN** the prefetch fails naming the empty cache, writes no stamp, and reports success only when the database is verifiably there
+- **THEN** the prefetch fails naming the empty cache, writes no stamp and no contract, and reports success only when the database is verifiably there
 
 #### Scenario: A fresh shared entry still skips the download
 - **WHEN** the prefetch's restore finds a shared cache entry younger than 18 hours
-- **THEN** the prefetch performs no download and publishes the shared cached database as its artifact, and its consuming gates read it
+- **THEN** the prefetch performs no download and publishes the shared cached database as its run's handoff entry, and its consuming gates read it
 
 ### Requirement: The GitLab adapter runs locally through a pinned emulator
 The repository SHALL provide a committed local entry that runs the GitLab
@@ -170,16 +178,18 @@ invocation composites' image inputs, least-privilege permissions including
 the job-scoped registry writes, the image-pulling jobs' scoped read, and
 the caller-level promotion's scoped write, the declared baseline variable
 on the diff-scoped preparations, the prefetch needs of the database
-consumers, the by-name evidence downloads of the promotion, the concurrency
-declaration on the caller, and the digest evidence published even on
-failure.
+consumers, the handoff cache entries (each declared with an exact key
+naming the run and restoring without a `restore-keys` fallback; no
+handoff uploaded as an artifact), the by-name evidence downloads of the
+promotion, the concurrency declaration on the caller, and the digest
+evidence published even on failure.
 
 #### Scenario: The suite passes offline against the committed files
 - **WHEN** the suite runs with outbound network unavailable
 - **THEN** it passes while the workflow files conform to the adapter contract
 
 #### Scenario: A non-conforming workflow fails the suite
-- **WHEN** the suite's checks run against a deliberately non-conforming sample (a template job missing from the union or declared twice, a job that inlines a tool flag, a bare-tag container or composite input reference, a permission outside the job-scoped registry exceptions, a preparation missing its declared baseline variable, a database consumer missing its prefetch need, a promotion evidence download left out, a composite step carrying a gate flag or threshold)
+- **WHEN** the suite's checks run against a deliberately non-conforming sample (a template job missing from the union or declared twice, a job that inlines a tool flag, a bare-tag container or composite input reference, a permission outside the job-scoped registry exceptions, a preparation missing its declared baseline variable, a database consumer missing its prefetch need, a handoff left as an artifact upload or saved under a key that omits the run identity, a promotion evidence download left out, a composite step carrying a gate flag or threshold)
 - **THEN** the suite fails naming the defect
 
 ### Requirement: Local emulation images are pinned in the single source
@@ -196,42 +206,19 @@ MAY appear in a script, hook definition, or package script.
 - **WHEN** the local entry runs and the pinned file lacks its emulation image entry
 - **THEN** it exits non-zero naming the missing entry, and no emulator and no container starts
 
-### Requirement: A cleanup run prunes exactly the transient artifacts of a completed GitHub run
-GitHub has no sub-day retention, so a cleanup workflow SHALL run when the
-adapter's workflow completes, whatever its conclusion, and SHALL delete
-exactly the transient artifact names of that completed run — no other
-name and no other run. Its failure SHALL be visible as its own failed run
-and SHALL NOT alter the triggering run's recorded conclusion.
-
-#### Scenario: Cleanup runs on success and failure
-- **WHEN** the adapter's workflow completes, with either a success or a failure conclusion
-- **THEN** the cleanup deletes that run's transient artifacts, and the run's evidence artifacts remain downloadable
-
-#### Scenario: A failing gate keeps its evidence
-- **WHEN** a gate fails and its reports are published, and the cleanup then runs
-- **THEN** the failing gate's reports remain downloadable after the cleanup — only the transient names are deleted
-
-#### Scenario: The cleanup deletes no other run
-- **WHEN** the cleanup runs for a completed run
-- **THEN** it addresses only that run's artifacts and no artifact of any other run
-
-#### Scenario: A failed cleanup changes no verdict
-- **WHEN** the cleanup itself fails
-- **THEN** the triggering run's recorded conclusion stands unchanged and the cleanup's failure is visible as its own failed run
-
-#### Scenario: The cleanup holds least privilege
-- **WHEN** the cleanup workflow is inspected
-- **THEN** it triggers on the adapter workflow's completion, grants itself only the artifact-management write permission at job level, and pins every action it uses by immutable reference
-
 ### Requirement: Transient artifacts expire at the earliest safe window
-Two artifact classes exist: transient ones (gate contracts, the transport
-copies a consuming preparation re-publishes — the signing preparation's
-validated-document set — and the database transport with its verification
-contract) cross a job boundary; evidence ones (gate reports, SBOM/CBOM/VEX
-documents, attestation bundles, the public key, digest records) are the
-run's proof. Transient artifacts SHALL expire one hour after upload on
-GitLab, SHALL declare one-day retention on GitHub, and SHALL outlive the
-last consumer; evidence artifacts keep the platform default.
+Two artifact classes exist on GitLab: transient ones (gate contracts and
+the transport copies a consuming preparation re-publishes — the signing
+preparation's validated-document set — plus the database prefetch's
+verification contract) cross a job boundary; evidence ones (gate reports,
+SBOM/CBOM/VEX documents, attestation bundles, the public key, digest
+records) are the pipeline's proof. Transient artifacts SHALL expire one
+hour after upload and SHALL outlive the last consumer; evidence artifacts
+keep the platform default. On GitHub the adapter uploads evidence only:
+every job-boundary handoff travels as a per-run `actions/cache` entry
+(the single-run requirement and the prefetch requirement state it), no
+transient identity is uploaded as an artifact, and the cleanup workflow
+that pruned them is deleted — the cache pool evicts itself.
 
 #### Scenario: The GitLab transient set carries the one-hour expiration
 - **WHEN** the GitLab stage modules are inspected
@@ -246,14 +233,26 @@ last consumer; evidence artifacts keep the platform default.
 - **THEN** the window exceeds the point at which the promotion — the last consumer of the digest chain — downloads its inputs, so no needs download ever meets an expired artifact
 
 #### Scenario: GitHub transient uploads declare the one-day fallback
+- **WHEN** the GitHub workflow files are inspected, after this change
+- **THEN** no transient upload exists at all — the one-day retention fallback is gone with the handoffs it retained: every handoff travels as a per-run cache entry, only evidence is uploaded, and no upload declares a retention override
+
+#### Scenario: GitHub uploads evidence only
 - **WHEN** the GitHub workflow files are inspected
-- **THEN** every upload of a transient artifact declares a retention of one day, and no upload of an evidence artifact declares any retention
+- **THEN** every uploaded artifact is a classified evidence identity, no upload declares a transient identity, and no upload declares a retention override — the evidence keeps the platform default
 
 #### Scenario: Expiry changes no verdict
 - **WHEN** a transient artifact expires after every declared consumer already ran
-- **THEN** the run's recorded result stands unchanged and no evidence artifact is affected — expiration is a storage measure, never a gate
+- **THEN** the pipeline's recorded result stands unchanged and no evidence artifact is affected — expiration is a storage measure, never a gate
 
 ## REMOVED Requirements
+
+### Requirement: A cleanup run prunes exactly the transient artifacts of a completed GitHub run
+Removed outright: with every handoff riding a per-run cache entry there
+is no transient artifact left on GitHub to prune, and the cache pool
+evicts itself — the cleanup workflow, its `gh` client wrapper, its
+`actions: write` frame, and its wiring suite leave the repository. The
+transient-expiry requirement narrows to its GitLab half and gains the
+GitHub evidence-only scenario.
 
 ### Requirement: The vulnerability-database prefetch is declared per workflow
 Replaced by "The vulnerability-database prefetch is declared within the

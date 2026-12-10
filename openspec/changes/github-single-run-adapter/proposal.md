@@ -17,6 +17,20 @@ the artifact boundary that the twins exist to compensate for. With `act`
 retired (its limitations shaped the current structure, and the user has
 decided the real pipeline takes precedence), nothing blocks that move.
 
+The occasion is the artifact storage quota: the current adapter runs its
+inter-job handoffs — the run-scoped vulnerability-database transports (one
+per workflow, three prefetches per push), the gate contracts, the evidence
+in duplicate — as artifacts, several hundred megabytes per push counted
+against the billing quota, with the one-day transient retention keeping
+them resident until the cleanup prunes them. `actions/cache` is a separate
+pool with automatic eviction that does not count against the artifact
+storage, and within one run it is a deterministic handoff (`needs:`
+guarantees the producer's save precedes the consumer's restore). The
+handoffs move to cache; only the run's proof stays in artifacts. GitLab
+needs no counterpart: its heavy transport already rides the runner cache,
+its contracts expire in one hour by themselves, and its evidence is
+measured small (the runs of 2026-12-10: ~5 MB per pipeline).
+
 ## What Changes
 
 - **One run per push.** A caller workflow `ci.yml` (`on: push,
@@ -55,11 +69,20 @@ decided the real pipeline takes precedence), nothing blocks that move.
   downloads factor into parameterized composites under `.github/actions/`
   — cutting the measured 45 upload + 57 download steps roughly in half.
   Each composite carries no gate flag, threshold, or exit-code mapping.
-- **One artifact per producer.** Multi-file producers publish one named
-  artifact (digest pair, SBOM set, matcher reports, cosign bundles,
-  pushed-image pair) instead of one upload per file; consumers download
-  by name into `reports/` with the same file layout — the promotion's
-  file-based audit unchanged.
+- **Evidence-only artifacts; every handoff rides the run's cache.** The
+  only uploads left are the evidence producers (digest pair, SBOM set,
+  matcher reports, cosign bundles, pushed-image pair), one named artifact
+  each; consumers download by name into `reports/` with the same file
+  layout — the promotion's file-based audit unchanged. Every job-boundary
+  handoff that is not proof — the gate contracts (dotenv) and the
+  vulnerability-database transport with its `GRYPE_DB_OK` verification
+  contract inside it — travels as a per-run `actions/cache` entry with an
+  exact key naming the run: the producer's save is ordered ahead of the
+  consumers' restores by `needs:`, a restore miss fails closed through the
+  preparations' existing contract validation, and the cross-run shared
+  caches (the 18-hour database window, the release tarballs, the sast rule
+  set, the pnpm store) keep their semantic keys unchanged. Zero transient
+  artifacts remain on GitHub, which is what the storage quota measures.
 - **The CBOM is published once.** The merge job's validated document is
   consumed directly (`cbom-merged`, reclassified evidence); the GitHub
   re-upload under a second name (`cbom-validated`) is gone — matching the
@@ -75,9 +98,12 @@ decided the real pipeline takes precedence), nothing blocks that move.
   and the README's act sections all leave. The GitLab local emulation
   (`gitlab-ci-local`, which runs the same committed wrappers) stays and
   remains the structural proof.
-- **The cleanup prunes one run.** `cleanup.yml` triggers on the single
-  caller workflow's completion — one cleanup run per push instead of
-  four.
+- **The cleanup is deleted.** With no transient artifacts left on GitHub
+  — the handoffs ride per-run cache entries, which evict themselves (the
+  platform's LRU with its own retention) — there is nothing to prune:
+  `cleanup.yml`, `ci/run-cleanup.sh`, the `actions: write` gh client, and
+  their wiring suite leave; the classification file keeps serving the
+  GitLab wiring suite and the GitHub evidence-only assertion.
 
 No new security tool is introduced; every tool keeps producing exactly the
 artifacts it produces today. The measured platform facts embedded in the
@@ -102,9 +128,10 @@ None.
   the image literal arriving as a composite input (still the identical
   pinned entry, still enforced); the wiring-suite requirement states the
   union parity and the composite coverage; the local-emulation
-  requirements narrow to the GitLab emulator; the cleanup requirement
-  triggers on the one workflow; the transient-classification requirement
-  reflects the single CBOM publication.
+  requirements narrow to the GitLab emulator; the cleanup requirement is
+  **removed** (no transient artifacts remain to prune) and the
+  transient-classification requirement becomes GitLab-only for the
+  transient class, with a GitHub scenario asserting evidence-only uploads.
 
 ## Impact
 
