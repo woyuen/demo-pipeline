@@ -478,8 +478,14 @@ within the run-to-run variance of the same pipeline.
   job environment only (the password on standard input into a job-local
   regctl configuration under the job's temp directory, removed with it).
 - The secret and analysis jobs are diff-aware: on a merge-request pipeline
-  the adapter declares `BASELINE_COMMIT: $CI_MERGE_REQUEST_DIFF_BASE_SHA` on
-  the preparation jobs; a pipeline without a diff base scans everything
+  the preparations compute the diff base into the argv
+  (`ci/common/wrappers` consume `BASELINE_COMMIT: $CI_MERGE_REQUEST_DIFF_BASE_SHA`
+  declared on the preparation jobs) and the two
+  execution jobs (`secrets`, `sast`) fetch the **full history**
+  (`GIT_DEPTH: "0"`; the GitHub twin's `fetch-depth: "0"`) — measured
+  2026-12-10: the runner's shallow default (depth 50) cut a long-lived
+  branch's diff base out of the object store and the scan died naming the
+  missing sha. A pipeline without a diff base scans everything
   (full history for secrets, whole tree for analysis), and an all-zero
   value is treated as no baseline. Locally the hooks resolve the same
   variable through `ci/common/wrappers/baseline-commit.sh`:

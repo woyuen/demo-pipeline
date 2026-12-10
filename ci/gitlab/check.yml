@@ -50,6 +50,12 @@ secrets:
   # 2026-12-10), so a runner isolated enough to scan would be too isolated
   # to clone — the job is the committed residual (design D1 of
   # harden-pipeline-isolation).
+  # The full history is the diff base's home (the shallow default's depth
+  # window cut a long-lived branch's diff base out of the object store —
+  # the 2026-12-10 measurement naming the missing sha; the GitHub twin's
+  # fetch-depth: "0" of 2026-12-04).
+  variables:
+    GIT_DEPTH: "0"
   needs: [secrets-prepare]
   dependencies: [secrets-prepare]
   script:

@@ -354,6 +354,45 @@ def test_the_grype_prefetch_precedes_both_grype_gates() -> None:
     assert "grype-db" in _needs(jobs["supply-chain-vex-prepare"])
 
 
+# The diff-scoped scans' full-history requirement (the measured amendment of
+# 2026-12-04 on GitHub, its GitLab twin measured 2026-12-10): the two
+# diff-scoped execution jobs resolve the platform's diff base from the git
+# object store — a shallow fetch (the runner's default depth 50) cuts a
+# long-lived branch's diff base out of the history, and the scan dies
+# naming the missing sha.
+_DIFF_SCOPED_JOBS = ("secrets", "sast")
+
+
+def _git_depth_defects(jobs: dict[str, dict]) -> list[str]:
+    defects = []
+    for name in _DIFF_SCOPED_JOBS:
+        declared = (jobs.get(name, {}).get("variables") or {}).get("GIT_DEPTH")
+        if declared != "0":
+            defects.append(
+                f"the diff-scoped job '{name}' declares GIT_DEPTH {declared!r}:"
+                " the full history (GIT_DEPTH: 0) is what keeps the"
+                " platform's diff base in the object store"
+            )
+    return defects
+
+
+def test_the_diff_scoped_jobs_fetch_the_full_history() -> None:
+    _, jobs = _adapter()
+    assert _git_depth_defects(jobs) == []
+
+
+def test_a_diff_scoped_job_on_the_shallow_default_is_refused() -> None:
+    """The deliberate bad sample: the diff-scoped job back on the runner's
+    shallow default fails the check naming the job — the measured failure
+    (the SARIF's silent `git cat-file -e` exit 1 on a diff base the depth
+    window cut out)."""
+    _, jobs = _adapter()
+    mutated = copy.deepcopy(jobs)
+    (mutated["sast"].get("variables") or {}).pop("GIT_DEPTH", None)
+    defects = _git_depth_defects(mutated)
+    assert any("'sast'" in defect for defect in defects), defects
+
+
 def _rule_set_cache_defects(jobs: dict[str, dict]) -> list[str]:
     """The rule-set cache contract (design D3 of the degrease change): the
     sast job declares a cache entry keyed on the committed rules

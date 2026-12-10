@@ -73,6 +73,11 @@ sast:
   dependencies: [sast-prepare]
   variables:
     PYYAML_VERSION: "6.0.3-r0"
+    # The full history is the diff base's home (the shallow default's depth
+    # window cut a long-lived branch's diff base out of the object store —
+    # the 2026-12-10 measurement naming the missing sha; the GitHub twin's
+    # fetch-depth: "0" of 2026-12-04).
+    GIT_DEPTH: "0"
   before_script:
     - apk add --no-cache "py3-yaml=${PYYAML_VERSION}"
   script:
