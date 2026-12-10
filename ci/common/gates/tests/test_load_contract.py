@@ -15,7 +15,7 @@ import re
 import subprocess
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = Path(__file__).resolve().parents[4]
 LOADER = REPO_ROOT / ".github" / "scripts" / "load-contract.sh"
 
 

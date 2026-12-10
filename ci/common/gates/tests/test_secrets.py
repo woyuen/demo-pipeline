@@ -13,9 +13,10 @@ import subprocess
 from pathlib import Path
 
 import pytest
+
 from gates import contracts, secrets
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = Path(__file__).resolve().parents[4]
 
 _GATE_MODULES = ("__init__.py", "contracts.py", "secrets.py", "local.py")
 

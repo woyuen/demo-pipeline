@@ -19,10 +19,11 @@ import subprocess
 from pathlib import Path
 
 import pytest
+
 from gates import supply_chain
 from gates.contracts import ContractError
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = Path(__file__).resolve().parents[4]
 
 HEX64 = "a" * 64
 DIGEST = f"sha256:{HEX64}"

@@ -16,9 +16,10 @@ from pathlib import Path
 
 import pytest
 import yaml
+
 from gates import semgrep_rules
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = Path(__file__).resolve().parents[4]
 
 _NOW = 1_700_000_000
 _PINNED_SHA = "a" * 40

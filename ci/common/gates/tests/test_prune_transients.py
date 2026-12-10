@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = Path(__file__).resolve().parents[4]
 CALLER = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 PRUNE_WRAPPER = REPO_ROOT / ".github" / "scripts" / "run-prune-transients.sh"
 CLASSIFICATION = REPO_ROOT / "ci/common/transient-artifacts.list"

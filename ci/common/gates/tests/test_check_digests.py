@@ -11,6 +11,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+
 from gates import check_digests
 
 DIGEST = "a" * 64
@@ -178,7 +179,7 @@ def test_the_pinned_repository_has_no_skopeo_entry() -> None:
     """The single source of image identity carries no SKOPEO_IMAGE entry:
     the promotion's tool is the release-pinned regctl binary, pinned in
     ci/common/tools/tool-versions.list, not a digest-pinned image."""
-    lines = (Path(__file__).resolve().parents[2] / "ci" / "common" / "tools" / "tool-images.env").read_text(
+    lines = (Path(__file__).resolve().parents[4] / "ci" / "common" / "tools" / "tool-images.env").read_text(
         encoding="utf-8"
     ).splitlines()
     entries = [line for line in lines if line.startswith("SKOPEO_IMAGE=")]
@@ -256,7 +257,7 @@ def test_guard_module_invocation_passes_on_the_pinned_repository(
     # its own file location, so the working directory does not matter.
     monkeypatch.delenv("CI_TOOL_IMAGES_FILE", raising=False)
     monkeypatch.delenv("DOCKERFILE_PATH", raising=False)
-    repo_root = Path(__file__).resolve().parents[2]
+    repo_root = Path(__file__).resolve().parents[4]
     result = subprocess.run(
         ["python3", "-m", "gates.check_digests"],
         capture_output=True,

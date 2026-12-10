@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = Path(__file__).resolve().parents[4]
 
 _MODULES = sorted((REPO_ROOT / "ci" / "common" / "gates").glob("*.py"))
 

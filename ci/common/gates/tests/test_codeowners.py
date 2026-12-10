@@ -14,7 +14,7 @@ semantics are the parse rule.
 
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = Path(__file__).resolve().parents[4]
 CODEOWNERS = REPO_ROOT / ".github" / "CODEOWNERS"
 
 # The pipeline-critical homes: every file inside one of these prefixes is

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = Path(__file__).resolve().parents[4]
 
 CONTAINER_NAME = "demo-pipeline-local-registry"
 LOOPBACK = "127.0.0.1:5000"

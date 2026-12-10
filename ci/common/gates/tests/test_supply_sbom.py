@@ -13,9 +13,10 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from conftest import DIGEST, IMAGE_PATH, SECRET, supply_chain_env
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+from gates.tests.conftest import DIGEST, IMAGE_PATH, SECRET, supply_chain_env
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
 
 _SYFT_STUB = """\
 #!/bin/sh

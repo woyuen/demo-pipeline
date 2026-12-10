@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = Path(__file__).resolve().parents[4]
 TRANSIENT_ARTIFACTS = REPO_ROOT / "ci/common/transient-artifacts.list"
 TRANSIENT_WINDOW = "1 hour"
 TRANSIENT_CLASS = "transient"

@@ -14,7 +14,7 @@ import re
 import shutil
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = Path(__file__).resolve().parents[4]
 
 # The provider mechanisms a `ci/common/` file must never reference (the
 # sharpened Provider adapter boundary scenario): a GitHub runner
@@ -25,8 +25,10 @@ _PROVIDER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("the provider emulator", re.compile(r"\bgitlab-ci-local\b")),
 )
 
-# The four homes of the provider-agnostic core (design D3).
+# The four homes of the provider-agnostic core (design D3), and the tests
+# home beside them (the suite's home inside the package it tests).
 _COMMON_HOMES = ("gates", "semgrep", "tools", "wrappers")
+_TESTS_HOME = "tests"
 
 # The GitHub-coupled scripts: they live in the GitHub adapter's plumbing
 # home, never in the shared tree.
@@ -42,6 +44,10 @@ def layout_violations(root: Path) -> list[str]:
 
     # The provider-agnostic core: the four homes, the shared transient
     # artifact classification, and no provider mechanism in any of them.
+    # The package's tests home is exempt from the pattern scan: the tests'
+    # subject matter IS the provider plumbing (they stub the emulator, the
+    # environment file, the CLI), so their text naming those mechanisms is
+    # the contract, not a violation — the scan judges the shipped modules.
     if not common.is_dir():
         violations.append("missing home: ci/common/")
     else:
@@ -50,7 +56,9 @@ def layout_violations(root: Path) -> list[str]:
                 violations.append(f"missing home: ci/common/{home}/")
         if not (common / "transient-artifacts.list").is_file():
             violations.append("missing home: ci/common/transient-artifacts.list")
-        for path in sorted(p for p in common.rglob("*") if p.is_file()):
+        for path in sorted(
+            p for p in common.rglob("*") if p.is_file() and _TESTS_HOME not in p.parts
+        ):
             try:
                 text = path.read_text(encoding="utf-8")
             except UnicodeDecodeError:
@@ -114,6 +122,29 @@ def _conforming_tree(root: Path) -> None:
     _write(root / "ci" / "gitlab" / "local-gitlab.sh")
     _write(root / ".github" / "scripts" / "load-contract.sh")
     _write(root / ".github" / "scripts" / "run-prune-transients.sh")
+
+
+def test_a_tests_home_naming_the_provider_mechanisms_conforms(
+    tmp_path: Path,
+) -> None:
+    """The tests home inside the package is exempt from the provider-
+    pattern scan (its subject matter is the provider plumbing it stubs):
+    a test file naming every mechanism produces no violation, while the
+    same text in a shipped module still does."""
+    _conforming_tree(tmp_path)
+    _write(
+        tmp_path / "ci" / "common" / "gates" / "tests" / "test_probe.py",
+        'GITHUB_ENV gh gitlab-ci-local\n',
+    )
+    assert layout_violations(tmp_path) == []
+    _write(tmp_path / "ci" / "common" / "gates" / "probe.py", 'GITHUB_ENV\n')
+    violations = layout_violations(tmp_path)
+    assert violations == [
+        (
+            "provider mechanism (the GitHub environment file) in the shared"
+            " tree: ci/common/gates/probe.py"
+        )
+    ]
 
 
 def test_a_conforming_tree_has_no_violations(tmp_path: Path) -> None:

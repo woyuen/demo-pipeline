@@ -1,10 +1,17 @@
-"""Pytest bootstrap for the gate-logic suite: make ci/common/gates importable (D7)."""
+"""Pytest bootstrap for the gate-logic suite: make ci/common/gates importable (D7).
+
+The tests live inside the `gates` package (gates.tests, the suite's home
+beside the modules it tests); pytest's prepend import mode walks the
+package's __init__.py chain and puts ci/common on sys.path itself — the
+explicit insert below only covers runs that bypass pytest's collection
+(e.g. a plain `python3 -m gates.tests.test_x`), and is idempotent.
+"""
 
 import os
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ci" / "common"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 # The supply-chain test trio's shared sandbox vocabulary (design D4 of the
 # degrease change): the digest and registry constants the three files carry

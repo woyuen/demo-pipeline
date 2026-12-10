@@ -14,10 +14,17 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from conftest import DIGEST, IMAGE_PATH, OTHER_DIGEST, SECRET, supply_chain_env
-from gates import contracts, supply_chain
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+from gates import contracts, supply_chain
+from gates.tests.conftest import (
+    DIGEST,
+    IMAGE_PATH,
+    OTHER_DIGEST,
+    SECRET,
+    supply_chain_env,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
 
 _GATE_MODULES = (
     "__init__.py",

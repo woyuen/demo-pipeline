@@ -30,7 +30,7 @@ the pipeline, its gates, and the security behaviors they prove are the deliverab
   family, the Python-tooling helpers) with the installers under
   `ci/common/tools/` and the database prefetch beside them; provider YAML
   only wires them together. Gate tests
-  are hermetic under pytest (`test/gates/`); the Python is linted by ruff
+  are hermetic under pytest (`ci/common/gates/tests/`); the Python is linted by ruff
   chained into `pnpm lint:py`.
 - Documented exception (user decision 2026-12-02, second measure; the
   trivial image-flow pairs merged in the pipeline-duration-optimization

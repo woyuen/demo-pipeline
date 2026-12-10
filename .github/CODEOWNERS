@@ -3,14 +3,14 @@
 # one location both platforms read. The entries cover both adapters'
 # definitions (the GitLab root and its job modules, the GitHub caller,
 # clusters and composites, and the GitHub-coupled scripts), the
-# provider-agnostic core every adapter calls (the gate package, the
-# wrappers, the installers and their pin files, the rule-set configuration,
-# the artifact classification), the guard and gate tests that enforce the
-# contracts, and the hook configuration that chains the local gate entry.
-# A change to any of these paths requires an owner's review; the README's
-# operator-actions section documents the platform settings that turn the
-# ownership into enforcement (required review, protected runners, Token
-# Access, and the organization-level action allowlist).
+# provider-agnostic core every adapter calls and its tests home (the gate
+# package under ci/common/gates — modules, committed data files, and the
+# tests beside them), the guard and gate tests, and the hook configuration
+# that chains the local gate entry. A change to any of these paths
+# requires an owner's review; the README's operator-actions section
+# documents the platform settings that turn the ownership into enforcement
+# (required review, protected runners, Token Access, and the
+# organization-level action allowlist).
 /.gitlab-ci.yml @woyuen
 /ci/gitlab/ @woyuen
 /ci/common/ @woyuen
@@ -19,4 +19,3 @@
 /.github/scripts/ @woyuen
 /.github/CODEOWNERS @woyuen
 /lefthook.yml @woyuen
-/test/gates/ @woyuen

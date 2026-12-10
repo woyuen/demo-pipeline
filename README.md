@@ -16,15 +16,15 @@ CI-only.
 The only supported interface is the pnpm scripts below. Documentation, hooks,
 and CI call these scripts — never the underlying tools directly.
 
-| Command          | Behavior                                                |
-| ---------------- | ------------------------------------------------------- |
-| `pnpm lint`      | Biome check: format verification plus lint rules        |
-| `pnpm typecheck` | TypeScript strict check; emits nothing                  |
-| `pnpm test`      | Vitest run; hermetic (offline, in-process, no listener) |
-| `pnpm test:py`   | pytest run over `test/gates/` (the gate logic)          |
-| `pnpm build`     | Compiles the production artifact into `dist/`           |
-| `pnpm start`     | Development watch server running the TypeScript sources |
-| `pnpm serve`     | Runs the built artifact (`node dist/server.js`)         |
+| Command          | Behavior                                                  |
+| ---------------- | --------------------------------------------------------- |
+| `pnpm lint`      | Biome check: format verification plus lint rules          |
+| `pnpm typecheck` | TypeScript strict check; emits nothing                    |
+| `pnpm test`      | Vitest run; hermetic (offline, in-process, no listener)   |
+| `pnpm test:py`   | pytest run over `ci/common/gates/tests/` (the gate logic) |
+| `pnpm build`     | Compiles the production artifact into `dist/`             |
+| `pnpm start`     | Development watch server running the TypeScript sources   |
+| `pnpm serve`     | Runs the built artifact (`node dist/server.js`)           |
 
 `pnpm format` writes formatting instead of only checking it.
 
@@ -278,7 +278,7 @@ The pipeline's own definition files are owner-governed (design D4 of the
 pipeline-isolation change): `.github/CODEOWNERS` (the one location both
 platforms read) assigns owners to both adapters' definitions, the
 provider-agnostic core under `ci/common/`, and the guard and gate tests
-under `test/gates/` — the hermetic coverage check fails closed when a
+under `ci/common/gates/tests/` — the hermetic coverage check fails closed when a
 pipeline-critical path has no owner entry. The settings that turn the
 ownership into enforcement live outside the repository (a commit cannot
 flip them), so they are documented as operator actions, each with its
@@ -772,7 +772,7 @@ promotion as a caller-level job needing both units.
     wrapper unchanged.
     Zero twins: every job is declared once and runs once per run.
 - **Job-for-job parity on the union (design D2).** The wiring suite
-  (`test/gates/test_github_adapter_wiring.py`, hermetic, run by
+  (`ci/common/gates/tests/test_github_adapter_wiring.py`, hermetic, run by
   `pnpm test:py`) asserts that the union of the two cluster files' jobs —
   plus the caller's promotion — is job-for-job the union of the four
   GitLab stage templates: the same names, the identical commands (each
@@ -1004,7 +1004,7 @@ place before anything is published (prune-transient-artifacts, design D4):
   with the audited key; a failed push, a missing or empty fetch, or
   differing bytes exits non-zero **before the copy** — no `<commit SHA>`
   tag is ever published without its verification key in the registry. The
-  hermetic promotion suite (`test/gates/test_docker_promote.py`, stubbed
+  hermetic promotion suite (`ci/common/gates/tests/test_docker_promote.py`, stubbed
   regctl) proves the call order and every fail-closed sample.
 - **Retrieval after the CI artifacts expire.** A third party verifies the
   registry's signature and attestations with registry credentials alone:
