@@ -133,6 +133,12 @@ def sandbox(tmp_path: Path) -> Path:
     lib.mkdir()
     for name in ("libstdc++.so.6", "libgcc_s.so.1", "libicuuc.so.76"):
         (lib / name).write_text("lib\n", encoding="utf-8")
+    # The fixture ICU data file (the icu-data-en package's .dat under its
+    # versioned tree): the ICU-data staging searches the sandbox (the seam
+    # the installer honors), like the library staging searches RUNTIME_LIB_DIRS.
+    data = root / "share-icu" / "78.1"
+    data.mkdir(parents=True)
+    (data / "icudt78l.dat").write_text("icu-data\n", encoding="utf-8")
     return root
 
 
@@ -145,6 +151,8 @@ def _base_env(sandbox: Path) -> dict[str, str]:
         # isolation) searches the base's library paths; the sandbox stages
         # fixture libraries there instead (the seam the helper honors).
         "RUNTIME_LIB_DIRS": str(sandbox / "lib"),
+        # The ICU-data staging's search path, the same seam pattern.
+        "ICU_DATA_SRC": str(sandbox / "share-icu"),
     }
 
 
@@ -656,6 +664,46 @@ def test_committed_digest_installer_stages_the_runtime_libraries(
     assert result.returncode == 0, result.stderr
     staged = {p.name for p in (sandbox / "usr-local").iterdir()}
     assert {"libstdc++.so.6", "libgcc_s.so.1", "libicuuc.so.76"} <= staged, staged
+
+
+@pytest.fixture
+def icu_data(sandbox: Path) -> Path:
+    """The sandbox's ICU data tree, exposed for the staging tests."""
+    return sandbox / "share-icu"
+
+
+def test_committed_digest_installer_stages_the_icu_data_file(
+    sandbox: Path, cli_release: Path, icu_data: Path
+) -> None:
+    """Measured on the first hardened GitHub run (2026-12-10): the pinned
+    Alpine base's `icu-libs` ships only the ICU data shim (libicudata.so.78,
+    ~9 KB) — the data itself is the icu-data-en package's
+    /usr/share/icu/<version>/icudt78l.dat, which the .NET runtime resolves
+    through ICU's own ICU_DATA search path. A fresh scan container that
+    ships no /usr/share/icu aborts the binary with "Could not load ICU
+    data. UErrorCode: 2" (the local reproduction: the staged libraries
+    alone fail; the staged libraries plus the staged data file pass). The
+    installer stages the data file flat beside the binary; the consumer
+    passes ICU_DATA=/usr/local/bin."""
+    result = _run_install(sandbox, "cyclonedx-cli", ICU_DATA_SRC=str(icu_data))
+    assert result.returncode == 0, result.stderr
+    staged = {p.name for p in (sandbox / "usr-local").iterdir()}
+    assert "icudt78l.dat" in staged, staged
+
+
+def test_committed_digest_installer_fails_closed_without_the_icu_data(
+    sandbox: Path, cli_release: Path
+) -> None:
+    """The bad sample: the staging search finds no ICU data file — the
+    .NET runtime cannot initialize without it, so the installer fails
+    closed and installs nothing (the failure is loud in the provision
+    step, not a mystery abort in the isolated scan)."""
+    empty = sandbox / "empty-icu"
+    empty.mkdir()
+    result = _run_install(sandbox, "cyclonedx-cli", ICU_DATA_SRC=str(empty))
+    assert result.returncode != 0
+    assert "icu" in (result.stdout + result.stderr).lower()
+    assert not (sandbox / "usr-local" / "cyclonedx").exists()
 
 
 # --- committed-digest installer (regctl) ---------------------------------------

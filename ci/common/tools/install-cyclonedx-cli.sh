@@ -54,6 +54,30 @@ from=$(committed_release_asset cyclonedx-cli "$base/$asset" "$digest" "$tmp") ||
 # /usr/local/bin is the mounted bin directory, reached over
 # LD_LIBRARY_PATH.
 stage_runtime_libs "$install_dir" 'libstdc++.so*' 'libgcc_s.so*' 'libicu*.so*' || exit 1
+# The ICU data file is what the .NET runtime's ICU actually initializes
+# from: the pinned Alpine base's icu-libs ships only the data shim
+# (libicudata.so, ~9 KB), the data itself is the icu-data-en package's
+# icudt*.dat under /usr/share/icu/<version>/. A fresh scan container ships
+# no /usr/share/icu, so the data file is staged flat beside the binary and
+# the consumer passes ICU_DATA=/usr/local/bin (measured 2026-12-10: the
+# staged libraries alone abort with "Could not load ICU data. UErrorCode:
+# 2"; the staged libraries plus the staged data file pass). The search
+# path is ICU_DATA_SRC (default /usr/share/icu); a search that matches
+# nothing fails closed — the failure is loud in the provision step, not a
+# mystery abort in the isolated scan.
+mkdir -p "$install_dir"
+_icu_staged=
+for _icu_dir in ${ICU_DATA_SRC:-/usr/share/icu}/*/; do
+  for _icu_data in "$_icu_dir"icudt*.dat; do
+    [ -e "$_icu_data" ] || continue
+    cp "$_icu_data" "$install_dir/" || exit 1
+    _icu_staged=1
+  done
+done
+if [ -z "$_icu_staged" ]; then
+  echo "install-cyclonedx-cli: no ICU data file under '${ICU_DATA_SRC:-/usr/share/icu}' (icudt*.dat) — the .NET runtime cannot initialize without it" >&2
+  exit 1
+fi
 mkdir -p "$install_dir"
 cp "$from" "$install_dir/cyclonedx"
 chmod 0755 "$install_dir/cyclonedx"

@@ -451,8 +451,11 @@ jobs:
           envs: TARBALL_CACHE_DIR=.tarball-cache
       # The isolated validation (design D1 of harden-pipeline-isolation):
       # the validation consumes the merged document — no network — with
-      # `--network none`; the staged runtime libraries ride the bin
-      # directory (LD_LIBRARY_PATH).
+      # `--network none`; the staged runtime libraries and the staged ICU
+      # data file ride the bin directory (LD_LIBRARY_PATH and ICU_DATA —
+      # measured on the first hardened run, 2026-12-10: without the data
+      # file the .NET runtime aborts with "Could not load ICU data.
+      # UErrorCode: 2").
       - name: Validate the merged CBOM in the pinned image
         uses: ./.github/actions/image-run
         with:
@@ -461,7 +464,10 @@ jobs:
           mounts: reports
           writable-bin: .cbom-bin
           network: none
-          envs: CBOM_VALIDATE_ARGS LD_LIBRARY_PATH=/usr/local/bin
+          envs: >-
+            CBOM_VALIDATE_ARGS
+            LD_LIBRARY_PATH=/usr/local/bin
+            ICU_DATA=/usr/local/bin
       - name: Publish the merged CBOM evidence
         if: always()
         uses: ./.github/actions/publish

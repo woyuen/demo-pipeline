@@ -188,6 +188,18 @@ networked-by-design sets per provider, asserted by both wiring suites:
   their provision (the `apk` install) and scan share one container, so
   they cannot split without new prefetch machinery — recorded beside the
   isolated set with that reason, never silent.
+- **The split's runtime staging** (measured on the first hardened GitHub
+  run, 2026-12-10): a fresh scan container carries the tool's runtime
+  dependencies through the staged bin directory — the shared libraries by
+  `LD_LIBRARY_PATH`, and, for the .NET-based cyclonedx-cli, the **ICU
+  data file** by `ICU_DATA` (the pinned Alpine base's `icu-libs` ships
+  only the ~9 KB data shim; the data is the `icu-data-en` package's
+  `icudt*.dat`, which a container without `/usr/share/icu` lacks — the
+  validation aborted with "Could not load ICU data. UErrorCode: 2" until
+  the data file was staged beside the binary). The staging lives in the
+  installers (fail-closed, a search that matches nothing fails the
+  provision step); the local reproduction confirmed the libraries alone
+  fail and the libraries plus the data file pass.
 - **Local fidelity**: `gitlab-ci-local` has no per-job network mode (its
   `--network` is global, and the local entry runs `--network host` for the
   loopback registry), so the local emulation runs every job **with**
