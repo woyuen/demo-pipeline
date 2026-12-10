@@ -91,6 +91,7 @@ jobs:
           name: secrets-contract
           path: reports/secrets.env
           if-no-files-found: error
+          retention-days: 1
 
   # Kingfisher over the changes since the baseline, offline (live validation
   # disabled), through the execution wrapper: the wrapper consumes the argv
@@ -236,6 +237,7 @@ jobs:
           name: iac-contract
           path: reports/iac.env
           if-no-files-found: error
+          retention-days: 1
 
   # Trivy IaC/config scan over the build and deployment configuration shipped
   # with the build (Dockerfile, pipeline definitions, migration SQL), through

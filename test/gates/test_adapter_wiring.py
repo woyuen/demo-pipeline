@@ -3,8 +3,11 @@
 The adapter is parsed with PyYAML (pinned in requirements.txt) and every job
 is checked against the scheduling contract: explicit needs everywhere, stage
 membership, the removed gates referenced nowhere, the image build chain
-starting at pipeline start, and no gate policy (threshold, flag, exit-code
-mapping) inline in the YAML.
+starting at pipeline start, no gate policy (threshold, flag, exit-code
+mapping) inline in the YAML, and the artifact retention contract of the
+prune-transient-artifacts change (every artifact-publishing job classified
+in the committed list, the transient windows present, the evidence blocks
+without one).
 """
 
 import copy
@@ -14,6 +17,143 @@ import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+TRANSIENT_ARTIFACTS = REPO_ROOT / "ci" / "transient-artifacts.list"
+TRANSIENT_WINDOW = "1 hour"
+TRANSIENT_CLASS = "transient"
+EVIDENCE_CLASS = "evidence"
+
+
+def _classification() -> dict[str, str]:
+    """The committed artifact classification: GitLab job -> class.
+
+    The file's format is one identity per line,
+    `<github-upload-name> <gitlab-job> <class>`, with `-` where a provider
+    has no counterpart (the grype-db transport); the parsed form here is
+    the GitLab side only.
+    """
+    classes: dict[str, str] = {}
+    for line in TRANSIENT_ARTIFACTS.read_text(encoding="utf-8").splitlines():
+        line = line.partition("#")[0].strip()
+        if not line:
+            continue
+        fields = line.split()
+        assert len(fields) == 3, f"malformed classification line: '{line}'"
+        _github_name, gitlab_job, artifact_class = fields
+        assert artifact_class in (TRANSIENT_CLASS, EVIDENCE_CLASS), (
+            f"unknown class '{artifact_class}' in ci/transient-artifacts.list"
+        )
+        if gitlab_job == "-":
+            continue
+        assert classes.get(gitlab_job, artifact_class) == artifact_class, (
+            f"gitlab job '{gitlab_job}' classified with two classes in"
+            " ci/transient-artifacts.list"
+        )
+        classes[gitlab_job] = artifact_class
+    return classes
+
+
+def _retention_defects(
+    jobs: dict[str, dict], classes: dict[str, str]
+) -> list[str]:
+    """The retention contract over a job set (design D1, D2): every
+    artifact-publishing job is classified; a transient block carries
+    `expire_in: 1 hour` and nothing else; an evidence block carries no
+    expiration. The same function judges the committed adapter and the
+    deliberately bad samples."""
+    defects = []
+    publishers = sorted(name for name, job in jobs.items() if "artifacts" in job)
+    for name in publishers:
+        block = jobs[name]["artifacts"]
+        if name not in classes:
+            defects.append(
+                f"retention: job '{name}' publishes artifacts but is"
+                " classified in no ci/transient-artifacts.list line"
+            )
+            continue
+        job_class = classes[name]
+        if "expire_in" in block:
+            expire = block["expire_in"]
+            if job_class != TRANSIENT_CLASS:
+                defects.append(
+                    f"retention: job '{name}' is classified '{job_class}'"
+                    f" but declares expire_in: {expire!r} (evidence keeps"
+                    " the platform default)"
+                )
+            elif expire != TRANSIENT_WINDOW:
+                defects.append(
+                    f"retention: transient job '{name}' must expire in"
+                    f" '{TRANSIENT_WINDOW}', found {expire!r}"
+                )
+        elif job_class == TRANSIENT_CLASS:
+            defects.append(
+                f"retention: transient job '{name}' declares no"
+                f" expire_in (the '{TRANSIENT_WINDOW}' window)"
+            )
+    for name, artifact_class in sorted(classes.items()):
+        if name not in jobs:
+            defects.append(
+                f"retention: ci/transient-artifacts.list classifies job"
+                f" '{name}' which publishes no artifacts in the adapter"
+            )
+        elif artifact_class == TRANSIENT_CLASS and "artifacts" not in jobs[name]:
+            defects.append(
+                f"retention: job '{name}' is classified transient but"
+                " publishes no artifacts"
+            )
+    return defects
+
+
+def test_the_artifact_retention_conforms() -> None:
+    """Every artifact-publishing job is classified; the transient blocks
+    expire in one hour; the evidence blocks carry no expiration (design
+    D1, D2 of the prune-transient-artifacts change)."""
+    _, jobs = _adapter()
+    defects = _retention_defects(jobs, _classification())
+    assert defects == [], "\n".join(defects)
+
+
+def test_an_evidence_job_listed_transient_is_refused() -> None:
+    """The deliberate bad sample: an evidence job re-classified transient
+    fails the check naming the job (its block carries no expiration)."""
+    jobs = _adapter()[1]
+    classes = dict(_classification())
+    evidence_job = next(
+        name
+        for name in sorted(jobs)
+        if "artifacts" in jobs[name] and classes.get(name) == EVIDENCE_CLASS
+    )
+    classes[evidence_job] = TRANSIENT_CLASS
+    defects = _retention_defects(jobs, classes)
+    assert any(evidence_job in defect for defect in defects), defects
+
+
+def test_a_transient_job_missing_its_window_is_refused() -> None:
+    """The deliberate bad sample: a transient block stripped of its
+    `expire_in` fails the check naming the job."""
+    jobs = copy.deepcopy(_adapter()[1])
+    classes = _classification()
+    transient_job = next(
+        name for name in sorted(classes) if classes[name] == TRANSIENT_CLASS
+    )
+    del jobs[transient_job]["artifacts"]["expire_in"]
+    defects = _retention_defects(jobs, classes)
+    assert any(transient_job in defect for defect in defects), defects
+
+
+def test_an_unclassified_publishing_job_is_refused() -> None:
+    """The deliberate bad sample: an artifact-publishing job whose
+    classification line is removed fails the check naming the job —
+    fail closed on the classification itself (design D1)."""
+    jobs = _adapter()[1]
+    classes = dict(_classification())
+    publisher = next(
+        name
+        for name in sorted(jobs)
+        if "artifacts" in jobs[name] and name in classes
+    )
+    del classes[publisher]
+    defects = _retention_defects(jobs, classes)
+    assert any(publisher in defect for defect in defects), defects
 
 
 def _adapter() -> tuple[list[str], dict[str, dict]]:

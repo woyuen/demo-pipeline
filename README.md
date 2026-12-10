@@ -152,6 +152,42 @@ require the project setting **Auto-cancel redundant pipelines** (Settings →
 CI/CD → General pipelines) — an operator action like the `pull_policy`
 below; without it only the pending older pipelines are canceled.
 
+### Artifacts: transient contracts expire, evidence is kept
+
+Every artifact the pipeline stores falls into one class (prune-transient-
+artifacts change, design D1), and the classification lives in one committed
+file, `ci/transient-artifacts.list` (one line per identity:
+`<github-upload-name> <gitlab-job> <class>`), which the wiring suites
+(`pnpm test:py`) enforce entry for entry on both providers — an artifact
+declaration that is classified nowhere fails the suite:
+
+- **Transient** — exists only to cross a job boundary: the four gate
+  contract dotenvs (`secrets-prepare`, `iac-prepare`, `sast-prepare`,
+  `sca-prepare`), the two transport bundles (`cbom-merge-prepare`,
+  `supply-chain-sign-prepare`), and the VEX preparation's contract. These
+  seven GitLab artifact blocks declare `expire_in: 1 hour`.
+- **Evidence** — the run's proof: gate reports, the SBOM/CBOM/VEX
+  documents, attestation bundles, the public key, the digest records. No
+  artifact block publishing evidence declares any expiration; the
+  platform default retention applies.
+
+The one-hour window is uniform across the transient class and sits ~4x
+above the measurement it must outlive: the last consumer of the early
+transients is the promotion at pipeline end, and the measured green run of
+2026-12-09 took ~10–15 minutes wall clock plus queue variance. Revisit the
+window if a pipeline **consistently exceeds ~45 minutes** — until then any
+shorter value saves an unmeasurable share of daily storage. An expired
+transient artifact changes no verdict: expiration is a storage measure,
+never a gate, and a failed pipeline's contracts are recomputable locally
+through the committed gate entry (`ci/gates/local.py`), which fails closed
+with the same messages.
+
+**Operator action** (the same pattern as Auto-cancel): enable the project
+setting **Keep artifacts from the most recent successful pipelines**
+(Settings → CI/CD → General pipelines). History then prunes itself — the
+retention settings above apply — while the last green pipeline's evidence
+stays browsable.
+
 **Runner image caching.** The runners should keep pulled images on the node
 instead of starting from a blank machine every job: in the GitLab Runner's
 `config.toml`, set `pull_policy = ["if-not-present"]` (Kubernetes executors:
@@ -769,6 +805,101 @@ staged image and the promotion. Every GitLab stage is ported.
   always-publish covers the CBOM documents, the SBOM set, the matcher's
   reports, the signing evidence (the public key and the four attestation
   bundles) and the pushed digest, each under its own name.
+- **Artifact retention: the one-day fallback and the cleanup beside it.**
+  GitHub's retention floor is one day, so every transient upload — the
+  seven contract uploads (`secrets-contract`, `iac-contract`,
+  `sast-contract`, `sca-contract`, `cbom-contract`, `vex-contract`,
+  `sign-contract`), the pre-validation `cbom-merged` document, and the
+  `grype-db` transport — declares `retention-days: 1`, while no evidence
+  upload (the reports, documents, bundles, digest records) declares any
+  retention and keeps the platform default. The wiring suite enforces the
+  classification entry for entry against `ci/transient-artifacts.list`,
+  the same committed file the GitLab templates and the
+  [cleanup workflow](#the-cleanup-run) consume — the two providers cannot
+  drift. The one-day floor is only the fallback: the cleanup workflow
+  deletes exactly these names minutes after each stage workflow completes,
+  whatever its conclusion, so transient bytes normally live minutes, not
+  the day the platform forces as a worst case.
+
+### The cleanup run
+
+GitHub has no sub-day retention, so `.github/workflows/cleanup.yml` runs
+beside the one-day fallback: it triggers on `workflow_run` over exactly the
+four stage workflows (`check`, `build`, `package`, `secure`) with
+`types: [completed]` — success **and** failure — and prunes the completed
+run's transient artifacts minutes after the run ends. The trigger never
+touches the triggering run's recorded conclusion: a failing cleanup is
+visible only as its own failed run.
+
+- **Least privilege.** The workflow grants nothing at workflow level
+  (`permissions: {}`); its single job grants only `actions: write` at job
+  level — the artifact-management scope — and every action it uses
+  (the checkout) is pinned by full commit SHA like the other workflows'. A
+  fork pull request is unaffected beyond intent: the cleanup's workflow
+  file lives on the default branch and runs with the repository's token,
+  deleting only that completed run's transient names.
+- **The deletion list is one committed source.** The wrapper
+  (`ci/run-cleanup.sh`, POSIX sh, the `run-*.sh` family) consumes
+  `ci/transient-artifacts.list` as its only deletion list: it lists the
+  completed run's artifacts through the Actions REST API
+  (`gh api`) and deletes exactly the names classified `transient` there.
+  Evidence is never touched — a failing gate's reports stay downloadable
+  after the cleanup — and no artifact of any other run is addressed.
+- **Fail-closed guards.** The wrapper names and refuses every missing
+  input before anything is listed: the triggering run id, the API base,
+  the repository, the token variable, the classification file, and the
+  `gh` client itself.
+- **The `gh` client is a tracking dependency.** The cleanup runs on the
+  hosted runner with the platform's own `gh` CLI — runner-provided, not a
+  digest-pinnable image (the PyYAML apk precedent: a package is not an
+  image and carries no digest). The token reaches the client through its
+  `GH_TOKEN` environment variable only, never an argument.
+- **Standing act limitation:** `workflow_run` never fires under the local
+  emulation (`act` does not run this trigger type), so the cleanup's real
+  behavior — the listing, the deletion, the evidence left intact — is
+  proven on real provider runs only, like every other platform fact on
+  this page.
+
+### The verification key in the registry
+
+The signing job's public key (`reports/cosign.pub`) is published only as a
+CI artifact by default — and CI artifacts expire (the sections above). The
+registry's signature and attestations are verifiable only with that key,
+so the promotion — the pipeline's only publisher — moves it to the durable
+place before anything is published (prune-transient-artifacts, design D4):
+
+- **Subject linkage.** After the evidence audit and before the copy, the
+  promotion pushes the audited `reports/cosign.pub` into the same registry
+  as an OCI artifact (`regctl artifact put --artifact-type
+  application/vnd.demo-pipeline.cosign.pub --file reports/cosign.pub
+  --subject <registry image path>@<staged digest>`, regctl 0.12.0) whose
+  **subject is the staged digest** — the same digest the scan consumed and
+  the promotion publishes. The key is linked to the immutable digest, not
+  to a mutable tag, and the push rides the promotion job's existing
+  ephemeral registry credentials (no other credential exists for it).
+- **The fresh-output check.** The promotion then fetches the key artifact
+  back (`regctl artifact get --subject <staged digest> --filter-artifact-type
+  application/vnd.demo-pipeline.cosign.pub`) and compares it byte for byte
+  with the audited key; a failed push, a missing or empty fetch, or
+  differing bytes exits non-zero **before the copy** — no `<commit SHA>`
+  tag is ever published without its verification key in the registry. The
+  hermetic promotion suite (`test/gates/test_docker_promote.py`, stubbed
+  regctl) proves the call order and every fail-closed sample.
+- **Retrieval after the CI artifacts expire.** A third party verifies the
+  registry's signature and attestations with registry credentials alone:
+
+  ```sh
+  regctl artifact get \
+    --subject "ghcr.io/woyuen/demo-pipeline@sha256:<promoted digest>" \
+    --filter-artifact-type application/vnd.demo-pipeline.cosign.pub
+  ```
+
+  The command is the same subcommand the promotion itself verified its
+  push with (`regctl artifact get --subject … --filter-artifact-type …`,
+  verified against the pinned regctl 0.12.0 release sources). The
+  publication lives in the provider-agnostic `ci/run-docker-promote.sh`,
+  so both registries (the GitLab Container Registry and ghcr.io) hold the
+  key artifact linked to their promoted digest.
 
 ### Refreshing the GitHub adapter's pins
 

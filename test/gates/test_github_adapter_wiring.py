@@ -25,6 +25,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 PINNED = REPO_ROOT / "ci" / "tool-images.env"
 POLICY_TOKENS = ("--fail-on", "--severity", "--exit-code", "--hard-fail-on")
 PINNED_RUNNER = "ubuntu-24.04"
+TRANSIENT_ARTIFACTS = REPO_ROOT / "ci" / "transient-artifacts.list"
+TRANSIENT_CLASS = "transient"
+EVIDENCE_CLASS = "evidence"
+TRANSIENT_RETENTION = 1
 
 Check = Callable[[Any, dict], list[str]]
 
@@ -1029,6 +1033,81 @@ def _check_evidence_uploads(descriptor: "WorkflowDescriptor", doc: dict) -> list
 
 # --- the check groups (the suite grows with the workflow it freezes) ------------
 
+
+def _upload_classification() -> dict[str, str]:
+    """The committed artifact classification: GitHub upload name -> class
+    (prune-transient-artifacts, design D1). The file's format is one
+    identity per line, `<github-upload-name> <gitlab-job> <class>`, with
+    `-` where a provider has no counterpart; the parsed form here is the
+    GitHub side only."""
+    classes: dict[str, str] = {}
+    for line in TRANSIENT_ARTIFACTS.read_text(encoding="utf-8").splitlines():
+        line = line.partition("#")[0].strip()
+        if not line:
+            continue
+        fields = line.split()
+        assert len(fields) == 3, f"malformed classification line: '{line}'"
+        github_name, _gitlab_job, artifact_class = fields
+        assert artifact_class in (TRANSIENT_CLASS, EVIDENCE_CLASS), (
+            f"unknown class '{artifact_class}' in ci/transient-artifacts.list"
+        )
+        if github_name == "-":
+            continue
+        assert classes.get(github_name, artifact_class) == artifact_class, (
+            f"github upload '{github_name}' classified with two classes in"
+            " ci/transient-artifacts.list"
+        )
+        classes[github_name] = artifact_class
+    return classes
+
+
+def _check_retention(descriptor: "WorkflowDescriptor", doc: dict) -> list[str]:
+    """The retention contract over a workflow's named uploads (design D1,
+    D3 of prune-transient-artifacts): every upload is classified in the
+    committed list; a transient upload declares the one-day fallback
+    (`retention-days: 1`); an evidence upload declares no retention. The
+    same function judges the committed workflows and the deliberately bad
+    samples."""
+    classes = _upload_classification()
+    defects = []
+    for name, job in doc.get("jobs", {}).items():
+        for step in _steps(job):
+            if not str(step.get("uses", "")).startswith("actions/upload-artifact@"):
+                continue
+            artifact = (step.get("with") or {}).get("name")
+            if not artifact:
+                continue
+            if artifact not in classes:
+                defects.append(
+                    f"retention: artifact '{artifact}' (job '{name}') is"
+                    " classified in no ci/transient-artifacts.list line"
+                )
+                continue
+            artifact_class = classes[artifact]
+            retention = (step.get("with") or {}).get("retention-days")
+            if retention is not None:
+                if artifact_class != TRANSIENT_CLASS:
+                    defects.append(
+                        f"retention: artifact '{artifact}' (job '{name}')"
+                        f" is classified '{artifact_class}' but declares"
+                        f" retention-days: {retention!r} (evidence keeps"
+                        " the platform default)"
+                    )
+                elif retention != TRANSIENT_RETENTION:
+                    defects.append(
+                        f"retention: transient artifact '{artifact}' (job"
+                        f" '{name}') must declare retention-days:"
+                        f" {TRANSIENT_RETENTION}, found {retention!r}"
+                    )
+            elif artifact_class == TRANSIENT_CLASS:
+                defects.append(
+                    f"retention: transient artifact '{artifact}' (job"
+                    f" '{name}') declares no retention-days (the"
+                    f" {TRANSIENT_RETENTION}-day platform fallback)"
+                )
+    return defects
+
+
 FRAME_CHECKS: tuple[Check, ...] = (
     _check_permissions,
     _check_triggers,
@@ -1062,6 +1141,7 @@ EVIDENCE_CHECKS: tuple[Check, ...] = (
     _check_digest_handoff,
     _check_promotion_downloads,
     _check_evidence_uploads,
+    _check_retention,
 )
 
 # --- the descriptors ------------------------------------------------------------
@@ -2551,3 +2631,91 @@ def test_an_evidence_upload_that_skips_failures_is_refused(
             step["if"] = "success()"
     defects = _defects(descriptor, doc)
     assert any(defect.startswith("evidence:") for defect in defects), descriptor.name
+
+
+# --- the retention checks' non-conforming samples (prune-transient-artifacts) ----
+
+
+def test_the_classification_covers_exactly_the_named_uploads() -> None:
+    """The committed classification and the workflows' uploads are the same
+    set, both directions: an upload classified nowhere fails the suite
+    (fail closed on the classification itself), and so does a stale
+    classification entry naming nothing."""
+    uploads = set()
+    for descriptor in DESCRIPTORS:
+        doc = _workflow(descriptor)
+        for job in doc.get("jobs", {}).values():
+            for step in _steps(job):
+                if str(step.get("uses", "")).startswith("actions/upload-artifact@"):
+                    uploads.add((step.get("with") or {}).get("name"))
+    uploads.discard(None)
+    classified = set(_upload_classification())
+    assert uploads == classified, (
+        "ci/transient-artifacts.list and the named uploads diverge:"
+        f" unclassified uploads: {sorted(uploads - classified)},"
+        f" stale entries: {sorted(classified - uploads)}"
+    )
+
+
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_an_evidence_upload_marked_transient_is_refused(
+    descriptor: WorkflowDescriptor,
+) -> None:
+    """The deliberate bad sample: an evidence upload carrying the
+    transient retention fails the check naming the artifact (evidence
+    keeps the platform default)."""
+    _enforces(_check_retention, descriptor)
+    doc = _mutated(descriptor)
+    evidence = next(
+        step
+        for job in doc.get("jobs", {}).values()
+        for step in _steps(job)
+        if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+        and _upload_classification().get((step.get("with") or {}).get("name"))
+        == EVIDENCE_CLASS
+    )
+    evidence["with"]["retention-days"] = TRANSIENT_RETENTION
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("retention:") for defect in defects), descriptor.name
+
+
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_a_transient_upload_missing_its_retention_is_refused(
+    descriptor: WorkflowDescriptor,
+) -> None:
+    """The deliberate bad sample: a transient upload stripped of its
+    `retention-days` fails the check naming the artifact."""
+    _enforces(_check_retention, descriptor)
+    doc = _mutated(descriptor)
+    candidates = [
+        step
+        for job in doc.get("jobs", {}).values()
+        for step in _steps(job)
+        if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+        and _upload_classification().get((step.get("with") or {}).get("name"))
+        == TRANSIENT_CLASS
+        and (step.get("with") or {}).get("retention-days") is not None
+    ]
+    if not candidates:
+        pytest.skip(f"{descriptor.name}: the workflow declares no transient upload")
+    transient = candidates[0]
+    del transient["with"]["retention-days"]
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("retention:") for defect in defects), descriptor.name
+
+
+@pytest.mark.parametrize("descriptor", DESCRIPTORS, ids=[d.name for d in DESCRIPTORS])
+def test_an_unclassified_upload_is_refused(descriptor: WorkflowDescriptor) -> None:
+    """The deliberate bad sample: an upload renamed out of every
+    classification entry fails the check naming the artifact."""
+    _enforces(_check_retention, descriptor)
+    doc = _mutated(descriptor)
+    upload = next(
+        step
+        for job in doc.get("jobs", {}).values()
+        for step in _steps(job)
+        if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+    )
+    upload["with"]["name"] += "-wrong"
+    defects = _defects(descriptor, doc)
+    assert any(defect.startswith("retention:") for defect in defects), descriptor.name

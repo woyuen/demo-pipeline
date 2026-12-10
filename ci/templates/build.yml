@@ -44,7 +44,10 @@ sast-prepare:
     BASELINE_COMMIT: $CI_MERGE_REQUEST_DIFF_BASE_SHA
   script:
     - PYTHONPATH=ci python3 -m gates.sast
+  # The contract is transient (prune-transient-artifacts, design D2): it
+  # crosses one job boundary and expires one hour after upload.
   artifacts:
+    expire_in: 1 hour
     reports:
       dotenv: reports/sast.env
 
@@ -105,7 +108,10 @@ sca-prepare:
     policy: pull
   script:
     - PYTHONPATH=ci python3 -m gates.sca
+  # The contract is transient (prune-transient-artifacts, design D2): it
+  # crosses one job boundary and expires one hour after upload.
   artifacts:
+    expire_in: 1 hour
     reports:
       dotenv: reports/sca.env
 

@@ -144,6 +144,7 @@ jobs:
           name: sast-contract
           path: reports/sast.env
           if-no-files-found: error
+          retention-days: 1
 
   # Grype vulnerability-database prefetch: the twin of the check workflow's
   # grype-db job (design D4) — the same committed script pair, the same
@@ -343,6 +344,7 @@ jobs:
           name: sca-contract
           path: reports/sca.env
           if-no-files-found: error
+          retention-days: 1
 
   # Grype scan of the repository source — the committed dependency graph —
   # through the execution wrapper (design D1, D2): one invocation carries the

@@ -25,7 +25,10 @@ secrets-prepare:
     BASELINE_COMMIT: $CI_MERGE_REQUEST_DIFF_BASE_SHA
   script:
     - PYTHONPATH=ci python3 -m gates.secrets
+  # The contract is transient (prune-transient-artifacts, design D2): it
+  # crosses one job boundary and expires one hour after upload.
   artifacts:
+    expire_in: 1 hour
     reports:
       dotenv: reports/secrets.env
 
@@ -107,7 +110,10 @@ iac-prepare:
   needs: []
   script:
     - PYTHONPATH=ci python3 -m gates.iac
+  # The contract is transient (prune-transient-artifacts, design D2): it
+  # crosses one job boundary and expires one hour after upload.
   artifacts:
+    expire_in: 1 hour
     reports:
       dotenv: reports/iac.env
 

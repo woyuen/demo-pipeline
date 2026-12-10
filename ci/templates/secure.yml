@@ -101,6 +101,12 @@ cbom-merge-prepare:
     # execution job through this job's artifacts (the same rule as the
     # sign preparation, design D6).
     when: always
+    # The transport bundle is transient (prune-transient-artifacts, design
+    # D2): every file here exists only to reach the merge execution job,
+    # whose own publication of the validated document is the durable
+    # evidence. The window outlives the promotion, the pipeline's last
+    # consumer of these inputs.
+    expire_in: 1 hour
     paths:
       - reports/cbom.repo.cdx.json
       - reports/cbom.image.cdx.json
@@ -200,7 +206,10 @@ supply-chain-vex-prepare:
     policy: pull
   script:
     - PYTHONPATH=ci python3 -m gates.supply_chain vex
+  # The contract is transient (prune-transient-artifacts, design D2): it
+  # crosses one job boundary and expires one hour after upload.
   artifacts:
+    expire_in: 1 hour
     reports:
       dotenv: reports/supply-chain-vex.env
 
@@ -266,6 +275,11 @@ supply-chain-sign-prepare:
     # driver attests exactly what the preparation validated, and its
     # workspace can contain nothing else (the contract cannot carry files).
     when: always
+    # The transport bundle is transient (prune-transient-artifacts, design
+    # D2): the validated documents exist only to reach the sign driver,
+    # whose own attestation publications are the durable evidence. The
+    # window outlives the promotion, the pipeline's last consumer.
+    expire_in: 1 hour
     paths:
       - reports/sbom.spdx.json
       - reports/sbom.cdx.json
