@@ -51,7 +51,45 @@ cp "$tmp/cosign.pub" reports/cosign.pub
 
 # attest_doc DOC TYPE NAME: one signed attestation, then the fetch of the
 # attached bundle, validated like every document (present, non-empty, DSSE
-# envelope identity).
+# envelope identity). The fetch retries a bounded number of times: measured
+# on the first hardened GitHub run (2026-12-10), a fetch immediately after
+# a successful attachment returned no attestation on ghcr.io — the
+# referrers index's eventual consistency. The fetch is an idempotent read,
+# so the retry is transport hygiene, not gate policy; the failure after
+# the bound stays fail-closed, naming the document, the attempt count and
+# what the last attempt observed (the error exit, the empty fetch, or a
+# bundle without the DSSE payload type). The sleep is
+# SIGN_FETCH_RETRY_SLEEP (the hermetic tests' seam; 5 seconds).
+_retry_bound=4
+fetch_bundle() {
+  _doc=$1
+  _type=$2
+  _name=$3
+  _out="reports/cosign-$_name.bundle.json"
+  _attempt=1
+  while [ "$_attempt" -le "$_retry_bound" ]; do
+    _rc=0
+    cosign download attestation --predicate-type "$_type" "$SC_TARGET" >"$_out" || _rc=$?
+    if [ "$_rc" -eq 0 ] && [ -s "$_out" ] \
+      && grep -q '"payloadType":"application/vnd.in-toto+json"' "$_out"; then
+      return 0
+    fi
+    if [ "$_rc" -ne 0 ]; then
+      _observed="the fetch exited $_rc"
+    elif [ -s "$_out" ]; then
+      _observed="a bundle without the DSSE payload type"
+    else
+      _observed="the empty fetch"
+    fi
+    if [ "$_attempt" -lt "$_retry_bound" ]; then
+      sleep "${SIGN_FETCH_RETRY_SLEEP:-5}"
+    fi
+    _attempt=$((_attempt + 1))
+  done
+  echo "supply-chain: fetching the attestation bundle of $_doc failed after $_retry_bound attempts ($_observed observed)" >&2
+  return 1
+}
+
 attest_doc() {
   _doc=$1
   _type=$2
@@ -67,14 +105,7 @@ attest_doc() {
     echo "supply-chain: attesting $_doc failed" >&2
     return 1
   fi
-  if ! cosign download attestation --predicate-type "$_type" \
-    "$SC_TARGET" >"reports/cosign-$_name.bundle.json" ||
-    [ ! -s "reports/cosign-$_name.bundle.json" ] ||
-    ! grep -q '"payloadType":"application/vnd.in-toto+json"' \
-      "reports/cosign-$_name.bundle.json"; then
-    echo "supply-chain: fetching the attestation bundle of $_doc failed" >&2
-    return 1
-  fi
+  fetch_bundle "$_doc" "$_type" "$_name"
 }
 
 attest_doc reports/sbom.spdx.json spdxjson sbom-spdx

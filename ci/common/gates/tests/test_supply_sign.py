@@ -104,6 +104,14 @@ case ${1:-} in
     prev=
     for arg in "$@"; do
       if [ "$prev" = --predicate-type ] && [ -n "$arg" ]; then
+        # The referrers lag (measured 2026-12-10 on ghcr.io): the first
+        # STUB_DOWNLOAD_EMPTY_FIRST fetches return nothing — the registry's
+        # index does not serve the just-pushed attestation yet.
+        n=$(grep -c "^download attestation" "$STUB_LOG")
+        if [ -n "${STUB_DOWNLOAD_EMPTY_FIRST:-}" ] \
+          && [ "$n" -le "$STUB_DOWNLOAD_EMPTY_FIRST" ]; then
+          exit "${STUB_DOWNLOAD_RC:-1}"
+        fi
         printf '{"payloadType":"application/vnd.in-toto+json"}\\n'
       fi
       prev=$arg
@@ -175,6 +183,9 @@ def _run_wrapper(sandbox: Path, **env_extra: str) -> subprocess.CompletedProcess
         sandbox, env, sandbox / "reports" / "supply-chain-sign.env"
     )
     env.update(contract)
+    # The retry backoff is transport plumbing, not gate policy: the tests
+    # run it with no sleep unless one pins the seam.
+    env.setdefault("SIGN_FETCH_RETRY_SLEEP", "0")
     env.update(env_extra)
     return subprocess.run(
         [str(sandbox / "ci" / "common" / "wrappers" / "run-sign.sh")],
@@ -451,9 +462,51 @@ def test_driver_fails_when_an_attestation_fails_and_attests_nothing_later(
 
 
 def test_driver_fails_when_a_bundle_cannot_be_fetched(sandbox: Path) -> None:
+    """The registry that never serves the bundle: after the bounded retry
+    the driver fails closed, naming the document, the attempt count and
+    what the last attempt observed — and never reaches the digest
+    signature."""
     result = _run_wrapper(sandbox, STUB_DOWNLOAD_RC="1")
     assert result.returncode != 0
-    assert "fetching the attestation bundle" in result.stderr
+    assert "fetching the attestation bundle of reports/sbom.spdx.json failed" in result.stderr
+    assert "after 4 attempts" in result.stderr
+    assert "the fetch exited 1" in result.stderr
+    assert not any(line.startswith("sign ") for line in _argv_log(sandbox))
+    downloads = [line for line in _argv_log(sandbox) if line.startswith("download attestation")]
+    assert len(downloads) == 4, downloads
+
+
+def test_driver_retries_a_referrers_fetch_that_lags(sandbox: Path) -> None:
+    """Measured on the first hardened GitHub run (2026-12-10): on ghcr.io,
+    a fetch immediately after a successful attachment returned no
+    attestation — the referrers index's eventual consistency. The fetch is
+    an idempotent read, so the driver retries it a bounded number of times
+    and the run completes: the evidence under reports/ stays what the
+    registry holds, and the failure after the bound stays fail-closed."""
+    result = _run_wrapper(sandbox, STUB_DOWNLOAD_EMPTY_FIRST="2")
+    assert result.returncode == 0, result.stderr
+    downloads = [
+        line for line in _argv_log(sandbox) if line.startswith("download attestation")
+    ]
+    # The first document burned its lag (2 empty fetches + 1 good); the
+    # three later ones fetched first try.
+    assert len(downloads) == 6, downloads
+    for bundle in (
+        "cosign-sbom-spdx.bundle.json",
+        "cosign-sbom-cdx.bundle.json",
+        "cosign-vex.bundle.json",
+        "cosign-cbom.bundle.json",
+    ):
+        content = (sandbox / "reports" / bundle).read_text(encoding="utf-8")
+        assert '"payloadType":"application/vnd.in-toto+json"' in content
+
+
+def test_driver_names_the_empty_fetch_in_its_final_failure(sandbox: Path) -> None:
+    """The empty-but-exited-0 shape (the truncation case) is observed and
+    named like the error-exit one."""
+    result = _run_wrapper(sandbox, STUB_DOWNLOAD_EMPTY_FIRST="99", STUB_DOWNLOAD_RC="0")
+    assert result.returncode != 0
+    assert "the empty fetch" in result.stderr
 
 
 def test_driver_fails_when_signing_fails(sandbox: Path) -> None:
