@@ -44,15 +44,12 @@ secrets:
   image:
     name: $KINGFISHER_IMAGE
     entrypoint: [""]
-  # The isolation declaration (design D1 of harden-pipeline-isolation):
-  # the job container runs on the dedicated network-isolated runner — the
-  # runner's config.toml carries network_mode = "none", and its helper
-  # container performs the checkout, so only the job script's network is
-  # disabled. The scan is offline by construction (live validation
-  # disabled). The pinned local emulator cannot reproduce a runner's
-  # network mode: the local run keeps its network, and the platform run is
-  # the behavioral proof (the local-fidelity note in the README).
-  tags: [network-isolated]
+  # The scan is offline by construction (live validation disabled). The job
+  # stays on the ordinary runner: GitLab's runner network mode is global to
+  # the helper and build containers alike (verified in the runner source,
+  # 2026-12-10), so a runner isolated enough to scan would be too isolated
+  # to clone — the job is the committed residual (design D1 of
+  # harden-pipeline-isolation).
   needs: [secrets-prepare]
   dependencies: [secrets-prepare]
   script:
@@ -173,14 +170,11 @@ iac:
   image:
     name: $TRIVY_IMAGE
     entrypoint: [""]
-  # The isolation declaration (design D1 of harden-pipeline-isolation):
-  # the job container runs on the dedicated network-isolated runner (the
-  # runner's config.toml carries network_mode = "none"): the scan consumes
-  # the checkout and the bundled checks, no database, so its network is
-  # disabled. The pinned local emulator cannot reproduce a runner's
-  # network mode: the local run keeps its network, and the platform run is
-  # the behavioral proof (the local-fidelity note in the README).
-  tags: [network-isolated]
+  # The scan consumes the checkout and the bundled checks, no database —
+  # but the job stays on the ordinary runner: GitLab's runner network mode
+  # is global to the helper and build containers alike (verified in the
+  # runner source, 2026-12-10), so the committed residual covers this gate
+  # too (design D1 of harden-pipeline-isolation).
   needs: [iac-prepare]
   dependencies: [iac-prepare]
   script:

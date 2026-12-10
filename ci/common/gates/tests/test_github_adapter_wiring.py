@@ -943,17 +943,21 @@ def test_a_flag_outside_the_isolated_set_is_refused() -> None:
     assert any("'docker-build'" in defect for defect in defects), defects
 
 
-def test_the_gitlab_residual_is_the_five_installer_chained_containers() -> None:
-    """The residual as data (design D1): GitLab's five installer-chained
-    job containers cannot split provision from scan inside one container —
-    the committed residual set with that reason, asserted by both suites
-    as data."""
+def test_the_gitlab_residual_is_every_offline_capable_gate() -> None:
+    """The residual as data (design D1, amended 2026-12-10): GitLab's
+    hosting form cannot isolate any offline-capable gate — the runner's
+    network mode is global to the helper and build containers, and the
+    five installer-chained containers cannot split provision from scan —
+    so all seven are the committed residual, each with its reason."""
     residual = {
         job
         for (provider, job), artifact_class in _isolation_entries().items()
         if provider == "gitlab" and artifact_class == "residual"
     }
-    assert residual == {"sast", "sca", "supply-chain-vex", "cbom-repo", "cbom-merge"}
+    assert residual == {
+        "sast", "sca", "supply-chain-vex", "cbom-repo", "cbom-merge",
+        "secrets", "iac",
+    }
     residual_github = {
         job
         for (provider, job), artifact_class in _isolation_entries().items()

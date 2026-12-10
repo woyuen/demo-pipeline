@@ -179,15 +179,20 @@ networked-by-design sets per provider, asserted by both wiring suites:
   container-job form to the runtime-invocation form so its scan can be
   isolated. The clean pair (secrets, configuration scan) isolates in one
   step.
-- **GitLab**: the two clean job containers (secrets, configuration scan)
-  declare the dedicated runner tag `network-isolated`; that runner's
-  `config.toml` carries `network_mode = "none"`, and the runner's helper
-  container performs the checkout, so only the job script's network is
-  disabled (see Operator actions below for the runner registration). The
-  five installer-chained Alpine job containers are the committed residual:
-  their provision (the `apk` install) and scan share one container, so
-  they cannot split without new prefetch machinery — recorded beside the
-  isolated set with that reason, never silent.
+- **GitLab: the committed residual covers every offline-capable gate.**
+  GitLab's Docker executor has no per-job network mode — and the runner's
+  `network_mode` is global to the helper and build containers **alike**
+  (verified in the runner source, 2026-12-10: `createHostConfig` serves
+  both), so a runner isolated enough to scan would be too isolated to
+  clone: the dedicated network-isolated runner the change first wired is
+  refuted at the source level. All seven offline-capable gates are the
+  committed residual with their reasons — the five installer-chained
+  containers (provision and scan cannot split inside one container) and
+  the two clean scans (no per-job network mode exists). The considered
+  alternative stays recorded, unwired: a dedicated runner whose custom
+  Docker network is egress-filtered at the host (nftables: `gitlab.com`
+  only), which the helper would survive and the scanners could not
+  exfiltrate past.
 - **The split's runtime staging** (measured on the first hardened GitHub
   run, 2026-12-10): a fresh scan container carries the tool's runtime
   dependencies through the staged bin directory — the shared libraries by
@@ -293,12 +298,12 @@ platform settings path:
 - **GitLab protected runners assigned to the registry-writing jobs**
   (`docker-build`, `supply-chain-sign`, `docker-promote`): tag the trusted
   runners and assign the tags to those jobs
-  (**Settings → CI/CD → Runners**). The same tag class isolates the two
-  clean scans (see Network isolation above): the dedicated
-  `network-isolated` runner's `config.toml` carries
-  `network_mode = "none"`, which is what disables the secrets and
-  configuration-scan containers' network while the runner's helper
-  performs the checkout.
+  (**Settings → CI/CD → Runners**). A runner-class network isolation for
+  the clean scans was considered and left unwired: the runner's
+  `network_mode` is global to the helper and build containers, so the
+  workable shape is an egress-filtered Docker network at the runner host
+  (nftables allowlist, `gitlab.com` only) — recorded as the considered
+  alternative in the Network isolation section.
 - **GitLab's Token Access limited to this project**
   (**Settings → CI/CD → Token Access**): project-scoped tokens only, so a
   token minted in another project cannot drive this pipeline's registry

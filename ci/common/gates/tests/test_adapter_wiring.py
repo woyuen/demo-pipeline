@@ -716,11 +716,13 @@ def _isolation_entries() -> dict[tuple[str, str], str]:
 
 
 def _network_isolation_defects(jobs: dict[str, dict]) -> list[str]:
-    """The GitLab isolation declaration: every isolated-set job declares
-    the dedicated network-isolated runner tag; a residual job declares no
-    such tag (its runner must keep the network); and only isolated-set
-    jobs carry the tag. The same function judges the committed adapter and
-    the deliberately bad samples."""
+    """The GitLab isolation contract (design D1 of harden-pipeline-isolation,
+    amended 2026-12-10): GitLab's hosting form isolates nothing — the
+    runner's network mode is global to the helper and build containers
+    alike (verified in the runner source), so every offline-capable gate
+    is the committed residual and no job carries the dedicated-runner tag.
+    The same function judges the committed adapter and the deliberately
+    bad samples."""
     defects = []
     entries = _isolation_entries()
     gitlab = {
@@ -756,33 +758,32 @@ def _network_isolation_defects(jobs: dict[str, dict]) -> list[str]:
 
 
 def test_the_gitlab_isolation_declaration_conforms() -> None:
-    """The committed tree: the two clean job containers declare the
-    network-isolated runner tag, the residual declares no tag, and the tag
-    lives nowhere else."""
+    """The committed tree: GitLab's hosting form isolates nothing — the
+    runner's network mode is global to the helper and build containers
+    (verified in the runner source, 2026-12-10), so every offline-capable
+    gate is the committed residual and the dedicated-runner tag lives
+    nowhere (its absence is what keeps a job from being scheduled on a
+    runner that cannot clone)."""
     _, jobs = _adapter()
     assert _network_isolation_defects(jobs) == []
+    tagged = [
+        name
+        for name, job in jobs.items()
+        if ISOLATED_RUNNER_TAG in (job.get("tags") or [])
+    ]
+    assert tagged == [], tagged
 
 
-def test_an_isolated_job_without_the_tag_is_refused() -> None:
-    """The deliberate bad sample: an isolated-set job stripped of its
-    runner tag fails the check naming the job — its container would run
-    with network access, and a compromised scanner could exfiltrate."""
+def test_a_tagged_job_is_refused() -> None:
+    """The deliberate bad sample: any job claiming the dedicated-runner tag
+    fails the check naming the job — GitLab's network mode is global to the
+    helper and build containers, so the tag promises an isolation the
+    platform cannot deliver (the runner would be too isolated to clone)."""
     _, jobs = _adapter()
     mutated = copy.deepcopy(jobs)
-    del mutated["secrets"]["tags"]
+    mutated["secrets"]["tags"] = [ISOLATED_RUNNER_TAG]
     defects = _network_isolation_defects(mutated)
     assert any("'secrets'" in defect for defect in defects), defects
-
-
-def test_a_residual_job_with_the_tag_is_refused() -> None:
-    """The deliberate bad sample: a residual job claiming the
-    network-isolated runner fails the check naming the job — the tag
-    promises an isolation the installer-chained container cannot honor."""
-    _, jobs = _adapter()
-    mutated = copy.deepcopy(jobs)
-    mutated["sca"]["tags"] = [ISOLATED_RUNNER_TAG]
-    defects = _network_isolation_defects(mutated)
-    assert any("'sca'" in defect for defect in defects), defects
 
 
 def test_a_tag_outside_the_isolated_set_is_refused() -> None:
@@ -798,11 +799,14 @@ def test_a_tag_outside_the_isolated_set_is_refused() -> None:
 
 def test_the_residual_entries_carry_their_reason() -> None:
     """The residual is committed data, never silence: the gitlab residual
-    set is exactly the five installer-chained job containers, each with a
-    reason naming the hosting-form constraint."""
+    set is every offline-capable gate — the seven job containers the
+    runner network constraint covers, each with a reason naming it."""
     residual = {
         job
         for (provider, job), artifact_class in _isolation_entries().items()
         if provider == "gitlab" and artifact_class == "residual"
     }
-    assert residual == {"sast", "sca", "supply-chain-vex", "cbom-repo", "cbom-merge"}
+    assert residual == {
+        "sast", "sca", "supply-chain-vex", "cbom-repo", "cbom-merge",
+        "secrets", "iac",
+    }

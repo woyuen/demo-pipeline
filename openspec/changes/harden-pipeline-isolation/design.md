@@ -35,20 +35,20 @@ The set classification, committed as data (per provider, asserted by the wiring 
 | grype-db, docker-build, sbom, cbom-image, sign, docker-promote | no — networked by design | excluded, documented |
 
 - **GitHub:** the invocation composite gains a `network` input; the scan invocation passes the isolation flag (`--network none`) to the inner container. The five installer-chained invocations split into two steps: a networked provision step (the installer, writing into the mounted bin/cache directories — warm after the first run of a version) and the isolated scan step. The scan container's runtime dependencies travel in the staged bin directory: the shared libraries (`LD_LIBRARY_PATH`) and the runtime's own data — measured on the first hardened run (2026-12-10), the .NET-based cyclonedx-cli initializes ICU from the `icudt*.dat` data file, staged flat beside the binary and reached over `ICU_DATA`, without which the validation aborts ("Could not load ICU data. UErrorCode: 2"). The configuration-scan job converts from the job-container form to the runtime-invocation form (the proven fallback shape on this adapter) so its scan can be isolated; the conversion is a measured platform fact re-proven on the change's first run — and its first measurement (2026-12-10) proved the contract rule that follows: the preparations' computed argv carries **repo-relative paths only**, because the runtime-invocation container mounts the workspace at a different root than the preparation's (`--ignorefile` absolute at preparation time died with "ignore file not found" inside the tool container).
-- **GitLab:** the two clean job containers (secrets, iac) declare their
-  isolation with the dedicated runner tag `network-isolated` — the runner
-  assigned to that tag carries `network_mode = "none"` in its
-  `config.toml`, and the runner's helper container performs the checkout,
-  so only the job script's network is disabled. GitLab's Docker executor
-  has no per-job YAML network mode (`network_mode` is a runner
-  configuration, global to a runner), so the tag is the per-job
-  declaration that scopes a runner configuration to exactly these jobs;
-  the runner registration is the documented operator action. Support in
-  the pinned local emulator is a measured fact (measured 2026-12-10: the
-  emulator has no per-job network mode and ignores the tags — the local
-  run keeps its network), and the contingency holds: the declaration
-  stands, the suites assert it, the local-fidelity documentation says so,
-  and the platform run is the behavioral proof.
+- **GitLab:** GitLab's Docker executor has no per-job network mode — and
+  the runner's configured `network_mode` is global to the helper and
+  build containers alike (verified in the runner source, 2026-12-10:
+  `createHostConfig` serves both), so a runner isolated enough to scan
+  would be too isolated to clone: the dedicated network-isolated runner
+  the change first wired is refuted at the source level, before any
+  platform run. The committed decision is the honest cheaper answer:
+  **every offline-capable gate is the GitLab residual** with its reason —
+  the five installer-chained containers (provision and scan cannot split
+  inside one container) and the two clean scans (no per-job network mode
+  exists). The considered alternative stays recorded, unwired: a
+  dedicated runner whose custom Docker network is egress-filtered at the
+  host (nftables: `gitlab.com` only) — the helper survives, the scanners
+  cannot exfiltrate past the allowlist.
 - **Residual:** GitLab's five installer-chained pinned-Alpine job containers (sast's `apk` install, sca, vex, cbom-repo, cbom-merge) cannot split provision from scan inside one container; they are the committed residual set with that reason — recorded beside the isolated set, asserted by the suites, never silent.
 
 ### D2: The adapter governance gate (actions + token posture)

@@ -26,14 +26,14 @@ github excluded supply-chain-sbom -- pulls the staged image from the registry
 github excluded cbom-image -- scans the staged image from the registry
 github excluded supply-chain-sign -- pushes the attestations and the signature into the registry
 github excluded docker-promote -- copies the digest between registry endpoints
-gitlab isolated secrets -- the job container runs on the dedicated network-isolated runner (its config.toml carries network_mode = "none"; the runner's helper container performs the checkout)
-gitlab isolated iac -- the job container runs on the dedicated network-isolated runner (the scan consumes the checkout and the bundled checks, no database)
 gitlab excluded grype-db -- downloads the vulnerability database
 gitlab excluded docker-build -- pulls the base image and pushes the staged image to the registry
 gitlab excluded supply-chain-sbom -- pulls the staged image from the registry
 gitlab excluded cbom-image -- scans the staged image from the registry
 gitlab excluded supply-chain-sign -- pushes the attestations and the signature into the registry
 gitlab excluded docker-promote -- copies the digest between registry endpoints
+gitlab residual secrets -- the runner's network mode is global to the helper and build containers alike (verified in the runner source, 2026-12-10: createHostConfig serves both): a runner isolated enough to scan would be too isolated to clone — the egress-filtered dedicated runner is the considered alternative, unwired
+gitlab residual iac -- the scan consumes the checkout and the bundled checks, no database, but the same runner-network constraint applies: no per-job network mode exists
 gitlab residual sast -- the pinned Semgrep image's PyYAML install (apk) and the scan share one job container: provision and scan cannot split inside one container
 gitlab residual sca -- the Grype installer and the scan share the pinned-Alpine job container: provision and scan cannot split inside one container
 gitlab residual supply-chain-vex -- the Grype installer and the matcher share the pinned-Alpine job container: provision and scan cannot split inside one container

@@ -32,7 +32,7 @@
 
 ## Workflow follow-up
 
-- Platform measurements to record before archiving: exactly one pipeline per commit state on a branch with an open change request (both providers); the offline-capable gates passing with their network disabled; the provision steps' cost; the configuration-scan conversion's first run.
+- Platform measurements to record before archiving: exactly one pipeline per commit state on a branch with an open change request (both providers); the offline-capable GitHub gates passing with their network disabled; the provision steps' cost; the configuration-scan conversion's first run. The GitLab helper-under-`network_mode` measurement is withdrawn: the runner's network mode is global to the helper and build containers (verified in the runner source, 2026-12-10), so every GitLab offline-capable gate is the committed residual and no dedicated runner is wired.
 - Confirm the governance gate has been observed both passing on the committed files and failing on its deliberately bad sample (tasks 1.3 and 1.4).
 - Note in the archive that no new pinned version or digest entered the refresh set — the governance gate runs stdlib on the already-pinned Python image.
 - Archive only after both providers' real runs are green with the hardened pipeline.
