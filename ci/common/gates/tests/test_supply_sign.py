@@ -89,7 +89,6 @@ case ${1:-} in
     for arg in "$@"; do
       case $prev in
         --type) type=$arg ;;
-        --predicate) predicate=$arg ;;
       esac
       prev=$arg
     done
@@ -98,13 +97,6 @@ case ${1:-} in
     if [ -n "${STUB_ATTEST_FAIL_TYPE:-}" ] \
       && [ "${type:-}" = "$STUB_ATTEST_FAIL_TYPE" ]; then
       exit 1
-    fi
-    # The key's own attestation: capture the wrapped predicate for the
-    # self-certification tests (the literal is the driver's KEY_TYPE; the
-    # wrapper's variable is not exported to the stub).
-    if [ "${type:-}" = "application/vnd.demo-pipeline.cosign.pub" ] \
-      && [ -n "${STUB_PREDICATE_CAPTURE:-}" ]; then
-      cp "$predicate" "$STUB_PREDICATE_CAPTURE"
     fi
     exit "${STUB_ATTEST_RC:-0}"
     ;;
@@ -370,12 +362,9 @@ def test_driver_addresses_every_invocation_to_the_digest(sandbox: Path) -> None:
 KEY_TYPE = "application/vnd.demo-pipeline.cosign.pub"
 
 
-def test_driver_attests_the_four_documents_and_the_key(sandbox: Path) -> None:
-    """Five attestations: one per document (design D6) plus the verification
-    key's own — the GitLab registry rejects the regctl artifact route
-    outright (its media-type allowlist: two measured MANIFEST_INVALID
-    rejections, 2026-12-10), so the key rides the proven cosign path,
-    signed by the key itself."""
+def test_driver_attests_the_four_documents(sandbox: Path) -> None:
+    """Four attestations, one per document (design D6): the CBOM carries
+    its own predicate type."""
     result = _run_wrapper(sandbox)
     assert result.returncode == 0, result.stderr
     argv = " ".join(_argv_log(sandbox))
@@ -383,17 +372,16 @@ def test_driver_attests_the_four_documents_and_the_key(sandbox: Path) -> None:
     assert "--type cyclonedx" in argv
     assert "--type openvex" in argv
     assert "--type https://cyclonedx.org/capabilities/cbom" in argv
-    assert f"--type {KEY_TYPE}" in argv
     # The CBOM's full URI is deliberate: cosign fetches attestations by
     # predicate type, and the SBOM already owns the `cyclonedx` shorthand —
     # a second attestation with that type would make the fetch ambiguous.
     attest_lines = [line for line in _argv_log(sandbox) if line.startswith("attest ")]
-    assert len(attest_lines) == 5, attest_lines
+    assert len(attest_lines) == 4, attest_lines
 
 
 def test_driver_fetches_every_bundle_by_its_own_type(sandbox: Path) -> None:
     """The bundle is the attached attestation, fetched by predicate type
-    right after attachment: five distinct fetches, each naming its own
+    right after attachment: four distinct fetches, each naming its own
     type — the per-type fetch stays unambiguous."""
     result = _run_wrapper(sandbox)
     assert result.returncode == 0, result.stderr
@@ -403,42 +391,16 @@ def test_driver_fetches_every_bundle_by_its_own_type(sandbox: Path) -> None:
     types = [
         line.split("--predicate-type ", 1)[1].split(" ")[0] for line in fetch_lines
     ]
-    assert types == [
-        "spdxjson",
-        "cyclonedx",
-        "openvex",
-        "https://cyclonedx.org/capabilities/cbom",
-        KEY_TYPE,
-    ], types
+    assert types == ["spdxjson", "cyclonedx", "openvex", "https://cyclonedx.org/capabilities/cbom"], types
     # Every fetched bundle is the DSSE envelope identity, like the others.
     for bundle in (
         "cosign-sbom-spdx.bundle.json",
         "cosign-sbom-cdx.bundle.json",
         "cosign-vex.bundle.json",
         "cosign-cbom.bundle.json",
-        "cosign-key.bundle.json",
     ):
         content = (sandbox / "reports" / bundle).read_text(encoding="utf-8")
         assert '"payloadType":"application/vnd.in-toto+json"' in content
-
-
-def test_driver_publishes_the_key_as_a_self_signed_attestation(sandbox: Path) -> None:
-    """The key's attestation is self-certifying: the predicate wraps the
-    audited public key in JSON, the DSSE envelope is signed by that very
-    key, and the driver verifies the attestation with the published key
-    before the job ends — a tampered registry entry fails the signature
-    check, whatever wrote it."""
-    capture = sandbox / "predicate-capture.json"
-    result = _run_wrapper(sandbox, STUB_PREDICATE_CAPTURE=str(capture))
-    assert result.returncode == 0, result.stderr
-    assert capture.is_file()
-    predicate = json.loads(capture.read_text(encoding="utf-8"))
-    assert set(predicate) == {"public_key"}
-    key_text = (sandbox / "reports" / "cosign.pub").read_text(encoding="utf-8")
-    assert predicate["public_key"] == key_text
-    verify_lines = [line for line in _argv_log(sandbox) if line.startswith("verify-attestation")]
-    assert any(f"--type {KEY_TYPE}" in line for line in verify_lines), verify_lines
-    assert any("--key reports/cosign.pub" in line for line in verify_lines), verify_lines
 
 
 def test_driver_fails_when_the_cbom_attestation_fails(sandbox: Path) -> None:
@@ -530,8 +492,8 @@ def test_driver_retries_a_referrers_fetch_that_lags(sandbox: Path) -> None:
         line for line in _argv_log(sandbox) if line.startswith("download attestation")
     ]
     # The first document burned its lag (2 empty fetches + 1 good); the
-    # four later ones fetched first try.
-    assert len(downloads) == 7, downloads
+    # three later ones fetched first try.
+    assert len(downloads) == 6, downloads
     for bundle in (
         "cosign-sbom-spdx.bundle.json",
         "cosign-sbom-cdx.bundle.json",

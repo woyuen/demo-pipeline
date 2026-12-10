@@ -118,7 +118,6 @@ EVIDENCE_UPLOADS = {
         "reports/cosign-sbom-cdx.bundle.json",
         "reports/cosign-vex.bundle.json",
         "reports/cosign-cbom.bundle.json",
-        "reports/cosign-key.bundle.json",
     ),
     "pushed-image": (
         "reports/pushed-image-digest.txt",

@@ -56,12 +56,7 @@ fi
 
 # The in-job evidence audit (the merged promotion pair): before the copy,
 # every expected report must exist and be non-empty, and the digest the
-# build recorded must equal the digest the scan consumed. The key's bundle
-# evidence is audited like every document: the key's publication moved into
-# the sign driver (a fifth attestation, signed by the key itself — the
-# proven cosign path; the GitLab registry's media-type allowlist rejected
-# the regctl artifact route twice, measured 2026-12-10), and the registry
-# holds it before this job starts (the needs: edge).
+# build recorded must equal the digest the scan consumed.
 evidence_reports="\
 reports/semgrep.sarif \
 reports/kingfisher.sarif \
@@ -76,7 +71,6 @@ reports/grype.sarif \
 reports/vex.openvex.json \
 reports/cbom.cdx.json \
 reports/cosign.pub \
-reports/cosign-key.bundle.json \
 reports/cosign-sbom-spdx.bundle.json \
 reports/cosign-sbom-cdx.bundle.json \
 reports/cosign-vex.bundle.json \
@@ -122,6 +116,47 @@ if ! printf '%s' "$CI_REGISTRY_PASSWORD" | regctl registry login "$CI_REGISTRY" 
   echo "promote: registry authentication failed for '$CI_REGISTRY'" >&2
   exit 1
 fi
+
+# The verification key publication (design D4, amended 2026-12-10): the
+# audited key goes to the registry under a tag naming the staged digest —
+# the tag scheme, not the referrers route: the GitLab Container Registry
+# validates every media type in a manifest against its allowlist and
+# rejected the custom artifact type twice (as the layer's label, then as
+# the manifest's artifactType field — the falco/flux/fleet issues are the
+# same class), so the artifact carries only standard media types and no
+# artifactType at all. The identity is the tag: it embeds the digest the
+# key binds to.
+KEY_TAG="sha256-${IMAGE_DIGEST#sha256:}.cosign-pub"
+if ! regctl artifact put \
+  --file-media-type application/vnd.oci.image.layer.v1.tar+gzip \
+  --file reports/cosign.pub \
+  "$CI_REGISTRY_IMAGE:$KEY_TAG"; then
+  echo "promote: pushing the verification key ($CI_REGISTRY_IMAGE:$KEY_TAG) failed" >&2
+  exit 1
+fi
+
+# The fresh-output check the promotion already applies to the retained
+# digest, applied to the key: its manifest exists and its layer is the
+# audited key, byte for byte — a failed read or differing bytes exit
+# non-zero before the copy.
+key_manifest=$(regctl manifest get "$CI_REGISTRY_IMAGE:$KEY_TAG" --format raw-body) || {
+  echo "promote: the verification key's manifest was not retrievable from '$CI_REGISTRY_IMAGE:$KEY_TAG'" >&2
+  exit 1
+}
+layer_digest=$(printf '%s' "$key_manifest" | sed -n 's/.*"layers":\[[^]]*"digest":"\(sha256:[a-f0-9]*\)".*/\1/p')
+if [ -z "$layer_digest" ]; then
+  echo "promote: the verification key's manifest carries no layer" >&2
+  exit 1
+fi
+if ! regctl blob get "$CI_REGISTRY_IMAGE" "$layer_digest" >"$tmp/key-fetched"; then
+  echo "promote: fetching the verification key back from '$CI_REGISTRY_IMAGE' failed" >&2
+  exit 1
+fi
+if ! cmp -s reports/cosign.pub "$tmp/key-fetched"; then
+  echo "promote: the fetched verification key differs from the audited reports/cosign.pub" >&2
+  exit 1
+fi
+echo "promote: verification key published and verified ($CI_REGISTRY_IMAGE:$KEY_TAG)"
 
 # One registry-to-registry copy: the source is the staged digest, so a
 # staging tag moved by a concurrent pipeline cannot change what is promoted.

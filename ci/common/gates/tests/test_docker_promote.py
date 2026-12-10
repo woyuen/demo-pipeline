@@ -40,7 +40,6 @@ EVIDENCE_REPORTS = (
     "reports/vex.openvex.json",
     "reports/cbom.cdx.json",
     "reports/cosign.pub",
-    "reports/cosign-key.bundle.json",
     "reports/cosign-sbom-spdx.bundle.json",
     "reports/cosign-sbom-cdx.bundle.json",
     "reports/cosign-vex.bundle.json",
@@ -53,8 +52,8 @@ _REGCTL_STUB = """\
 # Stub regctl: records every invocation (and, for registry login, the byte
 # count read from standard input — never the bytes) and returns controllable
 # results. The subcommands are the wrapper's registry calls: registry login,
-# image copy, manifest get (verified against regctl 0.12.0). The key's
-# publication lives in the sign driver now — no artifact put/get here.
+# image copy, manifest get (the descriptor digest, or the raw body the key
+# fresh-output check parses), blob get (verified against regctl 0.12.0).
 : "${STUB_LOG:?STUB_LOG must be set}"
 : "${STUB_DIGEST_DEFAULT:?STUB_DIGEST_DEFAULT must be set}"
 printf '%s\\n' "$*" >>"$STUB_LOG"
@@ -65,13 +64,33 @@ case "$1 $2" in
     exit "${STUB_LOGIN_RC:-0}"
     ;;
   "image copy") exit "${STUB_COPY_RC:-0}" ;;
+  "artifact put") exit "${STUB_ARTIFACT_PUT_RC:-0}" ;;
   "manifest get")
-    if [ -n "${STUB_NO_DIGEST:-}" ]; then
-      printf '\\n'
-    else
-      printf '%s\\n' "$STUB_DIGEST_DEFAULT"
-    fi
+    case "$*" in
+      *raw-body*)
+        # The key artifact's manifest body: the layer digest the wrapper
+        # extracts is STUB_DIGEST_DEFAULT.
+        printf '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.oci.empty.v1+json","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},"layers":[{"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","digest":"%s","size":20}]}\n' "$STUB_DIGEST_DEFAULT"
+        ;;
+      *)
+        if [ -n "${STUB_NO_DIGEST:-}" ]; then
+          printf '\\n'
+        else
+          printf '%s\\n' "$STUB_DIGEST_DEFAULT"
+        fi
+        ;;
+    esac
     exit "${STUB_INSPECT_RC:-0}"
+    ;;
+  "blob get")
+    # The read-back serves the audited key (match), other bytes (diff), or
+    # nothing (empty), per the test's control variable.
+    case "${STUB_KEY_FETCH:-match}" in
+      match) cat "${STUB_KEY_FILE:-reports/cosign.pub}" ;;
+      empty) : ;;
+      diff) printf 'not-the-signing-key\\n' ;;
+    esac
+    exit "${STUB_BLOB_GET_RC:-0}"
     ;;
 esac
 exit 0
@@ -263,8 +282,13 @@ def test_wrapper_rereads_the_retained_digest_of_the_promoted_tag(
     result = _run_wrapper(sandbox)
     assert result.returncode == 0, result.stderr
     lines = _argv_log(sandbox)
+    # Two manifest reads run: the key artifact's raw body (before the
+    # copy) and the promoted tag's descriptor digest (after it) — this is
+    # the latter.
     manifest_lines = [
-        line for line in lines if line.startswith("manifest get ")
+        line
+        for line in lines
+        if line.startswith("manifest get ") and "GetDescriptor" in line
     ]
     assert len(manifest_lines) == 1, lines
     assert f"{IMAGE_PATH}:{COMMIT}" in manifest_lines[0]
@@ -300,7 +324,13 @@ def test_wrapper_fails_closed_when_the_copy_fails(sandbox: Path) -> None:
     result = _run_wrapper(sandbox, STUB_COPY_RC="1")
     assert result.returncode != 0
     assert "copy" in result.stderr
-    assert not [line for line in _argv_log(sandbox) if line.startswith("manifest get ")]
+    # The key artifact's reads ran (before the copy); the promoted tag's
+    # digest re-read never does.
+    assert not [
+        line
+        for line in _argv_log(sandbox)
+        if line.startswith("manifest get ") and "GetDescriptor" in line
+    ]
     assert not (sandbox / "reports" / "pushed-image-digest.txt").exists()
 
 
@@ -349,28 +379,109 @@ def test_wrapper_authenticates_through_the_environment_only(
             assert SECRET not in path.read_text(encoding="utf-8", errors="ignore")
 
 
-# --- the verification key's evidence (design D4, amended 2026-12-10) -----------
-# The key's publication moved into the sign driver: a fifth attestation,
-# signed by the key itself (the proven cosign path — the GitLab registry's
-# media-type allowlist rejected the regctl artifact route twice). The
-# promotion audits the key's bundle evidence beside every other document;
-# no registry-side push or fetch-back runs here any more.
+# --- the verification key publication (prune-transient-artifacts, D4, amended
+# 2026-12-10) ---------------------------------------------------------------
+# The key goes to the registry under a tag naming the staged digest, with
+# only registry-allowlisted media types and no artifactType: the GitLab
+# Container Registry rejected the custom artifact type twice (as the
+# layer's label, then as the manifest's artifactType field — the falco,
+# flux and fleet issues are the same class). The identity is the tag; the
+# fresh-output check is the blob read back and compared byte for byte.
 
 
-def test_wrapper_audits_the_key_bundle_but_publishes_nothing_itself(
+def test_wrapper_publishes_the_key_under_the_digest_named_tag_before_the_copy(
     sandbox: Path,
 ) -> None:
-    """The key's bundle evidence is audited like every document (a missing
-    one fails the promotion), and the promotion runs no registry-side key
-    publication at all — no artifact put, no fetch-back: the registry
-    holds the self-signed key attestation the sign job pushed."""
+    """The verification key moves to the registry (design D4): after the
+    evidence audit and before the copy, the audited `reports/cosign.pub`
+    is pushed under `sha256-<staged digest>.cosign-pub` — no artifactType,
+    the layer carrying a registry-allowlisted standard media type — then
+    read back and compared byte for byte before the copy runs."""
     result = _run_wrapper(sandbox)
     assert result.returncode == 0, result.stderr
     lines = _argv_log(sandbox)
-    assert not [line for line in lines if line.startswith("artifact put ")], lines
-    assert not [line for line in lines if line.startswith("artifact get ")], lines
-    wrapper = (sandbox / "ci" / "common" / "wrappers" / "run-docker-promote.sh").read_text(
-        encoding="utf-8"
+    tag = f"sha256-{DIGEST.partition(':')[2]}.cosign-pub"
+    put_lines = [line for line in lines if line.startswith("artifact put ")]
+    assert len(put_lines) == 1, lines
+    put = put_lines[0]
+    assert f"{IMAGE_PATH}:{tag}" in put, put
+    assert "--file reports/cosign.pub" in put, put
+    # The layer's media type is a registry-allowlisted standard type (the
+    # measured MANIFEST_INVALID rejections); no artifactType is declared —
+    # the type field is validated by the same allowlist.
+    assert "--file-media-type application/vnd.oci.image.layer.v1.tar+gzip" in put, put
+    assert "--artifact-type" not in put, put
+    raw_lines = [line for line in lines if line.startswith("manifest get ")]
+    assert len(raw_lines) == 2, lines  # the key's raw body, then the promoted tag's digest
+    assert any(f"{IMAGE_PATH}:{tag}" in line and "raw-body" in line for line in raw_lines), raw_lines
+    blob_lines = [line for line in lines if line.startswith("blob get ")]
+    assert len(blob_lines) == 1, lines
+    blob = blob_lines[0]
+    assert f"blob get {IMAGE_PATH} sha256:" in blob, blob
+    order = [
+        next(i for i, line in enumerate(lines) if line.startswith(shape))
+        for shape in ("artifact put ", "manifest get ", "blob get ", "image copy ")
+    ]
+    assert order == sorted(order), lines
+
+
+def test_wrapper_compares_the_fetched_key_byte_for_byte(
+    sandbox: Path,
+) -> None:
+    """The blob read back is compared against the audited key: the stub
+    serving the identical bytes passes, the read-back precedes the copy,
+    and the promotion reaches the copy."""
+    result = _run_wrapper(sandbox, STUB_KEY_FILE=str(sandbox / "reports" / "cosign.pub"))
+    assert result.returncode == 0, result.stderr
+    lines = _argv_log(sandbox)
+    blob_index = next(
+        i for i, line in enumerate(lines) if line.startswith("blob get ")
     )
-    assert "reports/cosign-key.bundle.json" in wrapper
-    assert "regctl artifact put" not in wrapper
+    copy_index = next(
+        i for i, line in enumerate(lines) if line.startswith("image copy ")
+    )
+    assert blob_index < copy_index
+
+
+def test_wrapper_fails_closed_when_the_key_push_fails(sandbox: Path) -> None:
+    """The bad sample: a failed push exits non-zero naming the cause, and
+    zero copy calls are recorded — no `<commit SHA>` tag is published
+    without its verification key in the registry."""
+    result = _run_wrapper(sandbox, STUB_ARTIFACT_PUT_RC="1")
+    assert result.returncode != 0
+    assert "pushing the verification key" in result.stderr
+    assert not [line for line in _argv_log(sandbox) if line.startswith("image copy ")]
+    assert not (sandbox / "reports" / "pushed-image-digest.txt").exists()
+
+
+def test_wrapper_fails_closed_when_the_key_manifest_is_missing(sandbox: Path) -> None:
+    """The bad sample: the key's manifest not retrievable fails the
+    fresh-output check — non-zero, zero copy calls."""
+    result = _run_wrapper(sandbox, STUB_INSPECT_RC="1")
+    assert result.returncode != 0
+    assert "not retrievable" in result.stderr
+    assert not [line for line in _argv_log(sandbox) if line.startswith("image copy ")]
+    assert not (sandbox / "reports" / "pushed-image-digest.txt").exists()
+
+
+def test_wrapper_fails_closed_when_the_fetched_key_differs(
+    sandbox: Path,
+) -> None:
+    """The bad sample: fetched bytes differing from the audited key fail
+    the fresh-output check — non-zero naming both, zero copy calls."""
+    result = _run_wrapper(sandbox, STUB_KEY_FETCH="diff")
+    assert result.returncode != 0
+    assert "differs" in result.stderr
+    assert "reports/cosign.pub" in result.stderr
+    assert not [line for line in _argv_log(sandbox) if line.startswith("image copy ")]
+    assert not (sandbox / "reports" / "pushed-image-digest.txt").exists()
+
+
+def test_wrapper_fails_closed_when_the_key_blob_fails(sandbox: Path) -> None:
+    """The bad sample: a failed blob read itself is a failed publication —
+    non-zero, zero copy calls."""
+    result = _run_wrapper(sandbox, STUB_BLOB_GET_RC="1")
+    assert result.returncode != 0
+    assert "fetching the verification key back" in result.stderr
+    assert not [line for line in _argv_log(sandbox) if line.startswith("image copy ")]
+    assert not (sandbox / "reports" / "pushed-image-digest.txt").exists()

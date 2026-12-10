@@ -95,15 +95,20 @@ Unchanged. The documented platform facts stand: the registry token endpoint auth
 
 ## Rejected alternatives
 
-- **The promotion's `regctl artifact put` for the verification key**
+- **The promotion's `regctl artifact put` with a custom artifact type**
   (the amended D4 of the prune-transient-artifacts change): measured
   twice on the GitLab Container Registry (2026-12-10) —
   `MANIFEST_INVALID: unknown media type`, first with the custom type as
   the layer's label, then with a standard layer label (the registry's
   `artifactType` field itself is validated against its allowlist; the
-  falco/flux/fleet issues are the same class). The key's publication
-  moved into the sign driver as a fifth, self-signed attestation on the
-  proven cosign path; the promotion audits the key's bundle evidence.
+  falco/flux/fleet issues are the same class). The kept shape: the key
+  under a digest-named tag with only standard media types and no
+  artifactType; the fresh-output check reads the blob back byte for byte.
+- **The key as a cosign attestation**: `cosign attest` validates its
+  `--type` against cosign's own fixed predicate vocabulary and rejects
+  custom URIs ("invalid predicate type", measured 2026-12-10) — the two
+  allowlists (the GitLab registry's, cosign's) leave no custom-typed
+  artifact route; the digest-named tag carries the identity instead.
 - **Build/push split** (dependency post-install scripts run in a job that holds registry write): the credential at risk is the per-job ephemeral token — revocable at job end, read-only on a fork — so the blast radius is already bounded and demonstrated. The split would break the documented registry-as-transport decision and add an artifact-carrying image transport; the residual is accepted and recorded here.
 - **Human approval on the promotion** (GitHub protected environments, GitLab protected tags with approvals): automated fail-closed gates with zero humans are this project's thesis; the settings are noted as operator options only.
 - **A durable signing trust root** (a long-lived key, or a registry-pinned public key): it contradicts the no-long-lived-credentials principle the ephemeral per-run key already solves; the consumption path (verify against the run's published public key, recorded beside the promoted tag) is documented instead.

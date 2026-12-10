@@ -1011,50 +1011,41 @@ promotion as a caller-level job needing both units.
 The signing job's public key (`reports/cosign.pub`) is published only as a
 CI artifact by default — and CI artifacts expire (the sections above). The
 registry's signature and attestations are verifiable only with that key,
-so the key lives in the durable place too (prune-transient-artifacts,
-design D4, amended 2026-12-10 after the two measured
-`MANIFEST_INVALID` rejections below):
+so the promotion — the pipeline's only publisher — moves it to the durable
+place before anything is published (prune-transient-artifacts, design D4,
+amended 2026-12-10 after the registry measurements below):
 
-- **A fifth, self-signed attestation.** The signing driver publishes the
-  key as an attestation on the proven cosign path: the PEM is wrapped in
-  a JSON predicate (`{"public_key": …}`), attached with the custom
-  predicate type `application/vnd.demo-pipeline.cosign.pub`, and signed
-  by the key itself — **self-certifying**: a consumer verifies the
-  attestation with the very key it carries, so a tampered registry entry
-  fails the signature check. The registry-side retrieval rides the
-  ephemeral signing key's registry credentials inside the sign job; the
-  in-registry presence (the fresh-output check: the fetch-back by
-  predicate type plus `cosign verify-attestation --key
-  reports/cosign.pub`) is proven before the sign job ends — and the sign
-  job precedes the promotion, so **no `<commit SHA>` tag is ever
-  published without its verification key in the registry**.
-- **Why the regctl route is gone.** The promotion's former publication
-  (`regctl artifact put` with the custom type, then
-  `regctl artifact get` compared byte for byte) pushed green on the local
-  distribution registry and on ghcr.io — but the **GitLab Container
-  Registry validates every media type in a manifest against its own
-  allowlist** and rejected the push twice (`MANIFEST_INVALID: unknown
-  media type`, measured 2026-12-10: first as the layer's label, then —
-  after the layer carried a standard type — as the manifest's
-  `artifactType` field itself; the falco/flux/fleet issues are the same
-  rejection class). Cosign's attest path pushes green on the same
-  registry, so it is the one the design keeps.
+- **A tag naming the digest.** The key is pushed under
+  `sha256-<staged digest>.cosign-pub` in the same repository — the tag
+  scheme, not the referrers route. Measured twice on the GitLab Container
+  Registry (2026-12-10): the registry validates **every media type in a
+  manifest against its own allowlist** and rejected the artifact with the
+  custom type — first as the layer's label, then as the manifest's
+  `artifactType` field (the falco, flux and fleet issues are the same
+  rejection class) — while cosign's own attestations, whose types are
+  allowlisted, push green on the same registry. The key artifact
+  therefore carries only standard media types (the empty config, the OCI
+  tar layer) and declares **no artifactType at all**; the identity is the
+  tag, which embeds the digest the key binds to.
+- **The fresh-output check.** The promotion then reads the artifact back:
+  the manifest's raw body (the layer digest extracted), then the blob
+  itself, compared byte for byte with the audited key; a failed push, a
+  missing manifest, a failed blob read, or differing bytes exit non-zero
+  **before the copy** — no `<commit SHA>` tag is ever published without
+  its verification key in the registry. A consumer cross-checks the same
+  way: the signature verifies with the key fetched from the tag, and a
+  swapped key fails the verification against the run's CI evidence.
 - **Retrieval after the CI artifacts expire.** A third party verifies the
-  registry's signature and attestations with registry credentials alone —
-  the key attestation is fetched by its predicate type and verified with
-  the key it carries:
+  registry's signature and attestations with registry credentials alone:
 
   ```sh
-  cosign download attestation \
-    --predicate-type application/vnd.demo-pipeline.cosign.pub \
-    "ghcr.io/woyuen/demo-pipeline@sha256:<promoted digest>"
+  regctl manifest get "ghcr.io/woyuen/demo-pipeline:sha256-<promoted digest>.cosign-pub" --format raw-body
+  regctl blob get "ghcr.io/woyuen/demo-pipeline" sha256:<layer digest from the manifest>
   ```
 
-  The publication lives in the provider-agnostic `ci/common/wrappers/run-sign.sh`,
+  The publication lives in the provider-agnostic `ci/common/wrappers/run-docker-promote.sh`,
   so both registries (the GitLab Container Registry and ghcr.io) hold the
-  key attestation linked to their promoted digest; the promotion audits
-  the key's bundle (`reports/cosign-key.bundle.json`) beside every other
-  document before the copy.
+  key artifact linked to their promoted digest.
 
 ### Refreshing the GitHub adapter's pins
 

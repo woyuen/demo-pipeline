@@ -13,8 +13,7 @@
 # Cosign only through COSIGN_PASSWORD for the signing steps — never as an
 # argument, never in a log line — and the private key itself is never
 # published. Only the public key is (reports/cosign.pub).
-# One signed in-toto attestation per document (four) plus the verification
-# key's own (a fifth, self-signed): attached to the
+# One signed in-toto attestation per document (four), attached to the
 # digest; the published bundle is the attached attestation itself, fetched
 # by predicate type right after attachment — the evidence under reports/ is
 # what the registry holds, never a second signing pass (cosign 2.6.5
@@ -29,11 +28,6 @@
 set -eu
 cd "$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)"
 mkdir -p reports
-
-# The verification key's attestation type (the fetch identity; the GitLab
-# registry's media-type allowlist rejected the regctl artifact route — the
-# cosign attest path is the proven one on both registries).
-KEY_TYPE="application/vnd.demo-pipeline.cosign.pub"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -122,39 +116,6 @@ attest_doc reports/vex.openvex.json openvex vex
 # shorthand — a second attestation with that type would make the per-type
 # bundle fetch ambiguous.
 attest_doc reports/cbom.cdx.json https://cyclonedx.org/capabilities/cbom cbom
-
-# The verification key's own publication (design D4, amended 2026-12-10):
-# a fifth attestation, signed by the key itself — self-certifying, and on
-# the proven cosign path (the GitLab registry validates every manifest
-# media type against its allowlist; the regctl artifact route was
-# rejected twice with MANIFEST_INVALID before this moved here). The
-# predicate wraps the PEM in JSON (the JSON-safe escaping the PEM needs:
-# the newlines); the fetch-back and the signature verification with the
-# audited key are the fresh-output check — a tampered registry entry
-# fails it, before the job ends.
-key_payload=$(awk 'BEGIN{ORS=""} {gsub(/\\/,"\\\\"); gsub(/"/,"\\\""); print $0 "\\n"}' reports/cosign.pub)
-printf '{"public_key":"%s"}\n' "$key_payload" >"$tmp/cosign-pub.json"
-if ! COSIGN_PASSWORD="$key_password" \
-  cosign attest \
-  --predicate "$tmp/cosign-pub.json" \
-  --type "$KEY_TYPE" \
-  --key "$tmp/cosign.key" \
-  --tlog-upload=false \
-  --yes \
-  "$SC_TARGET"; then
-  echo "supply-chain: attesting the verification key failed" >&2
-  exit 1
-fi
-fetch_bundle "reports/cosign.pub" "$KEY_TYPE" key || exit 1
-if ! cosign verify-attestation \
-  --key reports/cosign.pub \
-  --insecure-ignore-tlog \
-  --type "$KEY_TYPE" \
-  "$SC_TARGET" >/dev/null; then
-  echo "supply-chain: verifying the verification key's attestation failed" >&2
-  exit 1
-fi
-echo "supply-chain: the verification key's self-signed attestation is published and verified"
 
 if ! COSIGN_PASSWORD="$key_password" \
   cosign sign --key "$tmp/cosign.key" --tlog-upload=false --yes "$SC_TARGET"; then
