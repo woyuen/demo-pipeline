@@ -3,8 +3,11 @@
 The adapter is parsed with PyYAML (pinned in requirements.txt) and every job
 is checked against the scheduling contract: explicit needs everywhere, stage
 membership, the removed gates referenced nowhere, the image build chain
-starting at pipeline start, and no gate policy (threshold, flag, exit-code
-mapping) inline in the YAML.
+starting at pipeline start, no gate policy (threshold, flag, exit-code
+mapping) inline in the YAML, and the artifact retention contract of the
+prune-transient-artifacts change (every artifact-publishing job classified
+in the committed list, the transient windows present, the evidence blocks
+without one).
 """
 
 import copy
@@ -14,6 +17,143 @@ import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+TRANSIENT_ARTIFACTS = REPO_ROOT / "ci" / "transient-artifacts.list"
+TRANSIENT_WINDOW = "1 hour"
+TRANSIENT_CLASS = "transient"
+EVIDENCE_CLASS = "evidence"
+
+
+def _classification() -> dict[str, str]:
+    """The committed artifact classification: GitLab job -> class.
+
+    The file's format is one identity per line,
+    `<github-upload-name> <gitlab-job> <class>`, with `-` where a provider
+    has no counterpart (the grype-db transport); the parsed form here is
+    the GitLab side only.
+    """
+    classes: dict[str, str] = {}
+    for line in TRANSIENT_ARTIFACTS.read_text(encoding="utf-8").splitlines():
+        line = line.partition("#")[0].strip()
+        if not line:
+            continue
+        fields = line.split()
+        assert len(fields) == 3, f"malformed classification line: '{line}'"
+        _github_name, gitlab_job, artifact_class = fields
+        assert artifact_class in (TRANSIENT_CLASS, EVIDENCE_CLASS), (
+            f"unknown class '{artifact_class}' in ci/transient-artifacts.list"
+        )
+        if gitlab_job == "-":
+            continue
+        assert classes.get(gitlab_job, artifact_class) == artifact_class, (
+            f"gitlab job '{gitlab_job}' classified with two classes in"
+            " ci/transient-artifacts.list"
+        )
+        classes[gitlab_job] = artifact_class
+    return classes
+
+
+def _retention_defects(
+    jobs: dict[str, dict], classes: dict[str, str]
+) -> list[str]:
+    """The retention contract over a job set (design D1, D2): every
+    artifact-publishing job is classified; a transient block carries
+    `expire_in: 1 hour` and nothing else; an evidence block carries no
+    expiration. The same function judges the committed adapter and the
+    deliberately bad samples."""
+    defects = []
+    publishers = sorted(name for name, job in jobs.items() if "artifacts" in job)
+    for name in publishers:
+        block = jobs[name]["artifacts"]
+        if name not in classes:
+            defects.append(
+                f"retention: job '{name}' publishes artifacts but is"
+                " classified in no ci/transient-artifacts.list line"
+            )
+            continue
+        job_class = classes[name]
+        if "expire_in" in block:
+            expire = block["expire_in"]
+            if job_class != TRANSIENT_CLASS:
+                defects.append(
+                    f"retention: job '{name}' is classified '{job_class}'"
+                    f" but declares expire_in: {expire!r} (evidence keeps"
+                    " the platform default)"
+                )
+            elif expire != TRANSIENT_WINDOW:
+                defects.append(
+                    f"retention: transient job '{name}' must expire in"
+                    f" '{TRANSIENT_WINDOW}', found {expire!r}"
+                )
+        elif job_class == TRANSIENT_CLASS:
+            defects.append(
+                f"retention: transient job '{name}' declares no"
+                f" expire_in (the '{TRANSIENT_WINDOW}' window)"
+            )
+    for name, artifact_class in sorted(classes.items()):
+        if name not in jobs:
+            defects.append(
+                f"retention: ci/transient-artifacts.list classifies job"
+                f" '{name}' which publishes no artifacts in the adapter"
+            )
+        elif artifact_class == TRANSIENT_CLASS and "artifacts" not in jobs[name]:
+            defects.append(
+                f"retention: job '{name}' is classified transient but"
+                " publishes no artifacts"
+            )
+    return defects
+
+
+def test_the_artifact_retention_conforms() -> None:
+    """Every artifact-publishing job is classified; the transient blocks
+    expire in one hour; the evidence blocks carry no expiration (design
+    D1, D2 of the prune-transient-artifacts change)."""
+    _, jobs = _adapter()
+    defects = _retention_defects(jobs, _classification())
+    assert defects == [], "\n".join(defects)
+
+
+def test_an_evidence_job_listed_transient_is_refused() -> None:
+    """The deliberate bad sample: an evidence job re-classified transient
+    fails the check naming the job (its block carries no expiration)."""
+    jobs = _adapter()[1]
+    classes = dict(_classification())
+    evidence_job = next(
+        name
+        for name in sorted(jobs)
+        if "artifacts" in jobs[name] and classes.get(name) == EVIDENCE_CLASS
+    )
+    classes[evidence_job] = TRANSIENT_CLASS
+    defects = _retention_defects(jobs, classes)
+    assert any(evidence_job in defect for defect in defects), defects
+
+
+def test_a_transient_job_missing_its_window_is_refused() -> None:
+    """The deliberate bad sample: a transient block stripped of its
+    `expire_in` fails the check naming the job."""
+    jobs = copy.deepcopy(_adapter()[1])
+    classes = _classification()
+    transient_job = next(
+        name for name in sorted(classes) if classes[name] == TRANSIENT_CLASS
+    )
+    del jobs[transient_job]["artifacts"]["expire_in"]
+    defects = _retention_defects(jobs, classes)
+    assert any(transient_job in defect for defect in defects), defects
+
+
+def test_an_unclassified_publishing_job_is_refused() -> None:
+    """The deliberate bad sample: an artifact-publishing job whose
+    classification line is removed fails the check naming the job —
+    fail closed on the classification itself (design D1)."""
+    jobs = _adapter()[1]
+    classes = dict(_classification())
+    publisher = next(
+        name
+        for name in sorted(jobs)
+        if "artifacts" in jobs[name] and name in classes
+    )
+    del classes[publisher]
+    defects = _retention_defects(jobs, classes)
+    assert any(publisher in defect for defect in defects), defects
 
 
 def _adapter() -> tuple[list[str], dict[str, dict]]:
@@ -212,6 +352,118 @@ def test_the_grype_prefetch_precedes_both_grype_gates() -> None:
     _, jobs = _adapter()
     assert "grype-db" in _needs(jobs["sca-prepare"])
     assert "grype-db" in _needs(jobs["supply-chain-vex-prepare"])
+
+
+def _rule_set_cache_defects(jobs: dict[str, dict]) -> list[str]:
+    """The rule-set cache contract (design D3 of the degrease change): the
+    sast job declares a cache entry keyed on the committed rules
+    configuration, path .semgrep-cache/, pull-push. The same function
+    judges the committed adapter and the deliberately bad samples."""
+    defects = []
+    job = jobs.get("sast", {})
+    caches = job.get("cache") or []
+    entries = caches if isinstance(caches, list) else [caches]
+    matches = [
+        entry
+        for entry in entries
+        if any(str(p).rstrip("/") == ".semgrep-cache" for p in (entry.get("paths") or []))
+    ]
+    if not matches:
+        defects.append(
+            "the sast job declares no rule-set cache entry (.semgrep-cache/)"
+        )
+        return defects
+    entry = matches[0]
+    key = entry.get("key")
+    if not isinstance(key, dict) or key.get("files") != ["ci/semgrep-rules.list"]:
+        defects.append(
+            "the rule-set cache must be keyed on ci/semgrep-rules.list,"
+            f" found {key!r}"
+        )
+    if entry.get("policy") != "pull-push":
+        defects.append(
+            f"the rule-set cache must be pull-push, found {entry.get('policy')!r}"
+        )
+    return defects
+
+
+def test_the_sast_job_caches_the_rule_set_keyed_on_the_pin() -> None:
+    _, jobs = _adapter()
+    assert _rule_set_cache_defects(jobs) == []
+
+
+def test_a_sast_job_missing_its_rule_set_cache_is_refused() -> None:
+    """The deliberate bad sample: the sast job stripped of its rule-set
+    cache entry fails the check naming the job."""
+    jobs = copy.deepcopy(_adapter()[1])
+    del jobs["sast"]["cache"]
+    defects = _rule_set_cache_defects(jobs)
+    assert any("sast" in defect for defect in defects), defects
+
+
+def test_a_rule_set_cache_keyed_on_the_wrong_file_is_refused() -> None:
+    """The deliberate bad sample: the cache key pointed at another pin
+    file fails the check — the entry must change with the rules sha bump."""
+    jobs = copy.deepcopy(_adapter()[1])
+    jobs["sast"]["cache"]["key"]["files"] = ["ci/tool-versions.list"]
+    defects = _rule_set_cache_defects(jobs)
+    assert any("ci/semgrep-rules.list" in defect for defect in defects), defects
+
+
+def _contract_downloader(job: dict) -> set[str]:
+    """The jobs whose artifacts the job downloads: the explicit
+    `dependencies` list when declared, every needed job otherwise
+    (GitLab's default)."""
+    explicit = job.get("dependencies")
+    if explicit is None:
+        return set(_needs(job))
+    return set(explicit)
+
+
+def test_the_grype_prefetch_publishes_the_verified_database_contract() -> None:
+    """The prefetch's contract (design D2 of the degrease change): the
+    dotenv the consuming preparations validate instead of the database
+    bytes, published with the one-hour transient window."""
+    _, jobs = _adapter()
+    block = jobs["grype-db"]["artifacts"]
+    assert block.get("reports", {}).get("dotenv") == "reports/grype-db-ok.env"
+    assert block["expire_in"] == "1 hour"
+
+
+def test_the_grype_gates_preparations_download_the_contract_not_the_cache() -> None:
+    """The preparations validate the contract (design D2): the grype-db
+    artifact reaches them, and their pull-only grype-db cache declarations
+    are gone — two full-database cache restores saved per pipeline."""
+    _, jobs = _adapter()
+    for name in ("sca-prepare", "supply-chain-vex-prepare"):
+        assert "grype-db" in _contract_downloader(jobs[name]), (
+            f"{name} validates the grype-db contract, so the grype-db"
+            " artifact must reach it"
+        )
+        caches = jobs[name].get("cache") or []
+        entries = caches if isinstance(caches, list) else [caches]
+        assert all(
+            "grype-db" not in str(entry.get("key")) for entry in entries
+        ), f"{name} still declares a grype-db cache: {entries}"
+
+
+def test_the_gitlab_only_contract_is_classified_transient() -> None:
+    """The GitLab-only contract identity (design D2 of the degrease
+    change): `- grype-db transient` — no GitHub counterpart until the
+    follow-up change rewires the rewritten prefetch."""
+    classes = _classification()
+    assert classes.get("grype-db") == TRANSIENT_CLASS
+
+
+def test_a_misclassified_gitlab_only_contract_is_refused() -> None:
+    """The deliberate bad sample: the grype-db contract re-classified
+    evidence fails the check naming the job — its block carries the
+    one-hour window the evidence class forbids."""
+    jobs = copy.deepcopy(_adapter()[1])
+    classes = dict(_classification())
+    classes["grype-db"] = EVIDENCE_CLASS
+    defects = _retention_defects(jobs, classes)
+    assert any("grype-db" in defect for defect in defects), defects
 
 
 def test_the_promotion_audits_the_complete_evidence_set() -> None:

@@ -3,8 +3,9 @@
 # distroless Node 26 image — no shell, no package manager, non-root.
 #
 # The two ARG pins below are the only image digests outside ci/tool-images.env.
-# They are operator-supplied and validated by ci/check-digests.sh. Refresh
-# procedure: README, "Refreshing a pinned image digest".
+# They are operator-supplied and validated by the check-digests gate
+# (gates.check_digests). Refresh procedure: README, "Refreshing a pinned
+# image digest".
 
 ARG NODE_BUILD_IMAGE=node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9
 ARG NODE_RUNTIME_IMAGE=gcr.io/distroless/nodejs26-debian13:nonroot@sha256:a84242e747fbb5aaaa0180c273b6f7130ca34b3300082192ef58eea96089eb3c

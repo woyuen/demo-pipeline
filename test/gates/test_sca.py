@@ -33,6 +33,14 @@ printf '%s\\n' "$*" >>"$STUB_LOG"
 printf 'SYFT_SELECT_CATALOGERS=%s GRYPE_DB_AUTO_UPDATE=%s\\n' \\
   "${SYFT_SELECT_CATALOGERS:-}" "${GRYPE_DB_AUTO_UPDATE:-}" >>"$STUB_LOG"
 
+# The measured grype behavior the stub models (fact (e) of run-sca.sh):
+# with auto-update off and no prefetched database in the cache dir, the
+# scan cannot run — a scan error (exit 3), never a download.
+if [ ! -s "${GRYPE_DB_CACHE_DIR:-/nonexistent}/grype-db" ]; then
+  echo "grype stub: no prefetched vulnerability database in GRYPE_DB_CACHE_DIR" >&2
+  exit 3
+fi
+
 if [ -z "${STUB_NO_REPORTS:-}" ]; then
   for arg in "$@"; do
     case $arg in
@@ -73,6 +81,11 @@ def sandbox(tmp_path: Path) -> Path:
     cache.mkdir()
     (cache / "grype-db").write_text("db\n", encoding="utf-8")
     (root / "vex.json").write_text('{"statements":[]}\n', encoding="utf-8")
+    # The prefetch's transient contract (design D2): written by the grype-db
+    # job, consumed here as a fixture — never committed to the repository.
+    reports = root / "reports"
+    reports.mkdir()
+    (reports / "grype-db-ok.env").write_text("GRYPE_DB_OK=true\n", encoding="utf-8")
     grype = root / "bin" / "grype"
     grype.write_text(_GRYPE_STUB, encoding="utf-8")
     grype.chmod(0o755)
@@ -99,14 +112,22 @@ def _argv_log(sandbox: Path) -> list[str]:
 
 
 def test_prepare_writes_the_contract_from_the_real_repository(tmp_path: Path) -> None:
-    cache = tmp_path / "cache"
-    cache.mkdir()
-    (cache / "grype-db").write_text("db\n", encoding="utf-8")
+    """The committed VEX document is the real fixture; the grype-db contract
+    is transient evidence (never committed), so it is a hermetic fixture
+    file beside the preparation."""
+    repo = tmp_path / "repo"
+    (repo / "vex").mkdir(parents=True)
+    shutil.copy2(REPO_ROOT / "vex" / "openvex.json", repo / "vex" / "openvex.json")
+    (repo / "reports").mkdir()
+    (repo / "reports" / "grype-db-ok.env").write_text(
+        "GRYPE_DB_OK=true\n", encoding="utf-8"
+    )
+    vex = repo / "vex" / "openvex.json"
     values = sca.prepare(
-        REPO_ROOT,
+        repo,
         {
-            "GRYPE_DB_CACHE_DIR": str(cache),
-            "VEX_FILE": str(REPO_ROOT / "vex" / "openvex.json"),
+            "GRYPE_DB_CACHE_DIR": str(tmp_path / "cache"),
+            "VEX_FILE": str(vex),
         },
         tmp_path / "sca.env",
     )
@@ -114,7 +135,7 @@ def test_prepare_writes_the_contract_from_the_real_repository(tmp_path: Path) ->
         "SCA_ARGS": (
             "dir:."
             " --fail-on high"
-            f" --vex {REPO_ROOT / 'vex' / 'openvex.json'}"
+            f" --vex {vex}"
             " --exclude ./.git/**"
             " --exclude ./node_modules/**"
             " --exclude ./.pnpm-store/**"
@@ -217,6 +238,7 @@ def test_prepare_fails_closed_when_vex_file_is_absent(
             sandbox, {"GRYPE_DB_CACHE_DIR": str(sandbox / "cache")}, tmp_path / "sca.env"
         )
     assert "VEX_FILE" in str(raised.value)
+    assert "is not set" in str(raised.value)
     assert not (tmp_path / "sca.env").exists()
 
 
@@ -239,7 +261,9 @@ def test_prepare_fails_closed_when_vex_file_is_unreadable(
             )
     finally:
         vex.chmod(stat.S_IRUSR | stat.S_IWUSR)
-    assert "VEX_FILE" in str(raised.value)
+    # The shared helper's message (`gates.contracts.require_vex_file`) —
+    # identical in every consuming module.
+    assert "does not exist or is unreadable" in str(raised.value)
     assert not (tmp_path / "sca.env").exists()
 
 
@@ -257,7 +281,8 @@ def test_prepare_fails_closed_when_vex_file_is_not_a_regular_file(
             {"GRYPE_DB_CACHE_DIR": str(sandbox / "cache"), "VEX_FILE": str(vex)},
             tmp_path / "sca.env",
         )
-    assert "VEX_FILE" in str(raised.value)
+    # The shared helper's message (`gates.contracts.require_vex_file`).
+    assert "does not exist or is unreadable" in str(raised.value)
     assert not (tmp_path / "sca.env").exists()
 
 
@@ -270,19 +295,57 @@ def test_prepare_fails_closed_when_the_cache_is_not_set(
     assert not (tmp_path / "sca.env").exists()
 
 
-def test_prepare_fails_closed_when_the_cache_holds_no_database(
+def test_prepare_fails_closed_when_the_grype_db_contract_is_missing(
     sandbox: Path, tmp_path: Path
 ) -> None:
-    shutil.rmtree(sandbox / "cache")
-    (sandbox / "cache").mkdir()
+    """The prefetch's contract is the preparation's input (design D2): the
+    preparation validates it fail-closed, naming the missing contract,
+    before any tool runs — it never restores the database bytes itself."""
+    (sandbox / "reports" / "grype-db-ok.env").unlink()
     with pytest.raises(contracts.ContractError) as raised:
         sca.prepare(
             sandbox,
             {"GRYPE_DB_CACHE_DIR": str(sandbox / "cache"), "VEX_FILE": "vex.json"},
             tmp_path / "sca.env",
         )
-    assert "database" in str(raised.value)
+    assert "grype-db-ok.env" in str(raised.value)
     assert not (tmp_path / "sca.env").exists()
+
+
+def test_prepare_fails_closed_when_the_grype_db_contract_is_malformed(
+    sandbox: Path, tmp_path: Path
+) -> None:
+    """A contract that does not attest the verified database is not one:
+    an empty, wrong-valued or multi-line file fails the preparation closed,
+    naming the contract."""
+    (sandbox / "reports" / "grype-db-ok.env").write_text(
+        "GRYPE_DB_OK=false\n", encoding="utf-8"
+    )
+    with pytest.raises(contracts.ContractError) as raised:
+        sca.prepare(
+            sandbox,
+            {"GRYPE_DB_CACHE_DIR": str(sandbox / "cache"), "VEX_FILE": "vex.json"},
+            tmp_path / "sca.env",
+        )
+    assert "grype-db-ok.env" in str(raised.value)
+    assert not (tmp_path / "sca.env").exists()
+
+
+def test_prepare_trusts_the_contract_not_the_database_bytes(
+    sandbox: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The contract attests the verified database; the database bytes are
+    the execution job's consumption, not the preparation's check. An empty
+    cache directory does not fail the preparation."""
+    monkeypatch.chdir(sandbox)
+    shutil.rmtree(sandbox / "cache")
+    (sandbox / "cache").mkdir()
+    values = sca.prepare(
+        sandbox,
+        {"GRYPE_DB_CACHE_DIR": str(sandbox / "cache"), "VEX_FILE": "vex.json"},
+        tmp_path / "sca.env",
+    )
+    assert "SCA_ARGS" in values
 
 
 @pytest.mark.parametrize("value", ["CRITICAL,EXTREME", "UNKNOWN", " , ,", "critical"])
@@ -426,6 +489,29 @@ def test_wrapper_fails_closed_when_a_blocking_run_left_an_empty_sarif(
     result = _run_wrapper(sandbox, STUB_RC="2", STUB_EMPTY_REPORTS="1")
     assert result.returncode != 0
     assert "reports/grype-sca.sarif" in result.stderr
+
+
+def test_wrapper_fails_closed_when_a_contract_lies_about_the_database(
+    sandbox: Path,
+) -> None:
+    """The deliberately bad sample: the contract exists (the prefetch wrote
+    it) but the cache carries no database. A stale or forged contract only
+    delays detection — the execution pass fails closed as a scan error."""
+    shutil.rmtree(sandbox / "cache")
+    (sandbox / "cache").mkdir()
+    env = _gate_env(sandbox)
+    contract = sca.prepare(sandbox, env, sandbox / "reports" / "sca.env")
+    env.update(contract)
+    result = subprocess.run(
+        [str(sandbox / "ci" / "run-sca.sh")],
+        env=env,
+        cwd=sandbox,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "scan error" in result.stderr
 
 
 def test_wrapper_passes_no_registry_credentials(sandbox: Path) -> None:

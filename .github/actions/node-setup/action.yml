@@ -1,0 +1,27 @@
+name: Node setup
+description: >-
+  The pinned pnpm store cache keyed on the committed lockfile and the frozen
+  install. Runs AFTER actions/checkout in the calling job — a local action
+  is resolved from the workspace, so it cannot perform the checkout itself.
+  Policy-free plumbing: the cache key arrives as an input (hashFiles is
+  unavailable in composite steps); no gate flag, threshold, or exit-code
+  mapping lives here.
+inputs:
+  cache-key:
+    description: The store cache key, computed in the workflow from the lockfile.
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: .pnpm-store
+        key: ${{ inputs.cache-key }}
+    - name: Install the pinned pnpm and the locked dependencies
+      shell: bash
+      env:
+        PNPM_STORE_DIR: .pnpm-store
+      run: |
+        npm install --global pnpm@12.21.0
+        pnpm config set store-dir "$PNPM_STORE_DIR"
+        pnpm ci

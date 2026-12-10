@@ -25,7 +25,9 @@
 # (REGCTL_CONFIG, removed on exit) — never an argument, never a contract.
 # The registry calls were verified against regctl 0.12.0 (the pinned
 # REGCTL_VERSION): `registry login`, `image copy` and `manifest get` accept
-# exactly these flags (the release's cmd/regctl sources). Measured on the
+# exactly these flags, and the key publication's `artifact put` /
+# `artifact get` accept exactly the flags used below (the release's
+# cmd/regctl and cmd/regctl/artifact.go sources). Measured on the
 # local-registry trial (README, "Image format verification trial"):
 #   - `regctl image copy` between two registry references preserves the
 #     manifest digest exactly (source and promoted digests identical).
@@ -101,6 +103,55 @@ if ! printf '%s' "$CI_REGISTRY_PASSWORD" | regctl registry login "$CI_REGISTRY" 
   echo "promote: registry authentication failed for '$CI_REGISTRY'" >&2
   exit 1
 fi
+
+# The verification key publication (prune-transient-artifacts, design
+# D4): the promotion — the pipeline's only publisher — pushes the audited
+# public key into the same registry as an OCI artifact whose subject is
+# the staged digest, before the copy, so no `<commit SHA>` tag is ever
+# published without its verification key in the registry. The verification
+# of the registry's signature and attestations then depends on no CI
+# artifact: the key is retrievable with registry credentials alone, for as
+# long as the registry holds the image.
+# Source-level verification, recorded (regctl 0.12.0,
+# cmd/regctl/artifact.go of the pinned release):
+#   - `artifact put` (alias `push`) takes `--artifact-type`, `--file` and
+#     `--subject`; with no positional reference the artifact manifest is
+#     pushed by digest into the subject's repository, and the subject
+#     descriptor is resolved through a manifest head (require-digest) on
+#     the staged digest reference;
+#   - `artifact get --subject <ref> --filter-artifact-type <type>`
+#     resolves the referrer by artifact type and writes the artifact's
+#     layer content to standard output.
+# The subject linkage is the durable proof of identity: the key artifact
+# attaches to the digest the scan consumed, not to a mutable tag.
+KEY_ARTIFACT_TYPE="application/vnd.demo-pipeline.cosign.pub"
+if ! regctl artifact put \
+  --artifact-type "$KEY_ARTIFACT_TYPE" \
+  --file reports/cosign.pub \
+  --subject "$staged"; then
+  echo "promote: pushing the verification key (reports/cosign.pub, subject $staged) failed" >&2
+  exit 1
+fi
+
+# The fresh-output check the promotion already applies to the retained
+# digest, applied to the key: fetch the key artifact back and compare it
+# byte for byte with the audited key; a missing, empty, or differing fetch
+# exits non-zero before the copy.
+if ! regctl artifact get \
+  --subject "$staged" \
+  --filter-artifact-type "$KEY_ARTIFACT_TYPE" >"$tmp/key-fetched"; then
+  echo "promote: fetching the verification key back from '$staged' failed" >&2
+  exit 1
+fi
+if [ ! -s "$tmp/key-fetched" ]; then
+  echo "promote: the fetched verification key is empty" >&2
+  exit 1
+fi
+if ! cmp -s reports/cosign.pub "$tmp/key-fetched"; then
+  echo "promote: the fetched verification key differs from the audited reports/cosign.pub" >&2
+  exit 1
+fi
+echo "promote: verification key published and verified (subject $staged)"
 
 # One registry-to-registry copy: the source is the staged digest, so a
 # staging tag moved by a concurrent pipeline cannot change what is promoted.

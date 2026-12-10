@@ -32,6 +32,9 @@ docker-build:
     BUILDAH_ISOLATION: chroot
   script:
     - ci/run-docker-build.sh
+  # The digest records are evidence (the run's proof, design D1 of the
+  # prune-transient-artifacts change): they keep the platform default
+  # retention — the wiring suite refuses an expiration here.
   artifacts:
     when: always
     paths:

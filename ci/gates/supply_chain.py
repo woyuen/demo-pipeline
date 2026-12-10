@@ -18,7 +18,6 @@ input; they never enter a contract.
 """
 
 import json
-import os
 import re
 import sys
 from collections.abc import Mapping
@@ -29,7 +28,10 @@ from gates.contracts import (
     ContractError,
     lowest_blocking,
     require_blocking_severities,
+    require_grype_db_contract,
     require_sha256_digest,
+    require_vex_file,
+    run_preparation,
     write_contract,
 )
 
@@ -185,18 +187,16 @@ def prepare_vex(
     fail_on = lowest_blocking(
         require_blocking_severities(env, known=GRYPE_SEVERITIES)
     )
-    vex_file = _require_env(env, "VEX_FILE", "the committed OpenVEX statements")
-    vex_path = Path(vex_file)
-    if not vex_path.is_file() or not os.access(vex_path, os.R_OK):
-        raise ContractError(f"VEX_FILE '{vex_file}' does not exist or is unreadable")
+    vex_file = require_vex_file(env)
     cache_dir = _require_env(
         env, "GRYPE_DB_CACHE_DIR", "the grype-db job sets it"
     )
-    if not Path(cache_dir).is_dir() or not any(Path(cache_dir).iterdir()):
-        raise ContractError(
-            f"no prefetched vulnerability database in '{cache_dir}'"
-            " (grype-db must prefetch it first)"
-        )
+    # The database's verified fact travels as the dotenv contract the
+    # grype-db job publishes (design D2): validated here — one shared
+    # authority, `gates.contracts.require_grype_db_contract` — instead of
+    # the database bytes, which this preparation never restores or
+    # downloads; the execution job consumes them.
+    require_grype_db_contract(repo_root)
     _require_doc(repo_root, SYFT_CATALOGUE, digest=digest)
     values.update(
         {
@@ -334,10 +334,8 @@ def prepare_sign(
     # driver attests exactly what this preparation validated, and a failed
     # CBOM generation blocks here as it blocked the merge pass.
     _require_cyclonedx_16(repo_root, *MERGED_CBOM_DOC)
-    vex_file = _require_env(env, "VEX_FILE", "the committed OpenVEX statements")
+    vex_file = require_vex_file(env)
     committed = Path(vex_file)
-    if not committed.is_file() or not os.access(committed, os.R_OK):
-        raise ContractError(f"VEX_FILE '{vex_file}' does not exist or is unreadable")
     published = repo_root / OPENVEX_DOC[0]
     if committed.read_bytes() != published.read_bytes():
         raise ContractError(
@@ -354,25 +352,24 @@ def main() -> int:
     """The CI preparation entry: one mode per invocation.
 
     The sbom mode is gone (design D5): its trivial pair merged into the
-    catalogue wrapper, which guards its own inputs.
+    catalogue wrapper, which guards its own inputs. The mode dispatch is
+    this module's; the CLI shape and the fail-closed error mapping are the
+    shared `gates.contracts.run_preparation` (design D4 of the degrease
+    change), with the mode's contract filename composed around it.
     """
     usage = "usage: python3 -m gates.supply_chain vex|sign|cbom"
     if len(sys.argv) != 2 or sys.argv[1] not in ("vex", "sign", "cbom"):
         print(usage, file=sys.stderr)
         return 2
     mode = sys.argv[1]
-    repo_root = Path(__file__).resolve().parents[2]
     prepare = {"vex": prepare_vex, "sign": prepare_sign, "cbom": prepare_cbom}[mode]
-    try:
-        prepare(
-            repo_root,
-            dict(os.environ),
-            repo_root / "reports" / f"supply-chain-{mode}.env",
-        )
-    except ContractError as error:
-        print(f"supply-chain: {error}", file=sys.stderr)
-        return 1
-    return 0
+
+    def run(
+        repo_root: Path, env: dict[str, str], _contract_path: Path
+    ) -> dict[str, str]:
+        return prepare(repo_root, env, repo_root / "reports" / f"supply-chain-{mode}.env")
+
+    return run_preparation("supply-chain", run)
 
 
 if __name__ == "__main__":

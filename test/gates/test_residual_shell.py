@@ -19,7 +19,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 _NOW = 1_700_000_000
-_MAX_AGE = 64_800  # 18 hours, in seconds — the window both prefetches enforce
+_MAX_AGE = 86_400  # 24 hours, in seconds — the window both prefetches enforce
 
 _WGET_STUB = """\
 #!/bin/sh
@@ -753,6 +753,21 @@ def test_regctl_installer_fails_closed_on_a_tampered_cached_binary(
     assert not (regctl_sandbox / "usr-local" / "regctl").exists()
 
 
+def test_the_committed_digest_verification_has_one_audit_site() -> None:
+    """The integrity-verification block has one audit site (design D4 of
+    the degrease change): `committed_release_asset` in ci/lib.sh; the two
+    committed-digest installers delegate instead of carrying their own
+    sha256sum verification. The tamper behavior itself is pinned by the
+    per-tool samples: a cached asset with a tampered digest fails closed
+    naming the tool (test_*_fails_closed_on_a_tampered_cached_binary)."""
+    lib = (REPO_ROOT / "ci" / "lib.sh").read_text(encoding="utf-8")
+    assert "committed_release_asset()" in lib
+    for installer in ("install-regctl.sh", "install-cyclonedx-cli.sh"):
+        text = (REPO_ROOT / "ci" / installer).read_text(encoding="utf-8")
+        assert "committed_release_asset" in text, installer
+        assert "sha256sum" not in text, installer
+
+
 # --- database prefetches -----------------------------------------------------
 
 
@@ -907,3 +922,67 @@ def test_grype_prefetch_applies_no_severity_threshold_of_its_own(
     argv = log.read_text(encoding="utf-8")
     assert "--fail-on" not in argv
     assert "severity" not in argv
+
+
+# --- the prefetch contract (design D2 of the degrease change) -----------------
+# The verified fact travels as a tiny dotenv contract written by the same
+# script, beside the same verification that already fails the job: the
+# consuming preparations validate the contract instead of the database bytes.
+
+
+def test_prefetch_publishes_the_verified_database_contract(
+    prefetch_sandbox: tuple[Path, Path],
+) -> None:
+    sandbox, cache = prefetch_sandbox
+    log = sandbox / "grype.log"
+    result = _run_prefetch(sandbox, "grype-db", cache, log)
+    assert result.returncode == 0, result.stderr
+    contract = sandbox / "reports" / "grype-db-ok.env"
+    assert contract.is_file()
+    assert contract.read_text(encoding="utf-8").strip() == "GRYPE_DB_OK=true"
+
+
+def test_prefetch_publishes_the_contract_on_a_fresh_reused_cache(
+    prefetch_sandbox: tuple[Path, Path],
+) -> None:
+    """A reused cache is still a verified database: the prefetch job
+    succeeds, so the contract attesting the database is published."""
+    sandbox, cache = prefetch_sandbox
+    stamp = cache / ".grype-db-fetched"
+    fresh = _NOW - _MAX_AGE + 1
+    stamp.write_text(f"{fresh}\n", encoding="utf-8")
+    (cache / "vulnerability.db").write_text("db\n", encoding="utf-8")
+    log = sandbox / "grype.log"
+    result = _run_prefetch(sandbox, "grype-db", cache, log)
+    assert result.returncode == 0, result.stderr
+    assert not log.exists()
+    contract = sandbox / "reports" / "grype-db-ok.env"
+    assert contract.is_file()
+    assert contract.read_text(encoding="utf-8").strip() == "GRYPE_DB_OK=true"
+
+
+def test_prefetch_publishes_no_contract_when_the_update_leaves_no_database(
+    prefetch_sandbox: tuple[Path, Path],
+) -> None:
+    """A prefetch that produced no database publishes no contract — the job
+    fails before the stamp, and the contract rides the same verification."""
+    sandbox, cache = prefetch_sandbox
+    log = sandbox / "grype.log"
+    result = _run_prefetch(
+        sandbox, "grype-db", cache, log, GRYPE_STUB_WRITES_DB="0"
+    )
+    assert result.returncode != 0
+    assert "left no database" in result.stderr
+    assert not (cache / ".grype-db-fetched").exists()
+    assert not (sandbox / "reports" / "grype-db-ok.env").exists()
+
+
+def test_prefetch_publishes_no_contract_when_the_download_fails(
+    prefetch_sandbox: tuple[Path, Path],
+) -> None:
+    sandbox, cache = prefetch_sandbox
+    log = sandbox / "grype.log"
+    result = _run_prefetch(sandbox, "grype-db", cache, log, stub_rc=1)
+    assert result.returncode != 0
+    assert not (cache / ".grype-db-fetched").exists()
+    assert not (sandbox / "reports" / "grype-db-ok.env").exists()

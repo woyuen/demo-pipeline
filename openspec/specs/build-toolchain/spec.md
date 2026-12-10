@@ -243,7 +243,9 @@ Python gate jobs SHALL run in a digest-pinned Python image (`PYTHON_IMAGE`)
 declared in the same file; the local interpreter is pinned through mise and
 the project virtualenv holds only the pinned dev tooling. No image digest
 literal may appear in a script, hook definition or package script; the
-Semgrep rules digest lives only in the Semgrep rules configuration.
+Semgrep rules digest lives only in the Semgrep rules configuration, whose
+recorded digest is the only revision mechanism — a rules configuration
+without a recorded digest fails the preparation instead of resolving one.
 
 #### Scenario: Single source of image identity
 - **WHEN** CI runs a scanner
@@ -259,7 +261,15 @@ Semgrep rules digest lives only in the Semgrep rules configuration.
 
 #### Scenario: Analysis scanner uses the pinned rules
 - **WHEN** the static analysis scanner scans during a hook
-- **THEN** it scans with the rule groups declared in the Semgrep rules configuration, downloaded from the official semgrep-rules repository at the recorded digest (cache at most 3 days old, shared between developer and CI), and sends no source code off the machine
+- **THEN** it scans with the rule groups declared in the Semgrep rules configuration, taken from the rule-set cache entry the configuration's recorded digest addresses, and sends no source code off the machine
+
+#### Scenario: The rule-set cache is keyed on the pin
+- **WHEN** a pipeline or a local run rebuilds the rule set
+- **THEN** a cache entry keyed on the committed rules configuration is reused without re-downloading or re-filtering the rules, and an empty, corrupt or missing entry rebuilds it from the recorded digest — no run resolves a rules revision through the network
+
+#### Scenario: Staged prose stays out of the hook scan
+- **WHEN** the local SAST gate runs over staged paths
+- **THEN** prose paths are filtered before the scan target is computed, a staged set with no scannable path exits 0 naming that nothing scannable was staged, and the scan tool never receives a prose file the gate's declared exclusion already covers
 
 #### Scenario: SBOM, signing and promotion tools are pinned
 - **WHEN** the pinned version file is inspected
@@ -459,9 +469,7 @@ floating tag SHALL fail the gate.
 The pipeline YAML files SHALL reference tool images only through the root
 variables block, whose values `ci/tool-images.env` pins as tag plus
 sha256 digest (`SEMGREP_IMAGE`, `KINGFISHER_IMAGE`, `TRIVY_IMAGE`,
-`BUILDAH_IMAGE`,
-`SKOPEO_IMAGE`-less since the promotion tool became a release binary,
-`PYTHON_IMAGE`). Defining the reference once avoids
+`BUILDAH_IMAGE`, `PYTHON_IMAGE`). Defining the reference once avoids
 drift between the workflow files and the pinned identities; the promotion
 job's hosting image is the pinned `ALPINE_IMAGE`, the same base the
 supply-chain jobs run their tools on.
@@ -472,7 +480,7 @@ supply-chain jobs run their tools on.
 
 #### Scenario: Promotion hosting uses the supply-chain base
 - **WHEN** the promotion job's image configuration is inspected in either adapter
-- **THEN** it references the pinned `ALPINE_IMAGE` base — through the runtime fallback invocation chained with the installer and the wrapper — and no `SKOPEO_IMAGE` variable exists in the root variables block or the pinned image file
+- **THEN** it references the pinned `ALPINE_IMAGE` base — through the runtime fallback invocation chained with the installer and the wrapper — and the pinned image file carries no promotion-tool image entry
 
 ### Requirement: Modular pipeline includes
 The pipeline SHALL be split into a root `.gitlab-ci.yml` (stages, image
@@ -750,41 +758,6 @@ vulnerability exclusions are the committed VEX statements the scanner applies.
 - **WHEN** the ignore file exists and a CRITICAL finding matches no entry in it
 - **THEN** the gate exits non-zero
 
-### Requirement: Vulnerability database is prefetched once and cached for 18 hours
-
-The pipeline SHALL run a database prefetch job ahead of the vulnerability
-gates — one per pipeline run on GitLab, one per workflow run on GitHub, both
-consuming the same cache entry — that downloads the Grype vulnerability
-database and caches the result for at most 18 hours, so the database is
-downloaded only when the cache entry is older than that window or missing. Both Grype gates — the dependency scan and
-the supply-chain matcher — SHALL consume the prefetched cache and SHALL NOT
-download a database themselves. The configuration scan is unaffected and does
-not consume the vulnerability database.
-
-#### Scenario: Fresh cache skips the download
-- **WHEN** the prefetch job runs and a cache entry younger than 18 hours exists
-- **THEN** it reuses the cached database and performs no download
-
-#### Scenario: Stale or missing cache downloads
-- **WHEN** the prefetch job runs with no cache entry, or an entry older than 18 hours
-- **THEN** it downloads the database and refreshes the cache
-
-#### Scenario: SCA consumes the prefetched cache
-- **WHEN** the dependency scan runs after the prefetch job
-- **THEN** it reads the database from the prefetched cache location and downloads nothing
-
-#### Scenario: The matcher consumes the prefetched cache
-- **WHEN** the supply-chain matcher runs after the prefetch job
-- **THEN** it reads the database from the prefetched cache location and downloads nothing
-
-#### Scenario: The per-workflow prefetch reuses the shared cache
-- **WHEN** a workflow's prefetch job runs while a cache entry younger than 18 hours already exists
-- **THEN** that prefetch performs no download and its consuming gates read the shared cached database
-
-#### Scenario: Failed prefetch fails closed
-- **WHEN** the prefetch job cannot produce a usable database, or a consuming gate is handed a cache location that holds none
-- **THEN** the pipeline fails and the consuming gate reports the missing database instead of passing as clean
-
 ### Requirement: Gate reports are published by the pipeline
 
 The SCA and IaC jobs SHALL publish their reports as pipeline artifacts
@@ -796,7 +769,7 @@ even when the job fails, so a failing gate leaves its evidence behind.
 
 #### Scenario: Failing configuration gate keeps its report
 - **WHEN** the IaC job fails on a blocking finding
-- **THEN** `reports/trivy-iac.sarif` and `reports/trivy-iac.json` are available as pipeline artifacts
+- **THEN** `reports/trivy-iac.sarif` is available as a pipeline artifact — the configuration scan runs a blocking verdict pass and a published-report pass and produces no additional report file
 
 ### Requirement: Image build tooling is pinned
 The image build SHALL run inside a digest-pinned buildah image recorded in the
@@ -998,217 +971,6 @@ with missing evidence.
 - **WHEN** the build and promotion jobs succeed
 - **THEN** `reports/image-digest.txt`, `reports/image.env`, `reports/pushed-image-digest.txt` and `reports/pushed-image.env` are available to later stages of the same pipeline
 
-### Requirement: The GitHub check workflow mirrors the GitLab check stage
-The repository SHALL ship a GitHub Actions workflow mirroring the GitLab
-adapter's check stage: one job per check-stage job (`lint`,
-`secrets-prepare`, `secrets`, `check-digests`, `grype-db`, `iac-prepare`,
-`iac`), each running the identical command its GitLab counterpart runs,
-scheduled by the same dependency edges, with its SARIF evidence published
-even on failure.
-
-#### Scenario: Job-for-job command parity
-- **WHEN** the workflow is compared job by job with the GitLab check-stage template
-- **THEN** every job's command is the identical pnpm script, gate-module call through the pinned interpreter, or committed `ci/` wrapper, and no tool flag, severity threshold, or exit-code mapping is written inline in the workflow
-
-#### Scenario: Scheduling mirrors the needs graph
-- **WHEN** the workflow files are parsed
-- **THEN** each gate job needs exactly its preparation job and no other, and every job without an upstream dependency starts at run start, exactly as the GitLab `needs:` graph declares
-
-#### Scenario: A failed preparation prevents its tool job
-- **WHEN** a preparation job (`secrets-prepare`, `iac-prepare`) exits non-zero
-- **THEN** the gate job that needs it never runs and the workflow run fails
-
-#### Scenario: A blocking verdict fails the run
-- **WHEN** the IaC gate's verdict pass exits 1 (a CRITICAL/HIGH configuration finding no ignore-file entry covers)
-- **THEN** the `iac` job fails, the workflow run fails, and `reports/trivy-iac.sarif` is still published as an artifact
-
-#### Scenario: A record-mode finding reports without failing
-- **WHEN** the secrets gate exits its findings code in its record mode with a written report
-- **THEN** the `secrets` job passes and `reports/kingfisher.sarif` is published as an artifact, while a Kingfisher scan error, or a findings exit with no report, fails the job
-
-### Requirement: The GitHub build workflow mirrors the GitLab build stage
-The repository SHALL ship a GitHub Actions workflow mirroring the GitLab
-adapter's build stage: one job per build-stage job (`build`, `test`,
-`gate-logic`, `sast-prepare`, `sast`, `sca-prepare`, `sca`), each running the
-identical command its GitLab counterpart runs, scheduled by the same
-dependency edges, with its evidence published even on failure.
-
-#### Scenario: Job-for-job command parity
-- **WHEN** the workflow is compared job by job with the GitLab build-stage template
-- **THEN** every job's command is the identical pnpm script, gate-module call through the pinned interpreter, or committed `ci/` wrapper, and no tool flag, severity threshold, or exit-code mapping is written inline in the workflow
-
-#### Scenario: Scheduling mirrors the needs graph
-- **WHEN** the workflow files are parsed
-- **THEN** each gate job needs exactly its preparation job and no other, the dependency-scan preparation additionally needs the workflow's own prefetch job, and every job without an upstream dependency starts at run start, exactly as the GitLab `needs:` graph declares
-
-#### Scenario: A failed preparation prevents its tool job
-- **WHEN** a preparation job (`sast-prepare`, `sca-prepare`) exits non-zero
-- **THEN** the gate job that needs it never runs and the workflow run fails
-
-#### Scenario: A blocking SAST verdict fails the run
-- **WHEN** the SAST pass exits 1 (a finding the committed blocking configuration flags)
-- **THEN** the `sast` job fails, the workflow run fails, and `reports/semgrep.sarif` is still published as an artifact
-
-#### Scenario: A clean SAST pass reports without failing
-- **WHEN** the SAST pass exits 0 (no finding within the diff-scoped baseline)
-- **THEN** the `sast` job passes and `reports/semgrep.sarif` is published as an artifact, while a Semgrep error (exit 2 or above) fails the job
-
-#### Scenario: A blocking SCA verdict fails the run
-- **WHEN** the SCA pass exits 2 (a CRITICAL/HIGH dependency finding no committed VEX statement justifies)
-- **THEN** the `sca` job fails, the workflow run fails, and `reports/grype-sca.json` and `reports/grype-sca.sarif` are still published as artifacts
-
-#### Scenario: A non-blocking SCA verdict reports without failing
-- **WHEN** the SCA pass exits 0 with findings below the blocking severity (MEDIUM/LOW)
-- **THEN** the `sca` job passes and both reports are published as artifacts, while a scan error, or a blocking exit with no report written, fails the job
-
-### Requirement: The GitHub package workflow mirrors the GitLab package stage
-The repository SHALL ship a GitHub Actions workflow mirroring the GitLab
-adapter's package stage: one job per package-stage job (`docker-build`),
-running the identical committed build wrapper its GitLab counterpart runs,
-with no upstream dependency so it starts at run start. The staging push
-SHALL target the platform's own registry with the per-job workflow token
-mapped into the build wrapper's registry variables; the digest evidence
-SHALL be published as named artifacts even on failure.
-
-#### Scenario: Job-for-job command parity
-- **WHEN** the workflow is compared job by job with the GitLab package-stage template
-- **THEN** the one job's command is the identical committed `ci/` wrapper, and no tool flag, threshold, or exit-code mapping is written inline in the workflow
-
-#### Scenario: Scheduling mirrors the needs graph
-- **WHEN** the workflow files are parsed
-- **THEN** `docker-build` declares no upstream dependency and starts at run start, exactly as the GitLab `needs: []` declares, and the workflow's concurrency declaration mirrors the other workflows'
-
-#### Scenario: The staging push uses the per-job platform token
-- **WHEN** the docker-build job's environment is inspected
-- **THEN** the registry variables are mapped to the platform registry — the registry address, the literal lowercase image path of this repository, the actor as the user, and the per-job workflow token as the password — and no repository secret is referenced anywhere
-
-#### Scenario: A fork's pull request fails the push closed
-- **WHEN** a fork's pull request runs the docker-build job
-- **THEN** the read-only token makes the registry authentication fail, the job fails closed, and no digest artifact is published as evidence of success
-
-#### Scenario: The digest evidence is published even on failure
-- **WHEN** the docker-build job fails after the registry retained a digest
-- **THEN** `reports/image-digest.txt` and `reports/image.env` are still published as named artifacts, and a consumer loads their single-line `KEY=VALUE` data through the committed loader without sourcing it
-
-### Requirement: The vulnerability-database prefetch is declared per workflow
-On GitHub Actions a job's dependencies SHALL be declared within its own
-workflow. Every workflow whose jobs consume the vulnerability database SHALL
-declare the database prefetch as a need within that workflow, so the prefetch
-precedes the consuming preparations exactly as the single-pipeline graph does
-on GitLab. The prefetch SHALL restore the shared cache entry and SHALL
-publish the database it produced as a named, run-scoped artifact — failing
-closed when it produced none — and its consuming jobs SHALL download that
-artifact by name. The same-run handoff SHALL NOT depend on the platform's
-best-effort cache: a reservation race between two workflows' prefetch jobs, a
-save skipped for an existing entry outside the run's restore scope, or a
-failed save SHALL NOT leave the consuming gates without the database the same
-run's prefetch produced.
-
-#### Scenario: The prefetch is a declared need within the workflow
-- **WHEN** the build workflow's dependency graph is inspected
-- **THEN** the dependency-scan preparation needs the workflow's own prefetch job, and the scan job needs both that prefetch and its preparation
-
-#### Scenario: A failed prefetch fails the workflow closed
-- **WHEN** the workflow's prefetch job fails
-- **THEN** the dependency-scan preparation and the scan job never run and the workflow run fails
-
-#### Scenario: The twin prefetch is transport only
-- **WHEN** the workflow's prefetch job is inspected
-- **THEN** it runs the identical prefetch script the check workflow's job runs, holds no severity threshold or other gate policy of its own, and applies no verdict
-
-#### Scenario: The same-run handoff is deterministic
-- **WHEN** the workflow's prefetch job has produced a database, whatever the shared cache entry's state (never written, being written by the other workflow's prefetch, existing outside the run's restore scope, or its save failed)
-- **THEN** the consuming preparations and the scan read that database — the prefetch publishes it as a run-scoped artifact the consumers download by name
-
-#### Scenario: A prefetch that produced no database fails closed
-- **WHEN** the prefetch's database directory holds no file at publication time
-- **THEN** the artifact upload fails the prefetch job, and the consuming gates never run on a missing database
-
-#### Scenario: A stamp without a database is treated as missing
-- **WHEN** the prefetch's cache location holds a fresh stamp and no database file (a partial restore, or a save a failed consumer job's post-step still wrote)
-- **THEN** the prefetch downloads the database instead of passing the empty cache on — the stamp is not the database
-
-#### Scenario: An update that leaves no database fails closed
-- **WHEN** the update exits 0 without leaving a database file in the cache location (its 'no update available' path writes nothing)
-- **THEN** the prefetch fails naming the empty cache, writes no stamp, and reports success only when the database is verifiably there
-
-#### Scenario: A fresh shared entry still skips the download
-- **WHEN** the prefetch's restore finds a shared cache entry younger than 18 hours
-- **THEN** the prefetch performs no download and publishes the shared cached database as its artifact, and its consuming gates read it
-
-### Requirement: The GitHub secure workflow mirrors the GitLab secure stage
-The repository SHALL ship a GitHub Actions workflow mirroring the GitLab
-adapter's secure stage: one job per secure-stage job (`cbom-repo`,
-`cbom-image`, `cbom-merge-prepare`, `cbom-merge`, `supply-chain-sbom`,
-`supply-chain-vex-prepare`, `supply-chain-vex`, `supply-chain-sign-prepare`,
-`supply-chain-sign`, `docker-promote`), each running the identical committed
-command its GitLab counterpart runs, scheduled by the same dependency edges,
-with its evidence published even on failure.
-
-#### Scenario: Job-for-job command parity
-- **WHEN** the workflow is compared job by job with the GitLab secure-stage template
-- **THEN** every job's command is the identical gate-module call through the pinned interpreter or committed `ci/` wrapper, and no tool flag, severity threshold, or exit-code mapping is written inline in the workflow
-
-#### Scenario: Scheduling mirrors the needs graph
-- **WHEN** the workflow files are parsed
-- **THEN** each secure-stage job needs exactly the jobs its GitLab counterpart needs — the image CBOM scan and the SBOM catalogue need the image build, the CBOM merge preparation needs both CBOM passes, the VEX and signing chains need their predecessors, and the promotion needs the image build, the SBOM, the VEX, and the signing jobs — and every job without an upstream dependency starts at run start, exactly as the GitLab `needs:` graph declares
-
-#### Scenario: The registry mapping uses the per-job platform token
-- **WHEN** the registry-authenticated jobs' environments are inspected
-- **THEN** the registry variables are mapped to the platform registry — the registry address, the literal lowercase image path of this repository, the actor as the user, and the per-job workflow token as the password — and no repository secret is referenced anywhere
-
-#### Scenario: A blocking image-scan verdict fails the run
-- **WHEN** the image-scan matcher exits its blocking code (a CRITICAL/HIGH finding in the staged image no committed VEX statement justifies)
-- **THEN** the matcher job fails, the workflow run fails, and its vulnerability reports and the applied OpenVEX are still published as named artifacts
-
-#### Scenario: A non-blocking image-scan verdict reports without failing
-- **WHEN** the image-scan matcher exits 0 with findings below the blocking severity (MEDIUM/LOW)
-- **THEN** the matcher job passes and its reports are published as named artifacts, while a scan error, or a blocking exit with no report written, fails the job
-
-#### Scenario: The promotion audits the complete in-run evidence set
-- **WHEN** the promotion job runs
-- **THEN** every report its committed wrapper audits — the four analysis SARIFs, the SBOM in SPDX and CycloneDX plus the native catalogue, the matched vulnerability reports and the applied OpenVEX, the merged CBOM, the public signing key, the four attestation bundles, and the recorded image digest — is present and non-empty in `reports/`, downloaded by name from this run's jobs, and a missing or empty report fails the promotion before the registry is contacted
-
-#### Scenario: The published reference names the scanned digest
-- **WHEN** the promotion succeeds
-- **THEN** the immutable commit-SHA tag names exactly the digest the run recorded and every scan consumed, and the registry-retained digest of the published tag is recorded as evidence — a mismatch at either end fails the promotion closed
-
-#### Scenario: Evidence is published even on failure
-- **WHEN** any secure-stage job fails after producing a document
-- **THEN** that document is still published as a named artifact of the run
-
-#### Scenario: A fork's pull request fails the promotion closed
-- **WHEN** a fork's pull request runs the secure workflow
-- **THEN** the read-only token fails the image-build twin's registry authentication, the analysis twins still run and publish their evidence, the digest and signing chains never start, and the promotion never runs
-
-### Requirement: The secure workflow redeclares its cross-stage producers in-run
-The secure workflow SHALL declare its own twins of every cross-stage producer
-its promotion audits: the image build (staging push and digest recording),
-the vulnerability-database prefetch, and the four analysis-gate pairs. Each
-twin SHALL run the identical command its standalone-workflow counterpart
-runs, and no job of the secure workflow SHALL consume an artifact of another
-workflow run.
-
-#### Scenario: The in-run producer set is complete
-- **WHEN** the secure workflow's job set is parsed
-- **THEN** it declares the image build, the database prefetch, and the four analysis-gate pairs (preparation and execution each), alongside the ten secure-stage jobs, and no other extra job
-
-#### Scenario: The twins hold no policy of their own
-- **WHEN** a twin job is inspected
-- **THEN** its command is the identical pnpm script, gate-module call, or committed `ci/` wrapper its standalone-workflow counterpart runs, it carries the same dependency edges as its standalone counterpart, and it declares no threshold, flag, or verdict of its own
-
-#### Scenario: The promotion needs exactly its audited producers
-- **WHEN** the secure workflow's dependency graph is inspected
-- **THEN** the promotion needs the image build, the four analysis twins, and the secure-stage jobs its GitLab counterpart needs, so a failed producer prevents the promotion from running
-
-#### Scenario: The digest travels by name from the twin
-- **WHEN** the image-consuming jobs (the image CBOM scan, the SBOM catalogue, the image-scan preparation, the signing preparation, the promotion) run
-- **THEN** they load the recorded digest from the image-build twin's named artifacts through the committed loader as data, never a staging tag and never an artifact of another run
-
-#### Scenario: The database travels by name from the twin
-- **WHEN** the image-scan preparation and matcher run
-- **THEN** they read the vulnerability database from the prefetch twin's named, run-scoped artifact, and the prefetch is a declared need of both
-
 ### Requirement: The workflow token is least-privilege and fork-safe
 Every GitHub workflow SHALL grant its run token least privilege:
 workflow-level `contents: read` and no other scope at workflow level. The
@@ -1263,9 +1025,10 @@ or exit-code mapping of its own.
 Every workflow job SHALL run its gates inside the same digest-pinned
 image its GitLab counterpart uses, declared as the literal identical
 entry of `ci/tool-images.env` — for the container-hosted jobs (the
-platform rejects the `env` context in `container.image`) and for the
-images invoked through the container runtime alike. The wiring suite
-SHALL enforce the parity entry-for-entry.
+platform rejects the `env` context in `container.image`), for the images
+invoked through the container runtime, and for the image inputs the
+invocation composites receive alike. The wiring suite SHALL enforce the
+parity entry-for-entry.
 Where GitHub's runner cannot host that image as a job container (a musl
 base or a shell the runner cannot drive), the job SHALL execute the same
 image through the container runtime on the runner, with the committed
@@ -1273,14 +1036,14 @@ scripts running inside it unchanged.
 
 #### Scenario: Single source of image identity
 - **WHEN** the workflow's image declarations are compared with `ci/tool-images.env`
-- **THEN** every image reference — each job container and each runtime invocation — is the identical pinned entry of the variable its job maps to, and the workflow declares no workflow-level image `env` block
+- **THEN** every image reference — each job container, each runtime invocation, and each invocation composite's image input — is the identical pinned entry of the variable its job maps to, and the workflow declares no workflow-level image `env` block
 
 #### Scenario: Gates execute inside the pinned image
 - **WHEN** a job whose pinned image cannot host the runner's job shell runs
-- **THEN** the job runs on the GitHub-hosted runner, invokes the same pinned env reference through the container runtime, and the committed scripts execute inside that container — no gate ever runs outside a pinned image
+- **THEN** the job runs on the GitHub-hosted runner, invokes the same pinned entry through the container runtime, and the committed scripts execute inside that container — no gate ever runs outside a pinned image
 
 #### Scenario: Pinned images pass
-- **WHEN** every workflow job's image reference is the literal pinned entry
+- **WHEN** every workflow job's image reference, including every composite input value, is the literal pinned entry
 - **THEN** the image-pinning rule reports no finding for the workflow
 
 ### Requirement: Newer runs cancel outdated ones
@@ -1294,61 +1057,43 @@ decision.
 - **THEN** the workflow declares a per-ref concurrency group with `cancel-in-progress: true`, and a newer run on the same ref cancels the outdated in-progress run
 
 ### Requirement: GitHub adapter wiring is enforced by hermetic tests
-A hermetic test suite SHALL parse the workflow files and enforce the
-adapter contract: job-for-job parity with the GitLab template each workflow
-mirrors (the check template for the check workflow, the build template for
-the build workflow, the package template for the package workflow, the
-secure template for the secure workflow), single-command gate steps,
-env-image parity with the pinned file, least-privilege permissions including
-the job-scoped registry writes and the image-pulling jobs' scoped read, the
-declared baseline variable on the diff-scoped preparation, the prefetch
-needs of the database consumers, the in-run redeclaration of every
-cross-stage producer the secure workflow's promotion audits, the by-name
-evidence downloads of the promotion, the concurrency declaration, and the
-digest evidence published even on failure.
+A hermetic test suite SHALL parse the caller and the reusable workflow
+files and enforce the adapter contract: the union of the reusable files'
+jobs is job-for-job the union of the four GitLab stage templates (same
+names, identical commands, same dependency edges to the transitive
+equivalent, each job declared once), single-command gate steps, the
+policy-freedom of every composite action and the in-repo path whitelist
+for their references, env-image parity with the pinned file including the
+invocation composites' image inputs, least-privilege permissions including
+the job-scoped registry writes, the image-pulling jobs' scoped read, and
+the caller-level promotion's scoped write, the declared baseline variable
+on the diff-scoped preparations, the prefetch needs of the database
+consumers, the handoff artifacts (producers publish with the one-day
+retention, consumers download by name, and no same-run cache entry
+carries a handoff), the by-name evidence downloads of the
+promotion, the concurrency declaration on the caller, and the digest
+evidence published even on failure.
 
 #### Scenario: The suite passes offline against the committed files
 - **WHEN** the suite runs with outbound network unavailable
 - **THEN** it passes while the workflow files conform to the adapter contract
 
 #### Scenario: A non-conforming workflow fails the suite
-- **WHEN** the suite's checks run against a deliberately non-conforming sample (a job that inlines a tool flag, a bare-tag container reference, a permission outside the job-scoped registry exceptions, a preparation missing its declared baseline variable, a database consumer missing its prefetch need, a digest artifact missing its always-publish step, a missing cross-stage producer twin, a promotion evidence download left out)
+- **WHEN** the suite's checks run against a deliberately non-conforming sample (a template job missing from the union or declared twice, a job that inlines a tool flag, a bare-tag container or composite input reference, a permission outside the job-scoped registry exceptions, a preparation missing its declared baseline variable, a database consumer missing its prefetch need, a handoff left as an artifact upload or saved under a key that omits the run identity, a promotion evidence download left out, a composite step carrying a gate flag or threshold)
 - **THEN** the suite fails naming the defect
 
-### Requirement: The adapters run locally through pinned emulators
-The repository SHALL provide committed local entries that run each provider
-adapter's own pipeline files with a pinned emulator — `gitlab-ci-local` for
-GitLab, `act` for GitHub — invoked through pnpm scripts with optional
-job-name selection. Each entry SHALL be a thin policy-free wrapper under
-`ci/` that composes the invocation and holds no gate flag, threshold, or
-exit-code mapping of its own; no adapter file, gate module, execution
-wrapper, or installer MAY change for the emulation.
-
-#### Scenario: The local entry runs the repository's own adapter
-- **WHEN** a local entry is inspected or run
-- **THEN** it points the pinned emulator at the committed adapter files unchanged (`.gitlab-ci.yml` with its includes, `.github/workflows/*.yml`), and every emulated job runs the identical committed command its provider counterpart runs
-
-#### Scenario: Job selection is passed through
-- **WHEN** the local entry runs with job names as arguments, against a stubbed emulator
-- **THEN** the emulator receives exactly those job names; with no argument it receives none, meaning every job
-
-#### Scenario: The emulators are pinned like the local tooling
-- **WHEN** the local tool pins are inspected
-- **THEN** both emulators are pinned through the local tool manager with checksum-verified backend versions, and an unpinned or floating emulator reference fails the guard tests
-
 ### Requirement: Local emulation images are pinned in the single source
-Every image the local emulation pulls — the emulator's runner-image mapping
-and the throwaway local registry — SHALL be pinned as tag plus sha256 digest
-in the single repository image file. The local entries SHALL read them from
-there; no image digest literal MAY appear in a script, hook definition, or
-package script.
+Every image the local emulation pulls — the throwaway local registry —
+SHALL be pinned as tag plus sha256 digest in the single repository image
+file. The local entry SHALL read it from there; no image digest literal
+MAY appear in a script, hook definition, or package script.
 
 #### Scenario: Single source of emulation image identity
-- **WHEN** the local entries are inspected
-- **THEN** they reference the emulation images through the pinned file's entries, and no `@sha256:` literal appears in the wrappers or `package.json`
+- **WHEN** the local entry is inspected
+- **THEN** it references the emulation image through the pinned file's entry, and no `@sha256:` literal appears in the wrapper or `package.json`
 
 #### Scenario: A missing emulation image entry fails closed
-- **WHEN** a local entry runs and the pinned file lacks its emulation image entry
+- **WHEN** the local entry runs and the pinned file lacks its emulation image entry
 - **THEN** it exits non-zero naming the missing entry, and no emulator and no container starts
 
 ### Requirement: A local run claims structure, not platform facts
@@ -1406,3 +1151,216 @@ gate entry.
 #### Scenario: The hooks stay fast
 - **WHEN** the hook configuration is inspected after the change
 - **THEN** no hook command invokes an emulator, and the pre-commit and pre-push gates still run through the committed local gate entry unchanged
+
+### Requirement: Transient artifacts expire at the earliest safe window
+Two artifact classes exist on GitLab: transient ones (gate contracts and
+the transport copies a consuming preparation re-publishes — the signing
+preparation's validated-document set — plus the database prefetch's
+verification contract) cross a job boundary; evidence ones (gate reports,
+SBOM/CBOM/VEX documents, attestation bundles, the public key, digest
+records) are the pipeline's proof. Transient artifacts SHALL expire one
+hour after upload and SHALL outlive the last consumer; evidence artifacts
+keep the platform default. On GitHub the same two classes exist with the
+one-day floor as the transient retention: the handoffs — the gate
+contracts, the CBOM transport bundle, and the database transport with its
+`GRYPE_DB_OK` contract — ride run-scoped artifacts declared with
+`retention-days: 1` (the platform's measured refusal of the within-run
+cache), the evidence uploads keep the platform default, and the caller's
+`prune-transients` job deletes the run's classified transients on a
+green conclusion — on a failed run the job is skipped, so a partial
+re-run still finds its producers' artifacts and the one-day retention
+bounds the handoffs' residency; the separate cleanup workflow stays
+deleted.
+
+#### Scenario: The GitLab transient set carries the one-hour expiration
+- **WHEN** the GitLab stage modules are inspected
+- **THEN** every artifact declaration that publishes only transient files — the gate-contract preparations, the transport bundle of `supply-chain-sign-prepare`, and the prefetch's verification contract — carries an expiration of one hour
+
+#### Scenario: GitLab evidence keeps the platform default
+- **WHEN** the GitLab stage modules are inspected
+- **THEN** no artifact declaration that publishes evidence files carries any expiration
+
+#### Scenario: The transient window outlives the promotion
+- **WHEN** a transient artifact's declared window is compared with the pipeline's dependency graph
+- **THEN** the window exceeds the point at which the promotion — the last consumer of the digest chain — downloads its inputs, so no needs download ever meets an expired artifact
+
+#### Scenario: GitHub transient uploads declare the one-day fallback
+- **WHEN** the GitHub workflow files are inspected
+- **THEN** every upload of a transient artifact — the handoffs (the gate contracts, the CBOM transport bundle, and the database transport with its verification contract) — declares the one-day platform floor, and no upload of an evidence artifact declares any retention
+
+#### Scenario: GitHub uploads evidence only
+- **WHEN** the GitHub workflow files' evidence uploads are inspected
+- **THEN** every evidence upload is a classified evidence identity carrying no retention override, and the only uploads besides them are the classified transient handoffs with the one-day retention
+
+#### Scenario: The run prunes its transients
+- **WHEN** both workflow units complete successfully
+- **THEN** the caller's prune-transients job deletes exactly the artifacts the committed classification calls transient — the handoffs, not the evidence — and its failure is visible on the job's step without altering the run's recorded conclusion
+
+#### Scenario: A failed run keeps its handoffs for the re-run
+- **WHEN** a run fails and a partial re-run of that run is started ("Re-run failed jobs")
+- **THEN** the prune is skipped, the run's handoff artifacts remain within the one-day retention, and the re-run's consumers download them — the prune never makes a re-run unable to start
+
+#### Scenario: Expiry changes no verdict
+- **WHEN** a transient artifact expires after every declared consumer already ran
+- **THEN** the pipeline's recorded result stands unchanged and no evidence artifact is affected — expiration is a storage measure, never a gate
+
+### Requirement: The artifact classification is one committed source
+The transient/evidence classification SHALL live in one committed data file
+under `ci/`, naming every transient artifact on both providers. It SHALL be
+the cleanup's only deletion list, and the hermetic wiring suites of both
+adapters SHALL assert that every artifact declaration in the GitLab stage
+modules and every named upload in the GitHub workflows is classified and
+matches it.
+
+#### Scenario: Both adapters conform offline
+- **WHEN** the wiring suites run offline against the committed pipeline definitions
+- **THEN** every transient declaration carries its window, every evidence declaration carries none, and both match the committed classification
+
+#### Scenario: An unclassified artifact fails the suites
+- **WHEN** a stage module gains an artifact declaration with no classification entry
+- **THEN** the wiring suites fail naming the unclassified declaration
+
+#### Scenario: The conformance check is verified against a bad sample
+- **WHEN** the wiring suites run against a deliberately misclassified sample (an evidence artifact marked transient, a transient declaration missing its window)
+- **THEN** they fail naming the sample
+
+### Requirement: The GitHub adapter runs one workflow per push
+The repository SHALL ship exactly one GitHub workflow triggered by push
+and pull_request — a caller composing reusable workflow files — so every
+job of the adapter executes in a single run and each job is declared
+exactly once. The reusable files SHALL be cut along the dependency graph:
+one carries the jobs that consume neither the staged image digest nor the
+vulnerability database, the other the jobs that consume either; every
+job-level dependency edge SHALL live inside one file, and the caller SHALL
+sequence only the workflow units and the promotion. The union of the
+reusable files' jobs SHALL be job-for-job the union of the GitLab stage
+templates — the same names, the identical commands, the same dependency
+edges to the transitive equivalent — and the image chain SHALL start at
+run start, so the image is staged while the analysis gates still run. The
+promotion SHALL be a job of the caller: it SHALL need both workflow units,
+download its complete audited evidence set by name from the same run, and
+run the committed audit wrapper unchanged.
+
+#### Scenario: One run composes the adapter
+- **WHEN** the workflow files are parsed
+- **THEN** exactly one workflow declares the push and pull_request triggers and calls the reusable files, and every reusable file declares only the call trigger — no stage mirror runs standalone
+
+#### Scenario: Parity on the union
+- **WHEN** the reusable files' jobs are compared with the four GitLab stage templates
+- **THEN** each template job appears exactly once across the reusable files with the identical pnpm script, gate-module call, or committed `ci/` wrapper, and no tool flag, severity threshold, or exit-code mapping is written inline
+
+#### Scenario: Scheduling mirrors the GitLab graph
+- **WHEN** the caller and the reusable files' dependency graphs are parsed
+- **THEN** every job-level edge lives inside one reusable file, the image build and the vulnerability-database prefetch declare no upstream and start at run start, the supply-chain unit's jobs need the image build through in-file edges, and the caller-level promotion needs both workflow units — the image chain overlaps the analysis gates exactly as the GitLab `needs:` graph does
+
+#### Scenario: Every producer runs once
+- **WHEN** a run's jobs are inspected
+- **THEN** no job body is duplicated across files: the image build, the prefetch, and each analysis-gate pair are declared once and execute once per run
+
+#### Scenario: A fork's pull request fails the registry chains closed
+- **WHEN** a fork's pull request runs the adapter
+- **THEN** the read-only token fails the image build's registry authentication, the analysis cluster still runs and publishes its evidence, and the digest, signing, and promotion chains never start
+
+### Requirement: Repeated workflow steps are shared composite actions
+The adapter's repeated step patterns — the pinned-image runtime invocation,
+the Node setup, the evidence publication, the by-name evidence download —
+SHALL live as local composite actions under `.github/actions/`,
+parameterized by inputs. Each composite SHALL hold no gate flag, severity
+threshold, or exit-code mapping of its own; the workflows SHALL pass the
+digest-pinned image reference to the invocation composite as an input
+carrying the identical entry of the single pinned image file. A local
+composite action is referenced by its in-repo path and is reviewed with
+the commit that changes it — the documented exception to SHA-pinning
+external actions (a repository-local file carries no external reference
+to pin; the same tracking-pin class as the PyYAML apk package).
+
+#### Scenario: The composites hold no policy
+- **WHEN** a composite action's steps are inspected
+- **THEN** they name no tool flag, severity threshold, blocking mode, or exit-code mapping, and every gate invocation remains the single committed command the GitLab counterpart runs
+
+#### Scenario: The image literal stays single-source
+- **WHEN** the workflows' invocation composites are inspected
+- **THEN** every image input value is the identical pinned entry of `ci/tool-images.env`, the repository-owned Semgrep rule covers the composite input form, and a bare or floating input fails the scan and the wiring suite
+
+#### Scenario: One artifact per evidence producer
+- **WHEN** a job produces several evidence files, or a consumer downloads them
+- **THEN** the evidence producer publishes one named artifact carrying the files, and the consumer's by-name download restores the same file layout into `reports/` — the promotion's file-based audit unchanged
+
+### Requirement: The vulnerability-database prefetch is declared within the run
+On GitHub Actions a job's dependencies SHALL be declared within its own
+workflow. The run's single prefetch job SHALL live in the workflow file
+whose jobs consume the vulnerability database, so the prefetch precedes
+its consumers exactly as the single-pipeline graph does on GitLab. The
+prefetch SHALL restore the shared 24-hour cache entry and SHALL publish
+the database it produced — with the `GRYPE_DB_OK` verification contract
+it writes beside the same verification — as named, run-scoped artifacts,
+failing closed when it produced none. Its consuming jobs SHALL download
+those artifacts by name; the preparations SHALL validate the published
+verification contract, and the execution jobs SHALL consume the database.
+The same-run handoff SHALL NOT ride the cache service: the platform
+carries a saved cache entry only to the next run — measured twice, on the
+runs of 2026-12-04 and on this change's first run — so the cache is used
+only between runs and the job-to-job handoff rides artifacts.
+
+#### Scenario: The prefetch is a declared need within the run
+- **WHEN** the reusable files' dependency graphs are inspected
+- **THEN** the dependency-scan preparation and the image-scan preparation each need the run's single prefetch job, and each scan job needs both its preparation and that prefetch
+
+#### Scenario: A failed prefetch fails the run closed
+- **WHEN** the run's prefetch job fails
+- **THEN** the consuming preparations and scans never run and the run fails
+
+#### Scenario: The single prefetch is transport only
+- **WHEN** the prefetch job is inspected
+- **THEN** it runs the identical prefetch script both providers run, holds no severity threshold or other gate policy of its own, and applies no verdict
+
+#### Scenario: The same-run handoff is deterministic
+- **WHEN** the run's prefetch job has produced a database, whatever the shared cache entry's state (never written, being written by a concurrent run, or its save failed)
+- **THEN** the consuming preparations and scans read that database — the prefetch publishes it, with its verification contract, as run-scoped artifacts its consumers download by name
+
+#### Scenario: The cache carries only the next run
+- **WHEN** a job saves a cache entry and a job of the same run restores it
+- **THEN** the restore misses — the platform's measured fact (the runs of 2026-12-04, and this change's first run: every same-run handoff restore missed) — so no same-run handoff is wired through the cache, and the cache carries only the cross-run shared entries (the 24-hour database window, the release tarballs, the rule set, the pnpm store)
+
+#### Scenario: A handoff restore miss fails closed
+- **WHEN** a consuming preparation finds no handoff artifact (a failed upload, a wrong name, or a producer that never ran)
+- **THEN** the preparation exits non-zero naming the missing contract, and the gate's tool never runs
+
+#### Scenario: A prefetch that produced no database publishes no handoff
+- **WHEN** the prefetch's database directory holds no file at publication time
+- **THEN** the prefetch job fails, writes no verification contract, and uploads no handoff artifact — the consuming gates never run on a missing database
+
+#### Scenario: A stamp without a database is treated as missing
+- **WHEN** the prefetch's cache location holds a fresh stamp and no database file (a partial restore, or a save a failed consumer job's post-step still wrote)
+- **THEN** the prefetch downloads the database instead of passing the empty cache on — the stamp is not the database
+
+#### Scenario: An update that leaves no database fails closed
+- **WHEN** the update exits 0 without leaving a database file in the cache location (its 'no update available' path writes nothing)
+- **THEN** the prefetch fails naming the empty cache, writes no stamp and no contract, and reports success only when the database is verifiably there
+
+#### Scenario: A fresh shared entry still skips the download
+- **WHEN** the prefetch's restore finds a shared cache entry younger than 24 hours
+- **THEN** the prefetch performs no download and publishes the shared cached database as its run's handoff entry, and its consuming gates read it
+
+### Requirement: The GitLab adapter runs locally through a pinned emulator
+The repository SHALL provide a committed local entry that runs the GitLab
+adapter's own pipeline files with a pinned emulator — `gitlab-ci-local`
+over `.gitlab-ci.yml` with its includes — invoked through a pnpm script
+with optional job-name selection. The entry SHALL be a thin policy-free
+wrapper under `ci/` that composes the invocation and holds no gate flag,
+threshold, or exit-code mapping of its own; no adapter file, gate module,
+execution wrapper, or installer MAY change for the emulation. The GitHub
+adapter has no local emulator: its structure is enforced by the hermetic
+wiring suite, and its platform facts are proven on real runs.
+
+#### Scenario: The local entry runs the repository's own adapter
+- **WHEN** the local entry is inspected or run
+- **THEN** it points the pinned emulator at the committed GitLab adapter files unchanged, and every emulated job runs the identical committed command its provider counterpart runs
+
+#### Scenario: Job selection is passed through
+- **WHEN** the local entry runs with job names as arguments, against a stubbed emulator
+- **THEN** the emulator receives exactly those job names; with no argument it receives none, meaning every job
+
+#### Scenario: The emulator is pinned like the local tooling
+- **WHEN** the local tool pins are inspected
+- **THEN** the emulator is pinned through the local tool manager with a checksum-verified backend version, and an unpinned or floating emulator reference fails the guard tests

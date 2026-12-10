@@ -9,12 +9,12 @@ signing arguments; the driver is a cosign command sequence with key hygiene.
 
 import fnmatch
 import json
-import os
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+from conftest import DIGEST, IMAGE_PATH, OTHER_DIGEST, SECRET, supply_chain_env
 from gates import contracts, supply_chain
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -25,13 +25,6 @@ _GATE_MODULES = (
     "supply_chain.py",
     "local.py",
 )
-
-HEX64 = "a" * 64
-DIGEST = f"sha256:{HEX64}"
-OTHER_DIGEST = "sha256:" + "b" * 64
-SECRET = "sup3rs3cret-registry-password"
-REGISTRY = "registry.test"
-IMAGE_PATH = "registry.test/group/project"
 
 _PRIVATE_KEY_MATERIAL = "-----BEGIN ENCRYPTED COSIGN PRIVATE KEY-----"
 
@@ -156,18 +149,14 @@ def sandbox(tmp_path: Path) -> Path:
 
 
 def _gate_env(sandbox: Path, **extra: str) -> dict[str, str]:
-    env = {
-        "PATH": f"{sandbox / 'bin'}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
-        "PYTHONPATH": str(sandbox / "ci"),
-        "STUB_LOG": str(sandbox / "cosign.log"),
-        "TMPDIR": str(sandbox / "tmpdir"),
-        "IMAGE_DIGEST": DIGEST,
-        "CI_REGISTRY": REGISTRY,
-        "CI_REGISTRY_IMAGE": IMAGE_PATH,
-        "CI_REGISTRY_USER": "ci-user",
-        "CI_REGISTRY_PASSWORD": SECRET,
-        "VEX_FILE": str(sandbox / "vex" / "openvex.json"),
-    }
+    env = supply_chain_env(sandbox, sandbox / "cosign.log")
+    env.update(
+        {
+            "PYTHONPATH": str(sandbox / "ci"),
+            "TMPDIR": str(sandbox / "tmpdir"),
+            "VEX_FILE": str(sandbox / "vex" / "openvex.json"),
+        }
+    )
     env.update(extra)
     return env
 

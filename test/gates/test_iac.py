@@ -138,7 +138,6 @@ def test_prepare_writes_the_contract_from_the_real_repository(tmp_path: Path) ->
     )
     assert values == {
         "IAC_VERDICT_ARGS": f"{shared} --severity CRITICAL,HIGH --exit-code 1 .",
-        "IAC_JSON_ARGS": f"{shared} --format json --output reports/trivy-iac.json .",
         "IAC_SARIF_ARGS": f"{shared} --format sarif --output reports/trivy-iac.sarif .",
     }
 
@@ -180,6 +179,26 @@ def test_prepare_rejects_an_unknown_blocking_severity(
             sandbox, {"SCAN_BLOCKING_SEVERITY": "HIGH,COSMIC"}, tmp_path / "iac.env"
         )
     assert "SCAN_BLOCKING_SEVERITY" in str(raised.value)
+
+
+def test_module_entry_fails_closed_naming_the_input(sandbox: Path) -> None:
+    """The CI preparation entry (delegated to the shared
+    `gates.contracts.run_preparation`): a bad input prints `iac: …` to
+    stderr and exits 1."""
+    (sandbox / ".trivyignore").unlink()
+    env = _gate_env(sandbox)
+    del env["STUB_LOG"]
+    result = subprocess.run(
+        ["python3", "-m", "gates.iac"],
+        env=env,
+        cwd=sandbox,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert result.stderr.startswith("iac: ")
+    assert ".trivyignore" in result.stderr
 
 
 def test_wrapper_exits_0_and_writes_the_sarif_report_on_a_clean_config(
@@ -268,11 +287,20 @@ def test_wrapper_passes_the_ignore_file_to_every_invocation(
     assert all(f"--ignorefile {ignore}" in line for line in _argv_log(sandbox))
 
 
-def test_wrapper_runs_only_three_passes(sandbox: Path) -> None:
+def test_wrapper_runs_only_two_passes(sandbox: Path) -> None:
     result = _run_wrapper(sandbox)
     assert result.returncode == 0, result.stderr
-    # The verdict pass, the JSON pass, the SARIF pass — nothing else runs.
-    assert len(_argv_log(sandbox)) == 3
+    # The verdict pass and the SARIF pass — nothing else runs.
+    assert len(_argv_log(sandbox)) == 2
+
+
+def test_wrapper_writes_no_json_report(sandbox: Path) -> None:
+    """The dead JSON pass is gone: `reports/trivy-iac.json` is published by
+    no adapter, read by no consumer, audited by no promotion — the gate
+    writes no such file at all."""
+    result = _run_wrapper(sandbox)
+    assert result.returncode == 0, result.stderr
+    assert not (sandbox / "reports" / "trivy-iac.json").exists()
 
 
 def test_local_entry_chains_preparation_tool_and_verdict(sandbox: Path) -> None:

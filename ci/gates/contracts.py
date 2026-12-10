@@ -6,8 +6,10 @@ secrets. The writer validates before it writes and fails closed, naming the
 offending key.
 """
 
+import os
 import re
-from collections.abc import Mapping
+import sys
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 # Contract keys become job variables: dotenv variable naming only.
@@ -22,6 +24,11 @@ _SHA_PATTERN = re.compile(r"[0-9a-f]{7,64}")
 
 # A bare sha256 digest, as the build handoff records it.
 _SHA256_VALUE = re.compile(r"sha256:[0-9a-f]{64}")
+
+# The grype-db prefetch's published contract (design D2 of the degrease
+# change): the verified-fact attestation the consuming preparations validate
+# instead of the database bytes. Single-line KEY=VALUE data, never secret.
+GRYPE_DB_CONTRACT = Path("reports/grype-db-ok.env")
 
 # Severity vocabularies. The trivy-style set is what a blocking threshold
 # written for the configuration scan may name; the grype set is narrower —
@@ -146,6 +153,73 @@ def require_blocking_severities(
                 f" (known severities: {', '.join(known)})"
             )
     return tokens
+
+
+def require_vex_file(env: Mapping[str, str]) -> str:
+    """The committed OpenVEX statements' path, validated fail-closed.
+
+    One authority for the three identical checks the sca, vex and sign
+    preparations carried (design D4 of the degrease change). Raises
+    ContractError naming VEX_FILE when the variable is missing or the file
+    is not a readable regular file.
+    """
+    vex = env.get("VEX_FILE", "")
+    if not vex:
+        raise ContractError(
+            "VEX_FILE is not set (the job sets it to the committed statements)"
+        )
+    if not Path(vex).is_file() or not os.access(vex, os.R_OK):
+        raise ContractError(f"VEX_FILE '{vex}' does not exist or is unreadable")
+    return vex
+
+
+def require_grype_db_contract(repo_root: Path) -> None:
+    """Require the grype-db prefetch's published contract to attest success.
+
+    One authority for the database check both consuming preparations shared
+    (design D2): the contract is single-line ``KEY=VALUE`` data carrying
+    exactly ``GRYPE_DB_OK=true``, written by the same prefetch job that
+    verified the database. Raises ContractError naming the contract when it
+    is missing, unreadable, or does not attest exactly that fact — the
+    preparation never restores or downloads the database bytes itself; the
+    execution job consumes them and still fails closed on a missing one.
+    """
+    path = repo_root / GRYPE_DB_CONTRACT
+    if not path.is_file() or not os.access(path, os.R_OK):
+        raise ContractError(
+            f"missing or unreadable grype-db contract '{path}'"
+            " (the grype-db job publishes reports/grype-db-ok.env)"
+        )
+    lines = [
+        line.strip()
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    if lines != ["GRYPE_DB_OK=true"]:
+        raise ContractError(
+            f"malformed grype-db contract '{path}'"
+            " (expected single-line GRYPE_DB_OK=true)"
+        )
+
+
+def run_preparation(label: str, prepare: Callable[..., dict[str, str]]) -> int:
+    """The shared CI preparation entry (design D4 of the degrease change).
+
+    One owner of the CLI shape every copied ``main()`` block repeated: the
+    repository root, the injected environment, the module's contract path
+    under ``reports/``, and the fail-closed mapping — a ContractError is
+    printed as ``<label>: <error>`` to stderr and exits 1. ``prepare`` is
+    the module's ``prepare`` (or a mode-dispatching wrapper, as
+    ``gates.supply_chain`` composes); its keyword arguments are the
+    preparation's own.
+    """
+    repo_root = Path(__file__).resolve().parents[2]
+    try:
+        prepare(repo_root, dict(os.environ), repo_root / "reports" / f"{label}.env")
+    except ContractError as error:
+        print(f"{label}: {error}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def lowest_blocking(tokens: list[str]) -> str:

@@ -1,21 +1,14 @@
-# Keep the build context minimal: only package.json, pnpm-lock.yaml,
-# pnpm-workspace.yaml, tsconfig*.json, src/ and migrations/ are used.
-.git
-.env*
-.npmrc
-.nvmrc
-biome.json
-ci
-coverage
-dist
-node_modules
-openspec
-opencode.jsonc
-reports
-test
-*.log
-*.md
-*.db
-*.db-journal
-*.db-wal
-*.db-shm
+# Minimal build context by construction (design D5 of the degrease
+# change): the whitelist of the seven entries the Dockerfile copies.
+# Everything else — including every future root file — is excluded by
+# default, which is the security-friendly direction. A later build step
+# needing a new input fails the build immediately and visibly (the COPY
+# names the path); extend this list with the reviewed entry then.
+*
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!tsconfig.json
+!tsconfig.build.json
+!src
+!migrations

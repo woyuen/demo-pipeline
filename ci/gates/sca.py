@@ -2,11 +2,11 @@
 compute the Grype argv, and write the contract dotenv consumed by the
 ci/run-sca.sh wrapper.
 
-Fails closed, naming what is missing, before any tool runs: the prefetched
-grype-db (validated like the matcher preparation does), the committed VEX
-input and the blocking severities. Every policy default (the blocking
-severities, the excluded directories) is computed here — the wrapper holds
-none.
+Fails closed, naming what is missing, before any tool runs: the grype-db
+prefetch's published contract (the verified-database attestation, validated
+instead of the database bytes), the committed VEX input and the blocking
+severities. Every policy default (the blocking severities, the excluded
+directories) is computed here — the wrapper holds none.
 
 The scan target is the repository source in the clean checkout (measured on
 the pinned Grype 0.122.1, recorded in the run-sca.sh header): one invocation
@@ -16,8 +16,6 @@ adds it through SYFT_SELECT_CATALOGERS (an environment value, not an argv
 flag — grype has no cataloger flag of its own).
 """
 
-import os
-import sys
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -26,6 +24,9 @@ from gates.contracts import (
     ContractError,
     lowest_blocking,
     require_blocking_severities,
+    require_grype_db_contract,
+    require_vex_file,
+    run_preparation,
     write_contract,
 )
 
@@ -57,15 +58,17 @@ _EXCLUDED_DIRS = (
 
 
 def _require_database(env: Mapping[str, str]) -> str:
+    """Require the prefetch job's variable to be set.
+
+    The prefetched database's verified fact travels as the dotenv contract
+    the grype-db job publishes (design D2); `prepare` validates the contract
+    — one shared authority, `gates.contracts.require_grype_db_contract` —
+    and never restores or downloads the database bytes; the execution job
+    consumes them and still fails closed on a missing one.
+    """
     cache_dir = env.get("GRYPE_DB_CACHE_DIR", "")
     if not cache_dir:
         raise ContractError("GRYPE_DB_CACHE_DIR is not set (the grype-db job sets it)")
-    path = Path(cache_dir)
-    if not path.is_dir() or not any(path.iterdir()):
-        raise ContractError(
-            f"no prefetched vulnerability database in '{cache_dir}'"
-            " (grype-db must prefetch it first)"
-        )
     return cache_dir
 
 
@@ -76,12 +79,10 @@ def _blocking_severity(env: Mapping[str, str]) -> str:
 
 
 def _vex_file(env: Mapping[str, str]) -> str:
-    vex = env.get("VEX_FILE", "")
-    if not vex:
-        raise ContractError("VEX_FILE is not set (the job sets it to the committed statements)")
-    if not Path(vex).is_file() or not os.access(vex, os.R_OK):
-        raise ContractError(f"VEX_FILE '{vex}' does not exist or is unreadable")
-    return vex
+    """The committed OpenVEX statements, validated by the shared helper
+    (`gates.contracts.require_vex_file` — one authority, design D4 of the
+    degrease change)."""
+    return require_vex_file(env)
 
 
 def prepare(
@@ -89,12 +90,14 @@ def prepare(
 ) -> dict[str, str]:
     """Validate the SCA inputs and write the contract; return its values.
 
-    Raises ContractError naming the offending input when the prefetched
-    database is absent, the configured VEX_FILE is missing or unreadable, or
-    the blocking severity list carries a severity the grype gate cannot
-    apply.
+    Raises ContractError naming the offending input when the prefetch job's
+    variables are missing, its published contract is missing or malformed
+    (it must attest the verified database), the configured VEX_FILE is
+    missing or unreadable, or the blocking severity list carries a severity
+    the grype gate cannot apply.
     """
     _require_database(env)
+    require_grype_db_contract(repo_root)
     severity = _blocking_severity(env)
     vex = _vex_file(env)
     excludes = " ".join(f"--exclude ./{directory}/**" for directory in _EXCLUDED_DIRS)
@@ -120,13 +123,7 @@ def prepare(
 
 def main() -> int:
     """The CI preparation entry: validate and write reports/sca.env."""
-    repo_root = Path(__file__).resolve().parents[2]
-    try:
-        prepare(repo_root, dict(os.environ), repo_root / "reports" / "sca.env")
-    except ContractError as error:
-        print(f"sca: {error}", file=sys.stderr)
-        return 1
-    return 0
+    return run_preparation("sca", prepare)
 
 
 if __name__ == "__main__":

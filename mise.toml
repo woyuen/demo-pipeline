@@ -14,10 +14,9 @@ python = "3.13"
 # for image findings (the deferred supply-chain stage will attest them in CI).
 # The aqua backend verifies the release checksums.
 "aqua:openvex/vexctl" = "0.4.4"
-# Local pipeline emulators (design D2 of the local-emulation change): the
-# aqua backend verifies the release checksums; both ship release binaries,
+# Local pipeline emulator (design D2 of the local-emulation change): the
+# aqua backend verifies the release checksums; it ships release binaries,
 # so no pipx-style version-only exception applies.
-"aqua:nektos/act" = "0.2.99"
 "aqua:firecow/gitlab-ci-local" = "4.77.1"
 # gitlab-ci-local syncs the tracked files into its isolated build
 # directories with rsync (measured on the first local run: the emulator
