@@ -1,0 +1,38 @@
+# Tasks
+
+## 1. Layout guard (red first)
+
+- [ ] 1.1 Write the layout guard test module over fixture trees: a conforming fixture (the three homes populated, no provider mechanism under `ci/common/`) passes, and deliberately bad fixtures — a provider-coupled script under `ci/common/` (a `$GITHUB_ENV` writer, a `gh` call), a GitLab module left under `ci/templates/`, a missing home — fail naming the offender. Verify with `pnpm test:py`: the fixture-based tests pass while the real-tree assertions do not exist yet.
+- [ ] 1.2 Add the real-tree assertions to the guard (the committed tree must conform to the three-role layout). Verify with `pnpm test:py`: the suite fails red against the current flat `ci/` tree, naming the nonconforming paths — the red state this change then greens.
+
+## 2. The provider-agnostic core under ci/common
+
+- [ ] 2.1 Move the tools family — `lib.sh`, the seven `install-*.sh`, `tool-images.env`, `tool-versions.list` — to `ci/common/tools/`, fix `lib.sh`'s repository-root depth, update its in-place consumers (the sourcing lines of the wrappers that source it, the digest guard's pinned-file constant, the local emulation entry's pinned-file path), and the tests' path constants; the files' contents stay byte-identical. Verify with `pnpm lint:py && pnpm test:py` green.
+- [ ] 2.2 Move the wrappers family — the twelve `run-*.sh`, `lint-py.sh`, `test-py.sh`, `py-tool.sh`, `baseline-commit.sh`, `grype-db.sh` — to `ci/common/wrappers/`, fix the root-depth computations (`py-tool.sh`, `baseline-commit.sh`), and update every reference in the same slice: both adapters' YAML command prefixes, the hooks' baseline path, `package.json` (`lint:py`, `test:py`), and the tests' path constants. Verify with `pnpm lint && pnpm lint:py && pnpm typecheck && pnpm test:py` green.
+- [ ] 2.3 Move the gates package to `ci/common/gates/` (import name unchanged), change `PYTHONPATH=ci` to `PYTHONPATH=ci/common` in both adapters' YAML and the lefthook local gate entry, and update the tests' interpreter constants. Verify with `pnpm lint:py && pnpm test:py` green.
+- [ ] 2.4 Move the Semgrep family — `pipeline-images.yml`, `semgrep-rules.sh`, `semgrep-rules.list` — to `ci/common/semgrep/`, update the SAST gate's rules-configuration constants, the adapters' job references to the builder script, and the tests' constants. Verify with `pnpm lint:py && pnpm test:py` green.
+- [ ] 2.5 Move `transient-artifacts.list` to `ci/common/` (the shared classification), updating the wiring suites' classification path and the prune script's list path in place. Verify with `pnpm test:py` green, including the classification conformance tests.
+
+## 3. The GitLab adapter home under ci/gitlab
+
+- [ ] 3.1 Move the four job modules from `ci/templates/` to `ci/gitlab/` (flattened) and `local-gitlab.sh` to `ci/gitlab/` with its root-depth fix, then update the root `.gitlab-ci.yml` includes, the lefthook `gitlab-ci-schema` glob (`ci/gitlab/*.yml`), `package.json`'s `ci:local`, and the tests' constants (the GitLab wiring suite, the local emulation tests). Verify with `pnpm lint:py && pnpm test:py` green.
+
+## 4. The GitHub adapter plumbing under .github/scripts
+
+- [ ] 4.1 Move `load-contract.sh` and `run-prune-transients.sh` to `.github/scripts/`, update the three workflows' step commands and the prune job's `TRANSIENT_ARTIFACTS_LIST`, and update the tests' constants (the loader tests, the prune tests, the GitHub wiring suite's command entries). Verify with `pnpm lint:py && pnpm test:py` green, including the GitHub wiring parity suite.
+
+## 5. Documentation and the guard's green state
+
+- [ ] 5.1 Update the README's pipeline and layout documentation and the AGENTS.md rule language to the new homes (the shell-survivors rule's locations, the documented exception's gate paths). Verify by a repository grep: no stale `ci/templates`, `ci/run-`, `ci/install-`, `PYTHONPATH=ci ` reference remains outside `openspec/`.
+- [ ] 5.2 The layout guard's real-tree assertions pass over the reorganized tree. Verify with `pnpm test:py` green end to end — the red of task 1.2 is closed.
+
+## 6. Integration verification
+
+- [ ] 6.1 Run the full local emulation over the reorganized adapter. Verify with `pnpm ci:local` exiting 0 — the needs graph, contract transport, and unchanged wrappers proven on the moved files.
+- [ ] 6.2 Run the whole command surface on the final tree. Verify with `pnpm lint && pnpm lint:py && pnpm typecheck && pnpm test && pnpm test:py && pnpm build` all green.
+
+## Workflow follow-up
+
+- The next real platform runs (GitLab and GitHub) prove the reorganized adapters end to end; record their outcome before archiving.
+- Archive the change only after both platform runs are green on the moved layout.
+- The follow-up change `harden-pipeline-isolation` builds on this layout and cites its paths.
