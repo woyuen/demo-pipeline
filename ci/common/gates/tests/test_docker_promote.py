@@ -381,6 +381,15 @@ def test_wrapper_publishes_the_key_artifact_before_the_copy(
     assert f"--subject {IMAGE_PATH}@{DIGEST}" in put, put
     assert "--file reports/cosign.pub" in put, put
     assert f"--artifact-type {KEY_TYPE}" in put, put
+    # The layer's media type is a registry-allowlisted standard type:
+    # measured 2026-12-10, the GitLab Container Registry validates every
+    # media type in a manifest against its list and rejected the custom
+    # artifact type carried on the layer (MANIFEST_INVALID, unknown media
+    # type) — while the manifest's artifactType field (the same custom
+    # value, proven by the CBOM attestation's custom URI type passing) is
+    # not the blocker. The key's identity stays the artifact type; the
+    # layer's label is transport.
+    assert "--file-media-type application/vnd.oci.image.layer.v1.tar+gzip" in put, put
     get_lines = [line for line in lines if line.startswith("artifact get ")]
     assert len(get_lines) == 1, lines
     get = get_lines[0]

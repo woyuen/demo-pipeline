@@ -137,9 +137,19 @@ fi
 #     layer content to standard output.
 # The subject linkage is the durable proof of identity: the key artifact
 # attaches to the digest the scan consumed, not to a mutable tag.
+# The layer's media type is a registry-allowlisted standard type (measured
+# 2026-12-10: the GitLab Container Registry validates every media type in a
+# manifest against its list and rejected the custom artifact type carried
+# on the layer — MANIFEST_INVALID, unknown media type — while the
+# manifest's artifactType field is not the blocker: the CBOM attestation's
+# custom URI type passed the same registry). The key's identity stays the
+# artifact type; the layer's label is transport — the fetched-back bytes
+# are the key, byte for byte, whatever the label.
 KEY_ARTIFACT_TYPE="application/vnd.demo-pipeline.cosign.pub"
+KEY_LAYER_MEDIA_TYPE="application/vnd.oci.image.layer.v1.tar+gzip"
 if ! regctl artifact put \
   --artifact-type "$KEY_ARTIFACT_TYPE" \
+  --file-media-type "$KEY_LAYER_MEDIA_TYPE" \
   --file reports/cosign.pub \
   --subject "$staged"; then
   echo "promote: pushing the verification key (reports/cosign.pub, subject $staged) failed" >&2
