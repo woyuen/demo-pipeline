@@ -153,6 +153,25 @@ def test_the_wrapper_audits_every_report_the_test_list_holds(sandbox: Path) -> N
         assert report in wrapper, report
 
 
+def test_wrapper_disables_tls_when_the_local_entry_declares_it(sandbox: Path) -> None:
+    """The local emulation's loopback registry is plain HTTP (the buildah
+    insecure-registries conf's regctl twin, the local-emulation change's
+    measured facts): the local entry passes CI_REGISTRY_TLS_DISABLED=true
+    and the wrapper configures the endpoint before the login. The platform
+    never sets the variable — its registries are HTTPS and stay default."""
+    result = _run_wrapper(sandbox, CI_REGISTRY_TLS_DISABLED="true")
+    assert result.returncode == 0, result.stderr
+    assert f"registry set {REGISTRY} --tls disabled" in _argv_log(sandbox)[0], _argv_log(sandbox)
+
+
+def test_wrapper_leaves_tls_default_without_the_declaration(sandbox: Path) -> None:
+    """The platform shape: no TLS variable, no registry-set call — the
+    wrapper's regctl behavior is exactly what the pipeline always ran."""
+    result = _run_wrapper(sandbox)
+    assert result.returncode == 0, result.stderr
+    assert not any("registry set" in line for line in _argv_log(sandbox)), _argv_log(sandbox)
+
+
 @pytest.mark.parametrize("report", EVIDENCE_REPORTS)
 def test_wrapper_audits_the_evidence_set_before_any_copy(
     sandbox: Path, report: str

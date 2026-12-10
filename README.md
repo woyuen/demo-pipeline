@@ -1161,6 +1161,14 @@ pinned images as committed):
   two consuming preparations read fail-closed, and without the paths
   entry the emulated `sca-prepare` and `supply-chain-vex-prepare` named
   the missing contract.
+- The promotion tool refuses a plain-HTTP registry (measured 2026-12-10:
+  regctl pings over HTTPS and dies with "server gave HTTP response to
+  HTTPS client") — the buildah insecure-registries conf's regctl twin.
+  The local entry passes `CI_REGISTRY_TLS_DISABLED=true` and the wrapper
+  configures the endpoint before its login; the platform sets no such
+  variable, so the platform's HTTPS registries keep the default
+  transport. The credentials still land only in the job's ephemeral
+  regctl configuration.
 
 gitlab-ci-local's own output, verbatim and expected (not silenced): it warns
 about overriding the predefined variables `CI_REGISTRY,CI_REGISTRY_IMAGE`

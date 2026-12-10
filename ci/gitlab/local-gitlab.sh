@@ -106,5 +106,6 @@ gitlab-ci-local \
   --variable "CI_REGISTRY_IMAGE=127.0.0.1:5000/$REPO_NAME" \
   --variable "CI_REGISTRY_USER=$LOCAL_REGISTRY_USER" \
   --variable "CI_REGISTRY_PASSWORD=$LOCAL_REGISTRY_PASSWORD" \
+  --variable "CI_REGISTRY_TLS_DISABLED=true" \
   "$@" || rc=$?
 exit "$rc"

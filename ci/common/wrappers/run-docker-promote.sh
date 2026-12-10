@@ -97,8 +97,21 @@ trap 'rm -rf "$tmp"' EXIT
 # Authenticate with the ephemeral per-job credentials: the password reaches
 # regctl on standard input and lands only in this job's local regctl
 # configuration (the ephemeral temp directory, removed on exit).
+# The TLS mode of the endpoint is the local emulation's declared
+# accommodation (the buildah insecure-registries conf's regctl twin,
+# measured 2026-12-10: regctl refuses a plain-HTTP loopback registry with
+# "server gave HTTP response to HTTPS client"): the local entry passes
+# CI_REGISTRY_TLS_DISABLED=true and the wrapper configures the endpoint
+# before the login. The platform sets no such variable — its registries
+# are HTTPS and keep regctl's default transport.
 REGCTL_CONFIG="$tmp/regctl.json"
 export REGCTL_CONFIG
+if [ "${CI_REGISTRY_TLS_DISABLED:-false}" = "true" ]; then
+  if ! regctl registry set "$CI_REGISTRY" --tls disabled; then
+    echo "promote: configuring the plaintext registry '$CI_REGISTRY' failed" >&2
+    exit 1
+  fi
+fi
 if ! printf '%s' "$CI_REGISTRY_PASSWORD" | regctl registry login "$CI_REGISTRY" --user "$CI_REGISTRY_USER" --pass-stdin; then
   echo "promote: registry authentication failed for '$CI_REGISTRY'" >&2
   exit 1
