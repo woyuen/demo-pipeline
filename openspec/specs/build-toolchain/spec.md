@@ -226,26 +226,28 @@ as local binaries pinned through mise (`mise.toml`) with a version and, where
 the installation backend supports it, a digest. The same scanners run in CI as
 digest-pinned container images declared in the single repository file
 `ci/common/tools/tool-images.env`. Every CI tool image SHALL be pinned there as
-tag plus sha256 digest. The SBOM, VEX and signing tools are not images: their
-release versions SHALL be pinned in the single repository file
-`ci/common/tools/tool-versions.list` and installed at job start from
-checksum-verified releases onto the pinned base image. The promotion tool is not
-an image either: regctl's release version and the committed sha256 digest of
-its release asset SHALL be pinned in the same file and installed at job start
-by `ci/common/tools/install-regctl.sh` — the release publishes no checksums
-sidecar, so the integrity pin is the committed digest, verified in-repo and
-never fetched at runtime. The installers MAY take a release tarball from the
-pipeline's project cache (keyed by the tool version) to avoid re-downloading
-it, but SHALL verify the tarball against its fresh checksums file or the
-committed digest before use: a missing or failing verification, or a mismatch
-against a cached tarball, SHALL fail closed exactly as a failed download does,
-naming the tool. The Python gate jobs SHALL run in a digest-pinned Python image
+tag plus sha256 digest. The tools that are not images — Grype, Syft, Cosign,
+cdxgen, cyclonedx-cli, and regctl — SHALL have their release version and the
+committed sha256 digest of their release asset pinned in the single repository
+file `ci/common/tools/tool-versions.list`, and the installers SHALL install
+them at job start only after verifying the asset bytes against the committed
+digest, in-repo, never against a checksum fetched at runtime: a release's
+published checksums travel over the same channel as the asset and prove
+nothing about a compromised origin. The installers MAY take a release tarball
+from the pipeline's project cache (keyed by the tool version) to avoid
+re-downloading it, but SHALL verify the tarball against the committed digest
+before use: a missing or failing verification, or a mismatch against a cached
+tarball, SHALL fail closed exactly as a failed download does, naming the tool.
+The Python gate jobs SHALL run in a digest-pinned Python image
 (`PYTHON_IMAGE`) declared in the same file; the local interpreter is pinned
 through mise and the project virtualenv holds only the pinned dev tooling. No
 image digest literal may appear in a script, hook definition or package
-script; the Semgrep rules digest lives only in the Semgrep rules configuration,
-whose recorded digest is the only revision mechanism — a rules configuration
-without a recorded digest fails the preparation instead of resolving one.
+script. The Semgrep rules configuration is the only source of the rule set's
+identity: its recorded revision sha is the only revision mechanism — a
+configuration without one fails the preparation instead of resolving one —
+and its recorded tarball digest is the byte-level pin the rule-set builder
+SHALL compare the fetched tarball against, failing closed and naming the pin
+when the entry is missing or the fetched bytes differ.
 
 #### Scenario: Single source of image identity
 - **WHEN** CI runs a scanner
@@ -273,19 +275,27 @@ without a recorded digest fails the preparation instead of resolving one.
 
 #### Scenario: SBOM, signing and promotion tools are pinned
 - **WHEN** the pinned version file is inspected
-- **THEN** it contains `SYFT_VERSION`, `GRYPE_VERSION`, `COSIGN_VERSION`, and `REGCTL_VERSION` with `REGCTL_SHA256`, the supply-chain jobs install their tools at job start from those releases (the checksum-verified ones against each release's published checksums file, regctl against the committed asset digest), on the pinned base image
+- **THEN** it contains `SYFT_VERSION` with `SYFT_SHA256`, `GRYPE_VERSION` with `GRYPE_SHA256`, `COSIGN_VERSION` with `COSIGN_SHA256`, `CDXGEN_CBOM_VERSION` with `CDXGEN_CBOM_SHA256`, `CYCLONEDX_CLI_VERSION` with `CYCLONEDX_CLI_SHA256`, and `REGCTL_VERSION` with `REGCTL_SHA256`, and the supply-chain jobs install their tools at job start from those releases against the committed asset digests, on the pinned base image
+
+#### Scenario: The scanner release assets are verified before use
+- **WHEN** an installer finds a Grype, Syft, Cosign, or cdxgen release asset in the project cache or downloads it
+- **THEN** it verifies the asset bytes against the committed digest in the pinned version file before anything is installed, and a missing asset, a failed verification, or a mismatch exits non-zero naming the tool and installs nothing
 
 #### Scenario: The regctl release asset is verified before use
 - **WHEN** `ci/common/tools/install-regctl.sh` finds the release asset in the project cache or downloads it
 - **THEN** it verifies the asset against the committed `REGCTL_SHA256` digest before anything is installed, and a missing asset, a failed verification or a mismatch exits non-zero naming the tool and installs nothing
 
 #### Scenario: A cached tarball is verified before use
-- **WHEN** an installer finds a release tarball in the project cache and fetches the release's published checksums file
-- **THEN** it verifies the cached tarball against that fresh checksums file and installs only when the checksum matches; a mismatch or a failed checksum fetch fails closed, naming the tool, exactly as a failed download would
+- **WHEN** an installer finds a release tarball in the project cache
+- **THEN** it verifies the cached tarball against the committed asset digest and installs only when the digest matches; a mismatch fails closed, naming the tool, exactly as a failed download would
 
 #### Scenario: A tampered cached tarball is rejected
-- **WHEN** the cached tarball of a tool does not match the release's freshly fetched checksums file
+- **WHEN** the cached tarball of a tool does not match the committed asset digest
 - **THEN** the installer exits non-zero, names the tool, and installs nothing
+
+#### Scenario: The rules tarball is verified against its committed digest
+- **WHEN** the rule-set builder fetches the rules tarball of the pinned revision
+- **THEN** it compares the fetched bytes' sha256 against the tarball digest recorded in the rules configuration, and a missing digest entry, a failed fetch, or a mismatch fails closed naming the pin, with no rules extracted and no cache entry stamped
 
 #### Scenario: Python image is pinned
 - **WHEN** the pinned image file is inspected
@@ -567,20 +577,33 @@ the secret scan, build, tests, the gate-logic test job, static analysis,
 dependency scan, configuration scan, image build with staging push, the
 supply-chain step (catalogue, matcher with the image verdict, signing), image
 promotion, and the Grype vulnerability-database prefetch (see the per-gate
-requirements for their commands and images). Every tool-executing gate SHALL be
-preceded by a contract-preparation job whose failure fails the pipeline and
-prevents the tool job from running. Only the diff-scoped gates' preparation
-jobs receive `BASELINE_COMMIT`, declared by the provider adapter; their tool
-jobs receive the computed scan arguments through their contracts. A real job
-SHALL fail the pipeline when its check fails.
+requirements for their commands and images). The lint job SHALL also run the
+type check over the whole compilation universe — the sources, the tests, and
+the test configuration — through `pnpm typecheck`: the production build
+compiles the sources only, and the test runner transforms without
+type-checking, so the lint job is the pipeline's only type-check of the tests.
+Every tool-executing gate
+SHALL be preceded by a contract-preparation job whose failure fails the
+pipeline and prevents the tool job from running. Only the diff-scoped gates'
+preparation jobs receive `BASELINE_COMMIT`, declared by the provider adapter;
+their tool jobs receive the computed scan arguments through their contracts. A
+real job SHALL fail the pipeline when its check fails.
 
 #### Scenario: Clean pipeline passes
-- **WHEN** every real job runs on a change with no lint, test, secret, analysis, dependency, or configuration finding
+- **WHEN** every real job runs on a change with no lint, type, test, secret, analysis, dependency, or configuration finding
 - **THEN** each job exits 0 and the pipeline succeeds
 
 #### Scenario: Lint failure blocks
 - **WHEN** `pnpm lint` fails
 - **THEN** the lint job fails and the pipeline fails
+
+#### Scenario: Type error blocks
+- **WHEN** a type error exists in the sources, the test sources, or the test configuration
+- **THEN** the lint job exits non-zero and the pipeline fails
+
+#### Scenario: The type-check covers the whole compilation universe
+- **WHEN** the lint job runs its type check
+- **THEN** it compiles the sources, the tests, and the test configuration through the single `pnpm typecheck` command surface, and no other pipeline job type-checks the tests
 
 #### Scenario: Test failure blocks
 - **WHEN** `pnpm test` fails
