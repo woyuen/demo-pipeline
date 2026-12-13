@@ -1,9 +1,12 @@
 #!/bin/sh
-# Install cdxgen's CBOM alias into this job from its checksum-verified
-# GitHub release (design D2, D3): the release asset is a standalone (musl)
-# binary verified against the release's published `.sha256` sidecar —
-# fetched fresh on every run, never cached — before anything is installed
-# into $INSTALL_DIR. The version comes from ci/common/tools/tool-versions.list; the
+# Install cdxgen's CBOM alias into this job from its committed-digest-
+# verified GitHub release (design D2; the close-audit-findings change):
+# the release asset is a standalone (musl) binary verified in-repo against
+# the committed sha256 digest of the asset in
+# ci/common/tools/tool-versions.list — a release's published `.sha256` sidecar
+# travels over the same channel as the asset and proves nothing about a
+# compromised origin, so nothing is fetched to verify against. The version
+# and the digest come from ci/common/tools/tool-versions.list; the
 # download uses the busybox wget of the pinned Alpine base. Measured on
 # the first real run (2026-12-02): the binary is caxa-packaged — it embeds
 # a Node runtime that dynamically links the C++ runtime shared libraries
@@ -11,7 +14,7 @@
 # from the base's own package repository before anything is installed
 # (ensure_apk_packages in ci/common/tools/lib.sh, shared with
 # install-cyclonedx-cli.sh; no-op where no package manager exists, and the
-# checksum verification of the download stays fail-closed).
+# digest verification of the download stays fail-closed).
 set -eu
 
 cd "$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)"
@@ -19,6 +22,7 @@ cd "$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)"
 ensure_apk_packages "libstdc++ libgcc"
 
 version=$(tool_version CDXGEN_CBOM) || exit 1
+digest=$(tool_digest CDXGEN_CBOM) || exit 1
 arch=$(uname -m)
 case $arch in
   x86_64) arch=amd64 ;;
@@ -35,7 +39,7 @@ asset="cbom-linux-${arch}-musl"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-asset_path=$(cached_release_asset cbom "$base/$asset" "$base/$asset.sha256" "$tmp") || exit 1
+asset_path=$(committed_release_asset cbom "$base/$asset" "$digest" "$tmp") || exit 1
 
 # The C++ runtime libraries the binary dynamically link are staged beside
 # it — before the binary installs, so a failed staging installs nothing:

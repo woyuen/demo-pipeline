@@ -2,13 +2,18 @@
 # Stages group; scheduling is the explicit `needs:` every job declares (the
 # cheap gates start at pipeline start, needs: []).
 
-# Biome format verification plus lint, through the pinned command surface.
+# Biome format verification plus lint, and the type check over the whole
+# compilation universe (the sources, the tests and the test configuration —
+# `pnpm build` compiles the sources only and the test runner transforms
+# without type-checking; user decision 2026-12-13, the gate-logic job's
+# two-command precedent), through the pinned command surface.
 lint:
   extends: .node
   stage: check
   needs: []
   script:
     - pnpm lint
+    - pnpm typecheck
 
 # Secrets preparation (design D1): validates the gate's inputs (the
 # committed scan scope, the blocking flag, the baseline format) and computes

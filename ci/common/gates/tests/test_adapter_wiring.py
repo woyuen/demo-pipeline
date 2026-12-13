@@ -176,6 +176,19 @@ def _needs(job: dict) -> list[str]:
     return list(needs)
 
 
+# The lint job's command set (user decision 2026-12-13, the gate-logic
+# job's two-command precedent): the whole compilation universe — the
+# sources, the tests and the test configuration, which `pnpm build` does
+# not compile and the test runner's transform never type-checks — is
+# enforced by CI, not only by the locally bypassable hooks.
+_LINT_COMMANDS = ["pnpm lint", "pnpm typecheck"]
+
+
+def test_the_lint_job_runs_the_type_check_beside_the_lint() -> None:
+    jobs = _adapter()[1]
+    assert jobs["lint"]["script"] == _LINT_COMMANDS, jobs["lint"]["script"]
+
+
 def test_every_job_declares_explicit_needs() -> None:
     _, jobs = _adapter()
     undeclared = sorted(name for name, job in jobs.items() if "needs" not in job)

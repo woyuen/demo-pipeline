@@ -1,17 +1,21 @@
 #!/bin/sh
-# Install Cosign into this job from its checksum-verified GitHub release
-# (design D8, D3): the release ships a bare binary, taken from the project
-# cache when the job restored it, or downloaded, and verified against the
-# release's published checksums file — fetched fresh on every run, never
-# cached — before anything is installed into $INSTALL_DIR. The version comes
-# from ci/common/tools/tool-versions.list; the download uses the busybox wget of the
-# pinned Alpine base, so no package is installed at runtime.
+# Install Cosign into this job from its committed-digest-verified GitHub
+# release (design D8; the close-audit-findings change): the release ships a
+# bare binary, taken from the project cache when the job restored it, or
+# downloaded, and verified in-repo against the committed sha256 digest of
+# the asset in ci/common/tools/tool-versions.list — a release's published
+# checksums travel over the same channel as the asset and prove nothing
+# about a compromised origin, so nothing is fetched to verify against.
+# The version and the digest come from ci/common/tools/tool-versions.list; the
+# download uses the busybox wget of the pinned Alpine base, so no package
+# is installed at runtime.
 set -eu
 
 cd "$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)"
 . ./ci/common/tools/lib.sh
 
 version=$(tool_version COSIGN) || exit 1
+digest=$(tool_digest COSIGN) || exit 1
 arch=$(uname -m)
 case $arch in
   x86_64) arch=amd64 ;;
@@ -28,7 +32,7 @@ asset="cosign-linux-${arch}"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-asset_path=$(cached_release_asset cosign "$base/$asset" "$base/cosign_checksums.txt" "$tmp") || exit 1
+asset_path=$(committed_release_asset cosign "$base/$asset" "$digest" "$tmp") || exit 1
 
 mkdir -p "$install_dir"
 cp "$asset_path" "$install_dir/cosign"

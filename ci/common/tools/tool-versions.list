@@ -1,16 +1,29 @@
-# Single source of the supply-chain tool release versions (design D8): the
-# Syft, Grype and Cosign binaries are installed at job start by ci/common/tools/install-*.sh
-# from their GitHub releases, verified against each release's published
-# checksums file. The versions are consumed only by those scripts; updating a
-# version is an explicit, reviewable change that re-runs every gate it feeds
-# (README, "Refreshing a pinned image digest").
+# Single source of the supply-chain tool release versions (design D8) and
+# of their release assets' committed sha256 digests: the Syft, Grype,
+# Cosign, cdxgen, cyclonedx-cli and regctl binaries are installed at job
+# start by ci/common/tools/install-*.sh from their GitHub releases, each
+# asset verified in-repo against the committed digest recorded here — never
+# against a checksum fetched at runtime (a release's published checksums
+# travel over the same channel as the asset and prove nothing about a
+# compromised origin). Bump a version and its digest together: resolve the
+# release's published checksums file out of band at review time (or the
+# asset's .sha256 sidecar for CDXGEN_CBOM), extract the matching asset's
+# sha256, and commit it beside the version — an explicit, reviewable change
+# that re-runs every gate it feeds (README, "Refreshing a pinned image
+# digest"). The versions are consumed only by those scripts.
 SYFT_VERSION=1.57.2
+SYFT_SHA256=sha256:ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b
 GRYPE_VERSION=0.122.1
+GRYPE_SHA256=sha256:f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538
 COSIGN_VERSION=2.6.5
+COSIGN_SHA256=sha256:c3b4f5410e608af03a5eb0aaac84a4313d8da131248e08ff1759ac70c79d1644
 # CDXGEN_CBOM_VERSION is cdxgen's CBOM alias (design D2): the standalone
-# musl binary ci/common/tools/install-cbom.sh installs, verified against the release's
-# published `.sha256` sidecar.
+# musl binary ci/common/tools/install-cbom.sh installs, verified against
+# the committed digest of the `cbom-linux-amd64-musl` asset below (the
+# release ships it beside a `.sha256` sidecar; the sidecar was the
+# out-of-band resolution source, not a runtime fetch).
 CDXGEN_CBOM_VERSION=13.9.0
+CDXGEN_CBOM_SHA256=sha256:54bcd76a58798641ae87063ac41653a2545a5d3b42a680c434363da3a50d81bf
 # CYCLONEDX_CLI_VERSION is cyclonedx-cli (design D2): the standalone
 # self-contained musl binary ci/common/tools/install-cyclonedx-cli.sh installs as
 # `cyclonedx`. The release publishes no checksums sidecar, so the integrity

@@ -101,8 +101,10 @@ The scanners are local binaries pinned through `mise.toml` (`semgrep`,
 `kingfisher`, `check-jsonschema`) — run `mise install` after
 cloning. The secret scanner makes no
 outbound call (live validation disabled); the Semgrep rules are downloaded
-once from the official semgrep-rules repository at the digest recorded in
-`ci/common/semgrep/semgrep-rules.list` and cached in `ci/cache/semgrep-cache/` (shared with CI;
+once from the official semgrep-rules repository at the revision recorded in
+`ci/common/semgrep/semgrep-rules.list`, verified against the committed
+tarball digest the same file records (`SEMGREP_RULES_SHA256`), and cached in
+`ci/cache/semgrep-cache/` (shared with CI;
 the cache entry is keyed on the committed rules configuration). The rule
 set is built by the committed
 Python gate module (`ci/common/gates/semgrep_rules.py`, behind the thin
@@ -324,7 +326,7 @@ because every image is digest-pinned — a `tag@sha256` reference is immutable,
 so a cached copy can never be stale in a way that changes what runs (never do
 this behind floating tags). The expensive non-image state is already cached
 in-repo: the pnpm store, the release tarballs the installers fetch
-(version-keyed, checksum-verified at every run), and the Grype database
+(version-keyed, digest-verified at every run), and the Grype database
 (`grype-db` cache; the Trivy configuration scan needs no database).
 
 ```
@@ -438,7 +440,7 @@ within the run-to-run variance of the same pipeline.
   the committed `vex/openvex.json` and the shared blocking severities, and
   composes the matcher argv with the image blocking verdict embedded;
   `supply-chain-vex` runs `ci/common/wrappers/run-vex.sh` on the pinned Alpine base (Grype
-  installed at job start from its checksum-verified release): one invocation
+  installed at job start from its committed-digest-verified release): one invocation
   over `sbom:reports/sbom.syft.json` with the prefetched database (updates
   disabled — a gate never downloads a database), the committed OpenVEX and
   `--fail-on` from the shared threshold. The matcher pass carries **the
@@ -592,7 +594,7 @@ within the run-to-run variance of the same pipeline.
     formats. Grype requires the statements to carry `timestamp` fields.
   - The CBOM is the cryptographic bill of materials, in **four passes**:
     `cbom-repo` (cdxgen's `cbom` alias, installed at job start from its
-    checksum-verified release; the binary is caxa-packaged and its embedded
+    committed-digest-verified release; the binary is caxa-packaged and its embedded
     Node runtime links the C++ runtime libraries the Alpine base does not
     ship, so `install-cbom.sh` preinstalls `libstdc++` and `libgcc` from the
     base's own repository — measured on the first run, 2026-12-02)
@@ -633,7 +635,7 @@ within the run-to-run variance of the same pipeline.
     trivial pair (its wrapper guards the digest contract), and the VEX
     matcher and the signing preparations run on `PYTHON_IMAGE` (stdlib
     Python) before their executions (pinned alpine, tool installed at job
-    start from its checksum-verified release), chained with `needs:`:
+    start from its committed-digest-verified release), chained with `needs:`:
     the catalogue wrapper guards the digest contract and the registry
     variables →
     Syft catalogues the staged digest (both SBOM formats + the native
@@ -684,7 +686,7 @@ within the run-to-run variance of the same pipeline.
     registry; the bundles are the offline-verifiable evidence.
 - The supply-chain
   jobs run on the pinned Alpine base (`ALPINE_IMAGE`) and install their tool
-  at job start from a checksum-verified GitHub release: the Syft, Grype,
+  at job start from a committed-digest-verified GitHub release: the Syft, Grype,
   Cosign, cdxgen `cbom` and cyclonedx-cli versions live in
   `ci/common/tools/tool-versions.list` (`SYFT_VERSION`, `GRYPE_VERSION`, `COSIGN_VERSION`,
   `CDXGEN_CBOM_VERSION`, `CYCLONEDX_CLI_VERSION`) and are installed by
@@ -698,18 +700,18 @@ within the run-to-run variance of the same pipeline.
   release-pinned regctl binary (`REGCTL_VERSION` +
   `REGCTL_SHA256` in `ci/common/tools/tool-versions.list`, installed by
   `ci/common/tools/install-regctl.sh` into the same pinned Alpine base).
-  The release tarball is taken from the project cache when the job restored
-  it (one version-keyed cache entry per tool — a version bump changes the
-  key), but the release's published checksums file is fetched fresh on every
-  run — never cached — and the tarball is verified against it before use
-  (`cached_release_asset` in `ci/common/tools/lib.sh`): a failed checksum fetch, or a
-  mismatch against a cached tarball, fails closed naming the tool, exactly
-  as a failed download does. The cache only removes a re-download, never a
-  verification. The exception is cyclonedx-cli, which publishes no
-  checksums sidecar: `install-cyclonedx-cli.sh` verifies the download (and
-  the cached copy, identically) against the **committed** digest
-  `CYCLONEDX_CLI_SHA256` in `ci/common/tools/tool-versions.list` — reviewed in-repo with
-  the version bump, never fetched at runtime.
+  Every release-asset tool is pinned the same way — version **plus** the
+  committed sha256 digest of its release asset
+  (`SYFT_SHA256`, `GRYPE_SHA256`, `COSIGN_SHA256`, `CDXGEN_CBOM_SHA256`,
+  `CYCLONEDX_CLI_SHA256`, `REGCTL_SHA256`), verified in-repo by
+  `committed_release_asset` in `ci/common/tools/lib.sh` before anything is
+  installed. The release asset is taken from the project cache when the job
+  restored it (one version-keyed cache entry per tool — a version bump
+  changes the key), but the cached bytes are verified against the committed
+  digest exactly like a fresh download: a failed download or a mismatch
+  fails closed naming the tool, and a missing digest entry never downgrades
+  to anything fetched at runtime. The cache only removes a re-download,
+  never a verification.
 - `vexctl` (OpenVEX CLI, mise-pinned `aqua:openvex/vexctl` with release
   checksum verification) authors the statements of `vex/openvex.json` by
   hand. Each statement must carry a `timestamp` — the Grype matcher refuses
@@ -1482,7 +1484,7 @@ exclusions only: vulnerability exclusions remain the committed VEX
 statements. The trial:
 
 ```sh
-# the pinned Grype (checksum-verified install) and the prefetched database
+# the pinned Grype (committed-digest-verified install) and the prefetched database
 INSTALL_DIR="$PWD/reports/grype-trial" ci/common/tools/install-grype.sh
 GRYPE_DB_CACHE_DIR="$PWD/reports/grype-db" PATH="$PWD/reports/grype-trial:$PATH" \
   ci/common/wrappers/grype-db.sh
@@ -1543,24 +1545,26 @@ by the digest guard (`PYTHONPATH=ci/common python3 -m gates.check_digests`, the
    for that tool too.
    A supply-chain tool version bump is the same kind of reviewable change:
    bump the version in `ci/common/tools/tool-versions.list` (`SYFT_VERSION`,
-   `GRYPE_VERSION`, `COSIGN_VERSION` or `CDXGEN_CBOM_VERSION`; the
-   installers (`ci/common/tools/install-*.sh`) verify the downloaded artifact against
-   the release's published checksums file at job start — and for
-   cyclonedx-cli, `CYCLONEDX_CLI_VERSION` and `CYCLONEDX_CLI_SHA256`
-   **together**, since the committed digest is that release's integrity
-   pin). The cdxgen and cyclonedx-cli binaries need more of the runtime
+   `GRYPE_VERSION`, `COSIGN_VERSION`, `CDXGEN_CBOM_VERSION`,
+   `CYCLONEDX_CLI_VERSION` or `REGCTL_VERSION`) **and the matching
+   `*_SHA256` entry together** — a version bump is a digest bump. Resolve
+   the new digest out of band at review time: fetch the release's published
+   checksums file (for `CDXGEN_CBOM`, the asset's `.sha256` sidecar; for
+   `CYCLONEDX_CLI` and `REGCTL`, which publish none, hash the release asset
+   itself), extract the matching asset's sha256, and commit it beside the
+   version. After that, nothing fetches a checksum at runtime: every
+   installer (`ci/common/tools/install-*.sh`) verifies the downloaded
+   artifact — and the cached copy, identically — against the committed
+   digest in-repo before anything is installed, so a wrong or missing
+   recorded digest fails closed on the first install (verification, never
+   trust). The cdxgen and cyclonedx-cli binaries need more of the runtime
    than the Alpine base ships — the C++ runtime libraries (`libstdc++`,
    `libgcc`) and, for the .NET cyclonedx-cli, ICU (`icu-libs`) — and both
    installers preinstall them from the base's own repository at job start
    (`ensure_apk_packages` in `ci/common/tools/lib.sh`; measured on the first run,
    2026-12-02; no-op where no package manager exists, and the
-   checksum/digest verification stays fail-closed). regctl is the same
-   kind of bump with no sidecar: bump `REGCTL_VERSION` and `REGCTL_SHA256`
-   **together** (the committed sha256 digest of the `regctl-linux-amd64`
-   release asset — the release publishes no checksums file;
-   `install-regctl.sh` verifies the download and the cached copy against
-   it before anything is installed). The binary is static: no runtime
-   libraries to preinstall.
+   digest verification stays fail-closed). regctl's asset is a static Go
+   binary: no runtime libraries to preinstall.
 3. Re-run the gates it feeds: `PYTHONPATH=ci/common python3 -m gates.check_digests`,
    `pnpm lint`,
    `pnpm lint:py`, `pnpm typecheck`, `pnpm test`, `pnpm test:py`,
@@ -1590,10 +1594,11 @@ by the digest guard (`PYTHONPATH=ci/common python3 -m gates.check_digests`, the
    still equal the staged digest. For a supply-chain tool
    version bump (`ci/common/tools/tool-versions.list`), re-run the supply-chain evidence
    gate against a staged image: the install scripts verify the new release
-   checksums, the SBOM (both formats), the OpenVEX, the attestations, the
-   signature and the offline verification must all succeed, and a
-   deliberately bad sample (a dropped VEX statement, a tampered digest, a
-   mismatched checksum) must still fail the gate. After any base-image
+   assets against their committed digests, the SBOM (both formats), the
+   OpenVEX, the attestations, the signature and the offline verification
+   must all succeed, and a deliberately bad sample (a dropped VEX
+   statement, a tampered digest, a mismatched asset) must still fail the
+   gate. After any base-image
    bump — and whenever a fresh database reports a new HIGH on the base —
    re-review `vex/openvex.json`: the
    statements name the affected package PURLs of the shipped base version and
@@ -1603,8 +1608,13 @@ by the digest guard (`PYTHONPATH=ci/common python3 -m gates.check_digests`, the
 Local scanner binaries follow the same discipline through `mise.toml`: bump
 the version (and checksum, where the backend supports one), run
 `mise install`, and re-run the hooks. Semgrep rules are refreshed by bumping
-`SEMGREP_RULES_SHA` in `ci/common/semgrep/semgrep-rules.list` (the mandatory pin is the
-only revision mechanism — the cache key changes with it) and re-running
+`SEMGREP_RULES_SHA` **and `SEMGREP_RULES_SHA256` together** in
+`ci/common/semgrep/semgrep-rules.list` — the revision sha is the only
+revision mechanism (the cache key changes with it) and the tarball digest is
+the byte-level pin: resolve the pinned revision's tarball out of band at
+review time, commit its sha256 beside the revision, and the rule-set builder
+compares every fetched tarball against it before extracting anything (a
+missing or mismatched digest fails the build closed). Then re-run
 `python3 ci/common/gates/local.py sast` without
 a baseline (whole-tree scan). `vexctl` (OpenVEX authoring for
 `vex/openvex.json`) is mise-pinned through the aqua backend, which verifies

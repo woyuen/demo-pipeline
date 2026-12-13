@@ -29,6 +29,7 @@ _GATE_MODULES = (
 _VALID_RULES_LIST = (
     "SEMGREP_RULES_REPO=https://github.com/semgrep/semgrep-rules\n"
     "SEMGREP_RULES_SHA=" + "b" * 40 + "\n"
+    "SEMGREP_RULES_SHA256=" + "c" * 64 + "\n"
     'SEMGREP_RULES_GROUPS="javascript typescript"\n'
     'SEMGREP_RULES_TECHNOLOGIES="nodejs express"\n'
 )

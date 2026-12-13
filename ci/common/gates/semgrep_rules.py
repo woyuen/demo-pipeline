@@ -30,6 +30,7 @@ from gates.contracts import ContractError, require_git_sha, write_contract
 
 _LIST_ENTRY = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)")
 _SHA_PATTERN = re.compile(r"[0-9a-f]{40}")
+_SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
 
 
 class RulesError(Exception):
@@ -42,6 +43,7 @@ class RulesConfig:
 
     repo: str
     sha: str
+    tarball_sha256: str
     groups: tuple[str, ...]
     technologies: tuple[str, ...]
 
@@ -51,7 +53,10 @@ class RulesConfig:
 
         One owner of the file's parsing (design D4): the SAST preparation
         delegates here. The recorded sha is mandatory — a configuration
-        without one has no revision mechanism and fails the load.
+        without one has no revision mechanism and fails the load. The
+        recorded tarball digest (SEMGREP_RULES_SHA256) is mandatory too:
+        it is the byte-level pin the builder compares the fetched tarball
+        against.
         """
         if not path.is_file():
             raise RulesError(f"missing rules configuration: {path}")
@@ -80,13 +85,31 @@ class RulesConfig:
             sha = require_git_sha("SEMGREP_RULES_SHA", sha)
         except ContractError as error:
             raise RulesError(f"malformed SEMGREP_RULES_SHA in {path}: {error}") from error
+        tarball_sha256 = entries.get("SEMGREP_RULES_SHA256", "")
+        if not tarball_sha256:
+            raise RulesError(
+                f"missing SEMGREP_RULES_SHA256 in {path}"
+                " (the recorded tarball digest is mandatory — the pin is the"
+                " byte-level integrity check)"
+            )
+        if not _SHA256_PATTERN.fullmatch(tarball_sha256):
+            raise RulesError(
+                f"malformed SEMGREP_RULES_SHA256 in {path}: '{tarball_sha256}'"
+                " (expected a 64-hex sha256 digest)"
+            )
         groups = tuple(entries.get("SEMGREP_RULES_GROUPS", "").split())
         technologies = tuple(entries.get("SEMGREP_RULES_TECHNOLOGIES", "").split())
         if not groups:
             raise RulesError(f"missing SEMGREP_RULES_GROUPS in {path}")
         if not technologies:
             raise RulesError(f"missing SEMGREP_RULES_TECHNOLOGIES in {path}")
-        return cls(repo=repo, sha=sha, groups=groups, technologies=technologies)
+        return cls(
+            repo=repo,
+            sha=sha,
+            tarball_sha256=tarball_sha256,
+            groups=groups,
+            technologies=technologies,
+        )
 
 
 # --- the security filter ------------------------------------------------------
@@ -240,7 +263,9 @@ def fetch_and_extract(
     The cache entry is rebuilt from scratch (a stale entry is replaced), the
     staging tarball is removed after extraction, and the tarball's sha256
     digest is returned for the ``.ok`` stamp. Fails closed naming the source
-    when the download fails and naming the group when the tarball lacks one.
+    when the download fails, naming the pin (SEMGREP_RULES_SHA256) when the
+    fetched bytes do not match the recorded digest, and naming the group
+    when the tarball lacks one.
     """
     url = f"{config.repo}/archive/{sha}.tar.gz"
     try:
@@ -251,6 +276,12 @@ def fetch_and_extract(
         ) from error
 
     digest = hashlib.sha256(tarball_bytes).hexdigest()
+    if digest != config.tarball_sha256:
+        raise RulesError(
+            f"rules: the fetched tarball does not match the committed"
+            f" SEMGREP_RULES_SHA256 pin (expected {config.tarball_sha256},"
+            f" got {digest})"
+        )
     staging = cache_root / "download.tar.gz"
     staging.write_bytes(tarball_bytes)
     cache = cache_root / sha

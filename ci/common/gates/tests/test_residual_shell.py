@@ -3,7 +3,7 @@ pytest via subprocess with stubbed tools on PATH (design D5, D8).
 
 Ported from spec/install_tools_spec.sh, spec/vuln_db_spec.sh and
 spec/grype_db_spec.sh, hermetically: wget, date, trivy and grype are stubs;
-the checksums are computed from the fixture artifacts, so a mismatch is
+the committed digests point at the fixture release assets, so a mismatch is
 provable by tampering with the fixture.
 """
 
@@ -96,6 +96,18 @@ def _version_var(tool: str) -> str:
     return _VERSION_VARS[tool]
 
 
+# The committed-digest entry each installer reads in
+# ci/common/tools/tool-versions.list (the audit's fix): cbom is cdxgen's
+# CBOM alias, so its entry carries the tool's full name
+# (CDXGEN_CBOM_SHA256), not CBOM_SHA256.
+_DIGEST_VARS = {
+    "syft": "SYFT_SHA256",
+    "grype": "GRYPE_SHA256",
+    "cosign": "COSIGN_SHA256",
+    "cbom": "CDXGEN_CBOM_SHA256",
+}
+
+
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -157,7 +169,9 @@ def _base_env(sandbox: Path) -> dict[str, str]:
 
 
 def _make_release(root: Path, tool: str, version: str) -> Path:
-    """A fixture release directory: artifact, checksums, computed honestly."""
+    """A fixture release directory: the asset alone — no published checksums
+    file is shipped or fetched, the verification pin is the committed
+    digest (the audit's fix)."""
     release = root / "release"
     release.mkdir(exist_ok=True)
     binary = release / tool
@@ -165,26 +179,21 @@ def _make_release(root: Path, tool: str, version: str) -> Path:
     if tool == "cosign":
         asset = release / "cosign-linux-amd64"
         shutil.copy2(binary, asset)
-        checksums = release / "cosign_checksums.txt"
-        checksums.write_text(f"{_sha256(asset)}  {asset.name}\n", encoding="utf-8")
         return release
     if tool == "cbom":
         # cdxgen's release ships the CBOM alias as a standalone (musl)
         # binary beside a `.sha256` sidecar in sha256sum format — no
-        # tarball, no aggregated checksums file.
+        # tarball, no aggregated checksums file. The fixture ships the
+        # binary alone: the sidecar was the out-of-band resolution source,
+        # not a runtime fetch.
         asset = release / "cbom-linux-amd64-musl"
         shutil.copy2(binary, asset)
-        sidecar = release / f"{asset.name}.sha256"
-        sidecar.write_text(f"{_sha256(asset)}  {asset.name}\n", encoding="utf-8")
         return release
     asset_name = f"{tool}_{version}_linux_amd64.tar.gz"
     subprocess.run(
         ["tar", "-C", str(release), "-czf", str(release / asset_name), tool],
         check=True,
     )
-    asset = release / asset_name
-    checksums = release / f"{tool}_{version}_checksums.txt"
-    checksums.write_text(f"{_sha256(asset)}  {asset_name}\n", encoding="utf-8")
     return release
 
 
@@ -212,34 +221,32 @@ def release(sandbox: Path) -> Path:
     versions = _versions()
     for tool in ("syft", "grype", "cosign", "cbom"):
         _make_release(sandbox, tool, versions[_version_var(tool)])
+    # The committed-digest entries point at the fixture release's honest
+    # asset bytes, so every verification is provable by tampering with the
+    # fixture (the repository's real entries stay out of the tests).
+    for tool in ("syft", "grype", "cosign", "cbom"):
+        asset = sandbox / "release" / _asset_name(tool, versions[_version_var(tool)])
+        _set_entry(sandbox, f"{_DIGEST_VARS[tool]}=sha256:{_sha256(asset)}")
     return sandbox / "release"
 
 
 @pytest.mark.parametrize("tool", ["syft", "grype", "cosign", "cbom"])
-def test_installer_installs_from_the_checksum_verified_release(
+def test_installer_installs_from_the_committed_digest_release(
     sandbox: Path, release: Path, tool: str
 ) -> None:
+    """The committed-digest pattern: the download is verified in-repo
+    against the committed digest — no checksums file is fetched at runtime
+    (the wget log holds the asset only)."""
     versions = _versions()
-    result = _run_install(sandbox, tool)
+    log = sandbox / f"wget-{tool}.log"
+    result = _run_install(sandbox, tool, WGET_LOG=str(log))
     assert result.returncode == 0, result.stderr
     assert (sandbox / "usr-local" / tool).is_file()
     version = versions[_version_var(tool)]
     assert f"{tool} {version} installed" in result.stdout + result.stderr
-
-
-def test_installer_fails_closed_on_a_checksum_mismatch_and_installs_nothing(
-    sandbox: Path, release: Path
-) -> None:
-    versions = _versions()
-    version = versions["SYFT_VERSION"]
-    asset = f"syft_{version}_linux_amd64.tar.gz"
-    (release / f"syft_{version}_checksums.txt").write_text(
-        f"{'0' * 64}  {asset}\n", encoding="utf-8"
-    )
-    result = _run_install(sandbox, "syft")
-    assert result.returncode != 0
-    assert "does not match the release checksums file" in result.stdout + result.stderr
-    assert not (sandbox / "usr-local" / "syft").exists()
+    assert log.read_text(encoding="utf-8").splitlines() == [
+        _asset_name(tool, version)
+    ]
 
 
 def test_installer_fails_closed_when_the_version_entry_is_missing(
@@ -281,21 +288,6 @@ def test_installer_fails_closed_when_the_artifact_download_fails(
     assert not (sandbox / "usr-local" / "syft").exists()
 
 
-def test_installer_fails_closed_when_the_checksums_file_cannot_be_downloaded(
-    sandbox: Path, release: Path
-) -> None:
-    versions = _versions()
-    result = _run_install(
-        sandbox, "syft", WGET_OMIT=f"syft_{versions['SYFT_VERSION']}_checksums.txt"
-    )
-    assert result.returncode != 0
-    assert (
-        f"downloading syft_{versions['SYFT_VERSION']}_checksums.txt failed"
-        in result.stdout + result.stderr
-    )
-    assert not (sandbox / "usr-local" / "syft").exists()
-
-
 def _asset_name(tool: str, version: str) -> str:
     if tool == "cosign":
         return "cosign-linux-amd64"
@@ -304,20 +296,59 @@ def _asset_name(tool: str, version: str) -> str:
     return f"{tool}_{version}_linux_amd64.tar.gz"
 
 
-def _checksums_name(tool: str, version: str) -> str:
-    if tool == "cosign":
-        return "cosign_checksums.txt"
-    if tool == "cbom":
-        return "cbom-linux-amd64-musl.sha256"
-    return f"{tool}_{version}_checksums.txt"
+# --- committed digests for the release-asset tools -----------------------------
+# The audit finding (close-audit-findings): the four release-asset tools'
+# integrity pin is the committed sha256 digest in
+# ci/common/tools/tool-versions.list, verified in-repo — a release's
+# published checksums travel over the same channel as the asset and prove
+# nothing about a compromised origin, so the installers never fetch one.
 
 
-def test_installer_takes_a_cached_tarball_and_fetches_the_checksums_fresh(
+@pytest.mark.parametrize("tool", ["grype", "syft", "cosign", "cbom"])
+def test_installer_fails_closed_when_the_asset_does_not_match_the_committed_digest(
+    sandbox: Path, release: Path, tool: str
+) -> None:
+    """The bad sample: the downloaded bytes do not match the committed
+    digest — the installer exits non-zero naming the mismatch (and the
+    tool) and installs nothing, whatever the release's own checksums file
+    would say about them."""
+    versions = _versions()
+    asset = release / _asset_name(tool, versions[_version_var(tool)])
+    with asset.open("ab") as handle:
+        handle.write(b"tampered")
+    result = _run_install(sandbox, tool)
+    assert result.returncode != 0
+    assert "does not match the committed digest" in result.stdout + result.stderr
+    assert f"install-{tool}" in result.stdout + result.stderr
+    assert not (sandbox / "usr-local" / tool).exists()
+
+
+@pytest.mark.parametrize("tool", ["grype", "syft", "cosign", "cbom"])
+def test_installer_fails_closed_when_the_committed_digest_entry_is_missing(
+    sandbox: Path, release: Path, tool: str
+) -> None:
+    """A missing pin must fail closed, never downgrade to the publisher's
+    checksums file: the installer exits non-zero naming the missing entry."""
+    versions_file = sandbox / "ci" / "common" / "tools" / "tool-versions.list"
+    var = _DIGEST_VARS[tool]
+    kept = [
+        line
+        for line in versions_file.read_text(encoding="utf-8").splitlines()
+        if not line.startswith(f"{var}=")
+    ]
+    versions_file.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    result = _run_install(sandbox, tool)
+    assert result.returncode != 0
+    assert f"missing tool digest: {var}" in result.stdout + result.stderr
+    assert not (sandbox / "usr-local" / tool).exists()
+
+
+def test_installer_takes_a_cached_tarball_and_verifies_it(
     sandbox: Path, release: Path
 ) -> None:
-    """Design D3: a cached release tarball is used as-is — the tarball URL is
-    not fetched — while the release's published checksums file is fetched
-    fresh on every run and the cached bytes are verified against it."""
+    """A cached release asset is still verified against the committed
+    digest: nothing is fetched at all (no checksums file exists to fetch),
+    the cached bytes are verified, and the install proceeds."""
     versions = _versions()
     for tool in ("syft", "grype", "cosign", "cbom"):
         version = versions[_version_var(tool)]
@@ -332,8 +363,7 @@ def test_installer_takes_a_cached_tarball_and_fetches_the_checksums_fresh(
         )
         assert result.returncode == 0, result.stderr
         assert (sandbox / "usr-local" / tool).is_file()
-        fetched = log.read_text(encoding="utf-8").splitlines()
-        assert fetched == [_checksums_name(tool, version)], fetched
+        assert not log.exists()
 
 
 def test_installer_downloads_the_tarball_only_on_a_cache_miss(
@@ -353,7 +383,7 @@ def test_installer_downloads_the_tarball_only_on_a_cache_miss(
         assert result.returncode == 0, result.stderr
         fetched = log.read_text(encoding="utf-8").splitlines()
         asset = _asset_name(tool, version)
-        assert fetched == [asset, _checksums_name(tool, version)], fetched
+        assert fetched == [asset], fetched
         # The fetched tarball lands in the (newly created) cache for the
         # next run.
         assert (cache / asset).is_file()
@@ -362,8 +392,8 @@ def test_installer_downloads_the_tarball_only_on_a_cache_miss(
 def test_installer_fails_closed_on_a_tampered_cached_tarball(
     sandbox: Path, release: Path
 ) -> None:
-    """The bad sample: a tampered cached tarball does not match the freshly
-    fetched checksums file — the installer exits non-zero naming the tool
+    """The bad sample: a tampered cached tarball does not match the
+    committed digest — the installer exits non-zero naming the tool
     and installs nothing."""
     versions = _versions()
     for tool in ("syft", "grype", "cosign", "cbom"):
@@ -376,31 +406,9 @@ def test_installer_fails_closed_on_a_tampered_cached_tarball(
             handle.write(b"tampered")
         result = _run_install(sandbox, tool, TARBALL_CACHE_DIR=str(cache))
         assert result.returncode != 0
-        assert "does not match the release checksums file" in result.stdout + result.stderr
+        assert "does not match the committed digest" in result.stdout + result.stderr
         assert f"install-{tool}" in result.stdout + result.stderr
         assert not (sandbox / "usr-local" / tool).exists()
-
-
-def test_installer_fails_closed_when_the_checksums_fetch_fails_with_a_cache_hit(
-    sandbox: Path, release: Path
-) -> None:
-    """The checksums file is never cached: with the tarball in the cache but
-    the fresh checksums fetch failing, nothing is installed."""
-    versions = _versions()
-    tool = "syft"
-    version = versions["SYFT_VERSION"]
-    cache = sandbox / "tarball-cache"
-    cache.mkdir(exist_ok=True)
-    asset = _asset_name(tool, version)
-    shutil.copy2(release / asset, cache / asset)
-    result = _run_install(
-        sandbox, tool, TARBALL_CACHE_DIR=str(cache), WGET_OMIT=f"syft_{version}_checksums.txt"
-    )
-    assert result.returncode != 0
-    assert (
-        f"downloading syft_{version}_checksums.txt failed" in result.stdout + result.stderr
-    )
-    assert not (sandbox / "usr-local" / tool).exists()
 
 
 def test_cbom_installer_preinstalls_the_cxx_runtime(
@@ -866,14 +874,22 @@ def test_regctl_installer_fails_closed_on_a_tampered_cached_binary(
 
 def test_the_committed_digest_verification_has_one_audit_site() -> None:
     """The integrity-verification block has one audit site (design D4 of
-    the degrease change): `committed_release_asset` in ci/common/tools/lib.sh; the two
+    the degrease change): `committed_release_asset` in ci/common/tools/lib.sh; the
     committed-digest installers delegate instead of carrying their own
     sha256sum verification. The tamper behavior itself is pinned by the
     per-tool samples: a cached asset with a tampered digest fails closed
-    naming the tool (test_*_fails_closed_on_a_tampered_cached_binary)."""
+    naming the tool (test_*_fails_closed_on_a_tampered_cached_*)."""
     lib = (REPO_ROOT / "ci" / "common" / "tools" / "lib.sh").read_text(encoding="utf-8")
     assert "committed_release_asset()" in lib
-    for installer in ("install-regctl.sh", "install-cyclonedx-cli.sh"):
+    assert "cached_release_asset" not in lib
+    for installer in (
+        "install-regctl.sh",
+        "install-cyclonedx-cli.sh",
+        "install-grype.sh",
+        "install-syft.sh",
+        "install-cosign.sh",
+        "install-cbom.sh",
+    ):
         text = (REPO_ROOT / "ci" / "common" / "tools" / installer).read_text(encoding="utf-8")
         assert "committed_release_asset" in text, installer
         assert "sha256sum" not in text, installer
