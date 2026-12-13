@@ -26,13 +26,29 @@ _PINNED_SHA = "a" * 40
 _REFRESHED_SHA = "c" * 40
 
 
-def _config(sha: str = _PINNED_SHA) -> semgrep_rules.RulesConfig:
+# A placeholder pin for configurations whose fetch never reaches the digest
+# comparison (a failed download, a missing group).
+_UNPINNED_TARBALL = "d" * 64
+
+
+def _config(
+    sha: str = _PINNED_SHA,
+    tarball_sha256: str = _UNPINNED_TARBALL,
+) -> semgrep_rules.RulesConfig:
     return semgrep_rules.RulesConfig(
         repo="https://github.com/semgrep/semgrep-rules",
         sha=sha,
+        tarball_sha256=tarball_sha256,
         groups=("javascript", "typescript"),
         technologies=("nodejs", "express"),
     )
+
+
+def _config_for(sha: str, tarball: bytes) -> semgrep_rules.RulesConfig:
+    """A configuration whose committed pin is the fixture tarball's honest
+    digest — the pin travels with the bytes in the tests, so a mismatch is
+    provable by changing either side."""
+    return _config(sha=sha, tarball_sha256=hashlib.sha256(tarball).hexdigest())
 
 
 # --- the rules configuration -------------------------------------------------
@@ -47,6 +63,7 @@ def _write_list(path: Path, sha: str = _PINNED_SHA) -> None:
         "# comment lines are ignored\n"
         "SEMGREP_RULES_REPO=https://github.com/semgrep/semgrep-rules\n"
         f"SEMGREP_RULES_SHA={sha}\n"
+        f"SEMGREP_RULES_SHA256={_UNPINNED_TARBALL}\n"
         'SEMGREP_RULES_GROUPS="javascript typescript"\n'
         'SEMGREP_RULES_TECHNOLOGIES="nodejs express"\n',
         encoding="utf-8",
@@ -59,6 +76,7 @@ def test_config_loads_the_list_entries_quoted_or_bare(tmp_path: Path) -> None:
     config = semgrep_rules.RulesConfig.load(path)
     assert config.repo == "https://github.com/semgrep/semgrep-rules"
     assert config.sha == _PINNED_SHA
+    assert config.tarball_sha256 == _UNPINNED_TARBALL
     assert config.groups == ("javascript", "typescript")
     assert config.technologies == ("nodejs", "express")
 
@@ -69,6 +87,7 @@ def test_config_loads_the_committed_list(tmp_path: Path) -> None:
     )
     assert config.repo == "https://github.com/semgrep/semgrep-rules"
     assert re.fullmatch(r"[0-9a-f]{40}", config.sha)
+    assert re.fullmatch(r"[0-9a-f]{64}", config.tarball_sha256)
     assert config.groups == ("javascript", "typescript", "dockerfile", "generic", "yaml")
     assert "nodejs" in config.technologies
 
@@ -100,7 +119,8 @@ def test_config_fails_closed_on_a_missing_group_list(tmp_path: Path) -> None:
     path = tmp_path / "semgrep-rules.list"
     path.write_text(
         "SEMGREP_RULES_REPO=https://github.com/semgrep/semgrep-rules\n"
-        f"SEMGREP_RULES_SHA={_PINNED_SHA}\n",
+        f"SEMGREP_RULES_SHA={_PINNED_SHA}\n"
+        f"SEMGREP_RULES_SHA256={_UNPINNED_TARBALL}\n",
         encoding="utf-8",
     )
     with pytest.raises(semgrep_rules.RulesError, match="SEMGREP_RULES_GROUPS"):
@@ -146,6 +166,77 @@ def test_pinned_sha_must_be_a_git_object_id(tmp_path: Path) -> None:
     )
     with pytest.raises(semgrep_rules.RulesError, match="SEMGREP_RULES_SHA"):
         semgrep_rules.RulesConfig.load(path)
+
+
+# --- the tarball's committed byte-level pin (close-audit-findings) -------------
+# The revision sha is a reference, not a checksum: the recorded tarball
+# digest (SEMGREP_RULES_SHA256) is the byte-level pin the builder compares
+# the fetched bytes against, failing closed naming the pin.
+
+
+def test_config_fails_closed_on_a_missing_tarball_digest(tmp_path: Path) -> None:
+    """The pin is mandatory: a rules configuration without a recorded
+    tarball digest has no byte-level check and fails the load."""
+    path = tmp_path / "semgrep-rules.list"
+    path.write_text(
+        "SEMGREP_RULES_REPO=https://github.com/semgrep/semgrep-rules\n"
+        f"SEMGREP_RULES_SHA={_PINNED_SHA}\n"
+        'SEMGREP_RULES_GROUPS="javascript typescript"\n'
+        'SEMGREP_RULES_TECHNOLOGIES="nodejs express"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(semgrep_rules.RulesError, match="SEMGREP_RULES_SHA256"):
+        semgrep_rules.RulesConfig.load(path)
+
+
+def test_config_fails_closed_on_a_malformed_tarball_digest(tmp_path: Path) -> None:
+    path = tmp_path / "semgrep-rules.list"
+    path.write_text(
+        "SEMGREP_RULES_REPO=https://github.com/semgrep/semgrep-rules\n"
+        f"SEMGREP_RULES_SHA={_PINNED_SHA}\n"
+        "SEMGREP_RULES_SHA256=not-a-digest\n"
+        'SEMGREP_RULES_GROUPS="javascript typescript"\n'
+        'SEMGREP_RULES_TECHNOLOGIES="nodejs express"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(
+        semgrep_rules.RulesError, match="malformed SEMGREP_RULES_SHA256"
+    ):
+        semgrep_rules.RulesConfig.load(path)
+
+
+def test_a_mismatched_tarball_fails_closed_naming_the_pin(tmp_path: Path) -> None:
+    """The bad sample: the fetched bytes do not match the committed
+    SEMGREP_RULES_SHA256 pin — the builder fails closed naming the pin,
+    extracts nothing, and stamps no cache entry."""
+    path = tmp_path / "semgrep-rules.list"
+    path.write_text(
+        "SEMGREP_RULES_REPO=https://github.com/semgrep/semgrep-rules\n"
+        f"SEMGREP_RULES_SHA={_PINNED_SHA}\n"
+        f"SEMGREP_RULES_SHA256={'d' * 64}\n"
+        'SEMGREP_RULES_GROUPS="javascript typescript"\n'
+        'SEMGREP_RULES_TECHNOLOGIES="nodejs express"\n',
+        encoding="utf-8",
+    )
+    config = semgrep_rules.RulesConfig.load(path)
+    tarball = _make_tarball(
+        _REFRESHED_SHA,
+        {
+            "javascript/security/cors.yaml": _RULE_YAML,
+            "typescript/security/xss.yaml": _RULE_YAML,
+        },
+    )
+
+    with pytest.raises(semgrep_rules.RulesError, match="SEMGREP_RULES_SHA256"):
+        semgrep_rules.fetch_and_extract(
+            config, tmp_path, _REFRESHED_SHA, _tarball_fetcher(tarball)
+        )
+
+    # No extraction, no stamp, no staging tarball: the mismatched fetch
+    # leaves the cache exactly as it was (empty).
+    assert not (tmp_path / _REFRESHED_SHA).exists()
+    assert not (tmp_path / "download.tar.gz").exists()
+    assert list(tmp_path.rglob(".ok")) == []
 
 
 # --- fetch, extract, and stamp ------------------------------------------------
@@ -194,7 +285,7 @@ def test_tarball_is_extracted_into_the_cache(tmp_path: Path) -> None:
     )
 
     digest = semgrep_rules.fetch_and_extract(
-        _config(), tmp_path, _REFRESHED_SHA, _tarball_fetcher(tarball)
+        _config_for(_REFRESHED_SHA, tarball), tmp_path, _REFRESHED_SHA, _tarball_fetcher(tarball)
     )
 
     cache = tmp_path / _REFRESHED_SHA
@@ -220,7 +311,7 @@ def test_rebuild_replaces_a_stale_cache_entry(tmp_path: Path) -> None:
     )
 
     semgrep_rules.fetch_and_extract(
-        _config(), tmp_path, _REFRESHED_SHA, _tarball_fetcher(tarball)
+        _config_for(_REFRESHED_SHA, tarball), tmp_path, _REFRESHED_SHA, _tarball_fetcher(tarball)
     )
 
     assert not (cache / "javascript" / "stale.yaml").exists()
@@ -237,7 +328,7 @@ def test_stamp_keeps_its_fields(tmp_path: Path) -> None:
     )
     cache = tmp_path / _REFRESHED_SHA
     digest = semgrep_rules.fetch_and_extract(
-        _config(), tmp_path, _REFRESHED_SHA, _tarball_fetcher(tarball)
+        _config_for(_REFRESHED_SHA, tarball), tmp_path, _REFRESHED_SHA, _tarball_fetcher(tarball)
     )
     semgrep_rules.write_stamp(
         cache, _REFRESHED_SHA, "cached", digest, _config(), _NOW
@@ -279,7 +370,7 @@ def test_missing_group_fails_closed_naming_the_group(tmp_path: Path) -> None:
         semgrep_rules.RulesError, match="group 'typescript' not found in"
     ):
         semgrep_rules.fetch_and_extract(
-            _config(), tmp_path, _REFRESHED_SHA, _tarball_fetcher(tarball)
+            _config_for(_REFRESHED_SHA, tarball), tmp_path, _REFRESHED_SHA, _tarball_fetcher(tarball)
         )
 
 
@@ -289,7 +380,7 @@ def test_path_traversal_member_fails_closed(tmp_path: Path) -> None:
     )
     with pytest.raises(semgrep_rules.RulesError, match="escape.yaml"):
         semgrep_rules.fetch_and_extract(
-            _config(), tmp_path, _REFRESHED_SHA, _tarball_fetcher(tarball)
+            _config_for(_REFRESHED_SHA, tarball), tmp_path, _REFRESHED_SHA, _tarball_fetcher(tarball)
         )
     assert not (tmp_path / "escape.yaml").exists()
 
@@ -465,6 +556,7 @@ def wrapper_sandbox(tmp_path: Path) -> Path:
     (root / "ci" / "common" / "semgrep" / "semgrep-rules.list").write_text(
         "SEMGREP_RULES_REPO=https://github.com/semgrep/semgrep-rules\n"
         f"SEMGREP_RULES_SHA={_PINNED_SHA}\n"
+        f"SEMGREP_RULES_SHA256={_UNPINNED_TARBALL}\n"
         'SEMGREP_RULES_GROUPS="javascript typescript"\n'
         'SEMGREP_RULES_TECHNOLOGIES="nodejs express"\n',
         encoding="utf-8",

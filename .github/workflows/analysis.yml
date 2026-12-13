@@ -31,11 +31,15 @@ on:
 permissions: {}
 
 jobs:
-  # Biome format verification plus lint, through the pinned command surface.
-  # The Node setup is the composite (the GitLab .node template's twin): the
-  # pinned pnpm, the store inside the project so it can be cached, a frozen
-  # install against the committed lockfile, and the store cache keyed on
-  # that lockfile.
+  # Biome format verification plus lint, and the type check over the whole
+  # compilation universe (the sources, the tests and the test configuration —
+  # `pnpm build` compiles the sources only and the test runner transforms
+  # without type-checking; user decision 2026-12-13, the gate-logic job's
+  # two-command precedent). The Node setup is the composite (the GitLab
+  # .node template's twin): the pinned pnpm, the store inside the project so
+  # it can be cached, a frozen install against the committed lockfile, and
+  # the store cache keyed on that lockfile. The job's `contents: read`
+  # grant covers both commands; the grants map is unchanged.
   lint:
     runs-on: ubuntu-24.04
     permissions:
@@ -50,6 +54,8 @@ jobs:
           cache-key: pnpm-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Biome format verification plus lint
         run: pnpm lint
+      - name: Type check over the whole compilation universe
+        run: pnpm typecheck
 
   # Secrets preparation (the check template's design D1): validates the
   # gate's inputs (the committed scan scope, the blocking flag, the baseline

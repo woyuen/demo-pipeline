@@ -221,6 +221,27 @@ def _template_scripts(job: dict) -> list[str]:
     return [*(job.get("before_script") or []), *(job.get("script") or [])]
 
 
+# The lint job's command set (user decision 2026-12-13, the gate-logic
+# job's two-command precedent): the type check joins the lint job on both
+# adapters, and the parity refuses its absence on either side.
+_LINT_COMMANDS = ["pnpm lint", "pnpm typecheck"]
+
+
+def test_the_lint_job_runs_the_type_check_beside_the_lint() -> None:
+    """The parity: the GitLab template's `lint` job and this cluster's
+    `lint` job must run the identical two-command set — a type check
+    missing from either side fails here."""
+    gitlab_script = list(_gitlab_jobs()["lint"].get("script") or [])
+    assert gitlab_script == _LINT_COMMANDS, gitlab_script
+    for cluster in CLUSTERS:
+        doc = _doc(cluster)
+        lint = (doc.get("jobs") or {}).get("lint")
+        if lint is None:
+            continue
+        commands = [step for step in (_run(step) for step in _steps(lint)) if step]
+        assert commands == _LINT_COMMANDS, (cluster.name, commands)
+
+
 def _pinned_images() -> dict[str, str]:
     entries = {}
     for line in (REPO_ROOT / "ci" / "common" / "tools" / "tool-images.env").read_text(

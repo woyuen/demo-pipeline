@@ -4,9 +4,16 @@
 # SEMGREP_RULES_SHA is mandatory and is the only revision mechanism: bump it
 # to refresh the rule set (the cache key changes with it); a configuration
 # without a recorded sha fails the build closed instead of resolving one.
+# SEMGREP_RULES_SHA256 is mandatory too and is the byte-level pin: the
+# sha256 digest of the pinned revision's tarball, which the builder compares
+# the fetched bytes against before anything is extracted. The revision sha
+# and the tarball digest move together — bump both (resolve the new tarball
+# out of band at review time); a missing or mismatched digest fails the
+# build closed.
 # SEMGREP_RULES_TECHNOLOGIES keeps only rules that target this stack (rules
 # declaring none are kept; react/vue/browser/electron rules drop out).
 SEMGREP_RULES_REPO=https://github.com/semgrep/semgrep-rules
 SEMGREP_RULES_SHA=311ca4e9ba59d700624539bf658e3d29b134ee77
+SEMGREP_RULES_SHA256=cf2f8d7276a4de7490ef668ea07f6bcbd76b23bb20e2321730973829cf0af69f
 SEMGREP_RULES_GROUPS="javascript typescript dockerfile generic yaml"
 SEMGREP_RULES_TECHNOLOGIES="nodejs node.js express typescript javascript jwt postgres mysql sqlite docker dockerfile"
