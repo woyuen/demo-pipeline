@@ -43,6 +43,23 @@ the pipeline, its gates, and the security behaviors they prove are the deliverab
   pytest, and every non-trivial preparation (parsing, argv computation,
   cross-checks) stays Python on `PYTHON_IMAGE`.
 - All code, comments, commits, and OpenSpec artifacts are written in English.
+- Code and workflow comments are short dated pointers: one statement of the
+  fact, with its measurement date when the fact was measured, and — when the
+  narrative matters — a link to the `docs/` page that carries it
+  (e.g. "measured 2026-12-08; see docs/github-pipeline.md"). Platform-fight
+  details (the raw accommodations, the refusals, the dances) appear only
+  with their date; the narrative prose lives in `docs/`, never in a comment.
+  Never restate what a committed wrapper, gate module, or `docs/` page
+  already says. The git-history rule and the archive rule are unchanged:
+  history is never rewritten, and `openspec/changes/archive/` is linked,
+  never edited.
+- Documentation follows the same discipline from the other side: when a
+  gate, artifact, script, pin, or route changes, its `docs/` page changes
+  in the same commit. `docs/` pages link their sources (the workflows, the
+  wrappers, the tests, the archive) rather than restating them, every
+  number cites its run and date, and the French pages are renderings of
+  the English canon — no claim appears in French that the English pages do
+  not carry.
 - Commits follow the Conventional Commits specification: `type(scope):
   summary in the imperative mood`. Types: `feat`, `fix`, `docs`, `test`,
   `refactor`, `chore`, `ci`, `build`, `perf`; the scope names the touched

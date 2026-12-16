@@ -1,25 +1,13 @@
-# GitHub adapter caller (single-run adapter design D1): the one workflow a
-# push or pull request starts. It composes the two reusable cluster files
-# into a single run — every job of the adapter executes once — and hosts
-# the promotion as a caller-level job needing both clusters: the wrapper's
-# complete audited evidence set is downloaded by name from the same run
-# into reports/, and the committed audit wrapper runs unchanged.
-#
-# The reusable files declare only the workflow_call trigger; this caller
-# declares the only push and pull_request triggers in the repository. The
-# per-ref concurrency is the twin of GitLab's on_new_commit: interruptible,
-# declared here because the concurrency applies to the composed run.
-#
-# Least privilege and fork safety: the workflow-level default is the empty
-# map (nothing inherited — every job and call declares its exact grant from
-# the committed grants map, ci/common/gates/job-grants.map, enforced by the
-# governance gate), no repository secret; the registry-writing exceptions are
-# the two registry writes (the supply-chain call grant, which its jobs scope
-# themselves narrower, and the promotion's). The read-only token of a fork's
-# pull request fails the registry chains closed while the analysis evidence
-# still publishes. Every action is a committed allowlist entry at its pinned
-# identity (ci/common/gates/action-allowlist.list, the governance gate).
-name: ci
+# GitHub adapter caller: the one workflow a push or pull request starts. It
+# composes the two reusable cluster files into a single run — every job of
+# the adapter executes once — and hosts the promotion and the transient
+# prune as caller-level jobs needing both units. The reusable files declare
+# only the workflow_call trigger; this caller declares the only push and
+# pull_request triggers in the repository. Least privilege and fork safety
+# (the empty default grants map, the committed allowlist, the read-only
+# fork token failing the registry chains closed while the analysis evidence
+# still publishes) are narrated in docs/github-pipeline.md.
+name: github
 
 on:
   push:
@@ -35,8 +23,8 @@ concurrency:
 
 jobs:
   # The analysis cluster: every job that consumes neither the staged image
-  # digest nor the vulnerability database (single-run adapter design D1).
-  # The call grants only the read scope its jobs use.
+  # digest nor the vulnerability database. The call grants only the read
+  # scope its jobs use.
   analysis:
     uses: ./.github/workflows/analysis.yml
     permissions:
@@ -45,28 +33,21 @@ jobs:
   # The supply-chain cluster: every job that consumes the digest and/or
   # the vulnerability database. The call grants packages: write because
   # the called jobs cannot exceed the caller's grant; each job inside
-  # declares its own narrower scope (the two image pulls' read, the two
-  # registry writes' write).
+  # declares its own narrower scope.
   supply-chain:
     uses: ./.github/workflows/supply-chain.yml
     permissions:
       contents: read
       packages: write
 
-  # Image promotion (the GitLab secure template's docker-promote): the
-  # merged trivial pair — no separate audit job. The wrapper audits the
-  # complete evidence set in-job, before the copy: every expected report
-  # exists and is non-empty (the evidence artifacts are downloaded by name
-  # into reports/, if: always() keeps a failing gate's evidence published)
-  # and the digest equality between what the build recorded and what the
-  # scan consumed holds; a failed audit exits non-zero before the registry
-  # is contacted. The job writes the immutable commit-SHA tag to the
-  # registry, so it grants itself packages: write at job level. The
-  # promotion runs in the pinned Alpine base through the runtime fallback:
-  # the release-pinned regctl binary is installed at job start by the
-  # committed-digest installer, one registry-to-registry copy, no
-  # container storage involved. The pushed digest is published even on
-  # failure, so a failing promotion records what the registry retained.
+  # Image promotion: the merged trivial pair — the wrapper audits the
+  # complete evidence set in-job, before the copy (every expected report
+  # present and non-empty, the recorded digest equal to the scanned one;
+  # a failed audit exits non-zero before the registry is contacted), then
+  # writes the immutable commit-SHA tag. The pinned Alpine base through
+  # the runtime fallback: the release-pinned regctl binary installed at
+  # job start by the committed-digest installer, one registry-to-registry
+  # copy. The pushed digest is published even on failure.
   docker-promote:
     runs-on: ubuntu-24.04
     permissions:
@@ -94,11 +75,8 @@ jobs:
           path: ci/cache/tarball-cache
           key: regctl-release-${{ hashFiles('ci/common/tools/tool-versions.list') }}
       # The wrapper's complete audited evidence set, downloaded by name
-      # into reports/: the analysis gates' SARIFs, the SCA reports, the
-      # SBOM in both formats plus the native catalogue, the matcher
-      # reports and the applied OpenVEX, the validated merged CBOM, the
-      # public signing key, the attestation bundles, and the staged
-      # digest evidence.
+      # into reports/ (the inventory is the artifact table in docs/
+      # performance.md).
       - name: Download the staged digest evidence
         uses: ./.github/actions/fetch
         with:
@@ -159,26 +137,18 @@ jobs:
             reports/pushed-image-digest.txt
             reports/pushed-image.env
 
-  # The transient-artifact prune (design D5, amended by the measurement):
-  # on a green conclusion — both units complete successfully — the run's
-  # artifacts whose names the committed classification
-  # (ci/common/transient-artifacts.list) calls transient are deleted: the
-  # handoffs have crossed their job boundaries, so the heavy database
+  # The transient-artifact prune: on a green conclusion the run's
+  # artifacts that the committed classification
+  # (ci/common/transient-artifacts.list) calls transient are deleted —
+  # the handoffs have crossed their job boundaries, so the heavy database
   # transport's residency is the run's length instead of the one-day
   # floor. On a failed run the prune is skipped: the handoffs stay for
-  # the one-day retention (the platform's floor), so a partial re-run of
-  # the failed run ("Re-run failed jobs") still finds its producers'
-  # artifacts — the prune must never make a re-run unable to start.
-  # The wrapper is the committed run-*.sh member whose only
-  # deletion list is the classification; the client is the hosted
-  # runner's own gh (the tracking dependency, the PyYAML apk precedent:
-  # runner-provided, not digest-pinnable), listing and deleting through
-  # the Actions REST API with the token in the environment only. The job
-  # grants itself actions: write at job level — the artifact-management
-  # scope. The step carries continue-on-error: a fork's read-only token
-  # cannot delete (the one-day retention remains the residency bound
-  # there), and a failed prune must never alter the run's conclusion —
-  # the prune is storage hygiene, never a gate.
+  # the one-day retention, so a partial re-run still finds its producers'
+  # artifacts. The deletion list is the classification only, through the
+  # hosted runner's own gh (runner-provided, not digest-pinnable — the
+  # PyYAML apk precedent); the step carries continue-on-error: a fork's
+  # read-only token cannot delete, and a failed prune must never alter
+  # the run's conclusion — storage hygiene, never a gate.
   prune-transients:
     runs-on: ubuntu-24.04
     permissions:

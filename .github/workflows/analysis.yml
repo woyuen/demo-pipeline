@@ -1,28 +1,15 @@
-# GitHub adapter, reusable analysis cluster (single-run adapter design D1):
-# the jobs that consume neither the staged image digest nor the vulnerability
-# database — lint, the secrets pair, check-digests, the iac pair, the
-# production build and test, the gate-logic tests, and the SAST pair. The
-# caller (ci.yml) composes this file into the run's single pipeline; it
-# declares only the workflow_call trigger — never a standalone run.
-#
-# The jobs are the GitLab check and build templates' shapes, carried over
-# with their measured platform facts (the runtime-fallback hosting forms,
-# the full-history checkout for the diff scans, the uid accommodations):
-# every gate step is a call to a pnpm script, a gate module through the
-# pinned interpreter, or a committed wrapper under ci/. The union parity
-# (test_github_adapter_wiring.py) enforces the commands entry-for-entry.
-#
-# Handoffs (design D5): the preparation jobs save their contract dotenv as
-# a per-run actions/cache entry whose exact key names the run; the
-# consuming jobs restore that exact key — no restore-keys fallback, no
-# artifact upload. A restore miss fails closed through the preparation's
-# own contract validation (the loader names the missing file).
-#
-# Least privilege: the workflow-level default is the empty map (nothing
-# inherited — every job declares its exact grant from the committed grants
-# map, ci/common/gates/job-grants.map, enforced by the governance gate), no
-# repository secret. Every action is a committed allowlist entry at its
-# pinned identity (ci/common/gates/action-allowlist.list).
+# GitHub adapter, reusable analysis cluster: the jobs that consume neither
+# the staged image digest nor the vulnerability database — lint, the
+# secrets pair, check-digests, the iac pair, the production build and test,
+# the gate-logic tests, and the SAST pair. The caller (ci.yml) composes
+# this file into the run's single pipeline (workflow_call only). Job-for-job
+# parity with the GitLab templates is enforced entry-for-entry by the
+# wiring suite (test_github_adapter_wiring.py); the measured platform facts
+# (the runtime-fallback hosting forms, the full-history checkout for the
+# diff scans, the uid accommodations) are narrated with their dates in
+# docs/github-pipeline.md. Handoff contracts travel as run-scoped
+# artifacts; a restore miss fails closed through the preparations' own
+# contract validation.
 name: analysis
 
 on:
@@ -32,14 +19,11 @@ permissions: {}
 
 jobs:
   # Biome format verification plus lint, and the type check over the whole
-  # compilation universe (the sources, the tests and the test configuration —
-  # `pnpm build` compiles the sources only and the test runner transforms
-  # without type-checking; user decision 2026-12-13, the gate-logic job's
-  # two-command precedent). The Node setup is the composite (the GitLab
-  # .node template's twin): the pinned pnpm, the store inside the project so
-  # it can be cached, a frozen install against the committed lockfile, and
-  # the store cache keyed on that lockfile. The job's `contents: read`
-  # grant covers both commands; the grants map is unchanged.
+  # compilation universe (user decision 2026-12-13, the gate-logic job's
+  # two-command precedent: `pnpm build` compiles the sources only and the
+  # test runner transforms without type-checking). The Node setup is the
+  # composite: the pinned pnpm, the store cache keyed on the committed
+  # lockfile, a frozen install.
   lint:
     runs-on: ubuntu-24.04
     permissions:
@@ -57,15 +41,12 @@ jobs:
       - name: Type check over the whole compilation universe
         run: pnpm typecheck
 
-  # Secrets preparation (the check template's design D1): validates the
-  # gate's inputs (the committed scan scope, the blocking flag, the baseline
-  # format) and computes the complete tool argv (SECRETS_SCAN_ARGS) into the
-  # contract dotenv consumed by the secrets job. Runs on the pinned Python
-  # image; failure prevents the secrets job from running. The baseline is
-  # the platform's diff base, declared here (design D5): empty on push
-  # events, so the scan covers the full history; an all-zero value is
-  # treated as no baseline as well. The contract travels as the per-run
-  # cache handoff (design D5).
+  # Secrets preparation: validates the gate's inputs (the committed scan
+  # scope, the blocking flag, the baseline format) and computes the
+  # complete tool argv into the contract dotenv the secrets job consumes.
+  # Python gate logic on the pinned Python image. The baseline is the
+  # platform's diff base, declared here: empty on push events, so the scan
+  # covers the full history; an all-zero value is treated as no baseline.
   secrets-prepare:
     runs-on: ubuntu-24.04
     permissions:
@@ -87,33 +68,23 @@ jobs:
           if-no-files-found: error
           retention: "1"
 
-  # Kingfisher over the changes since the baseline, offline (live validation
-  # disabled), through the execution wrapper: the wrapper consumes the argv
-  # the preparation computed and holds no validation of its own. The
-  # contract arrives as the run's cache handoff and .github/scripts/load-contract.sh
-  # turns it into job variables — data, never sourced (design D4). Runs
-  # after the preparation job (needs guarantees ordering). Produces
-  # reports/kingfisher.sarif, kept even on failure.
-  #
-  # Measured fact (first real run, 2026-12-03): the runner cannot host the
-  # Kingfisher image as a job container — its container user cannot write
-  # the runner's file-commands directory (checkout dies with EACCES on
-  # save_state). So the job is the runtime fallback shape: it runs on the
-  # pinned GitHub-hosted runner, loads the contract as data, and invokes
-  # the same digest-pinned image through the container runtime with the
-  # workspace mounted read-only, the report directory mounted read-write
-  # and opened for the image's own user, and the contract variables passed
-  # into the container by name.
+  # Kingfisher over the changes since the baseline, offline (live
+  # validation disabled), through the execution wrapper — no validation of
+  # its own; the contract arrives as the run's handoff and
+  # .github/scripts/load-contract.sh loads it as data, never sourced.
+  # Produces reports/kingfisher.sarif, kept even on failure. The runtime
+  # fallback shape is a measured platform fact (2026-12-03: the Kingfisher
+  # image's container user cannot write the runner's file-commands
+  # directory — docs/github-pipeline.md).
   secrets:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
     needs: [secrets-prepare]
     steps:
-      # Measured amendment (runs of 2026-12-04): the platform's diff base
-      # must exist in the fetched history for kingfisher's own baseline
-      # handling (--since-commit) — the default shallow checkout lacks the
-      # pull request's base commit object.
+      # Full history (measured 2026-12-04): the diff base must exist in the
+      # fetched history for kingfisher's own baseline handling
+      # (--since-commit); the shallow default lacks it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: "0"
@@ -131,9 +102,9 @@ jobs:
           script: ci/common/wrappers/run-secrets.sh
           mounts: reports
           open-mounts: reports
-          # The isolation (design D1 of harden-pipeline-isolation): the
-          # scan is offline by construction — live validation disabled —
-          # so its invocation has no network.
+          # Offline by construction — live validation disabled — so the
+          # invocation has no network (design D1 of
+          # harden-pipeline-isolation).
           network: none
           envs: SECRETS_SCAN_ARGS SECRETS_BLOCKING
       - name: Publish the SARIF evidence
@@ -178,12 +149,10 @@ jobs:
       - name: Validate the adapter's authorized actions and token grants
         run: PYTHONPATH=ci/common python3 -m gates.adapter_governance
 
-  # IaC preparation (the check template's design D1): validates the
-  # committed ignore file and the blocking severities, and writes the
-  # contract dotenv consumed by the iac job. Runs on the pinned Python
-  # image; failure prevents the iac job from running. The configuration
-  # scan needs no vulnerability database. The contract travels as the
-  # per-run cache handoff (design D5).
+  # IaC preparation: validates the committed ignore file and the blocking
+  # severities, and writes the contract dotenv the iac job consumes.
+  # Python gate logic on the pinned Python image; the configuration scan
+  # needs no vulnerability database.
   iac-prepare:
     runs-on: ubuntu-24.04
     permissions:
@@ -205,21 +174,14 @@ jobs:
 
   # Trivy IaC/config scan over the build and deployment configuration
   # shipped with the build (Dockerfile, pipeline definitions, migration
-  # SQL), through the execution wrapper: every value comes from the
-  # preparation's contract, loaded as data by .github/scripts/load-contract.sh (design
-  # D4). Runs after the preparation job (needs guarantees ordering), uses
-  # bundled checks (no database, no cache), and blocks on CRITICAL/HIGH
-  # findings that no ignore-file entry covers. Produces
-  # reports/trivy-iac.sarif, kept even on failure.
-  #
-  # Converted from the container-job form to the runtime-invocation form —
-  # the proven fallback shape on this adapter (single-run adapter design
-  # D3) — so the scan is network-isolated (design D1 of
-  # harden-pipeline-isolation): Trivy's bundled checks need no database and
-  # the scan consumes the checkout, so its invocation runs with no network.
-  # The image's ENTRYPOINT is `trivy` — the composite clears it so the
-  # script runs in sh. The conversion is a measured platform fact re-proven
-  # on the change's first run.
+  # SQL): every value comes from the preparation's contract, loaded as
+  # data. Uses bundled checks (no database, no cache); blocks on
+  # CRITICAL/HIGH findings that no ignore-file entry covers. Produces
+  # reports/trivy-iac.sarif, kept even on failure. The runtime-invocation
+  # form (not a container job) is what lets the scan run network-isolated
+  # — `--network none` (design D1 of harden-pipeline-isolation); the
+  # composite clears the image's `trivy` ENTRYPOINT so the script runs in
+  # sh (re-proven on the change's first run).
   iac:
     runs-on: ubuntu-24.04
     permissions:
@@ -250,8 +212,7 @@ jobs:
           name: trivy-iac-sarif
           path: reports/trivy-iac.sarif
 
-  # Production artifact into dist/, through the pinned command surface. The
-  # Node setup is the composite (the GitLab .node template's twin).
+  # Production artifact into dist/, through the pinned command surface.
   build:
     runs-on: ubuntu-24.04
     permissions:
@@ -267,8 +228,7 @@ jobs:
       - name: Production build
         run: pnpm build
 
-  # Hermetic test suite, through the pinned command surface. The same Node
-  # setup as the build job.
+  # Hermetic test suite, through the pinned command surface.
   test:
     runs-on: ubuntu-24.04
     permissions:
@@ -286,8 +246,8 @@ jobs:
 
   # The gate-logic tests: ruff and pytest over the Python gate code, through
   # the same committed wrappers the local pnpm scripts (lint:py, test:py)
-  # call. Runs on the pinned Python image and installs no Node dependencies
-  # — the wrappers bootstrap the project virtualenv from the pinned
+  # call. The pinned Python image installs no Node dependencies — the
+  # wrappers bootstrap the project virtualenv from the pinned
   # requirements.txt.
   gate-logic:
     runs-on: ubuntu-24.04
@@ -301,13 +261,11 @@ jobs:
       - name: Lint and test the Python gate logic
         run: ci/common/wrappers/lint-py.sh && ci/common/wrappers/test-py.sh
 
-  # SAST preparation (the build template's design D1): validates the gate's
-  # inputs (the blocking flag, the baseline format, the repository rule
-  # files, the Semgrep rules configuration) and computes the complete tool
-  # argv (SAST_SCAN_ARGS) into the contract dotenv consumed by the sast
-  # job. Runs on the pinned Python image; failure prevents the sast job
-  # from running. The baseline is the platform's diff base, declared here.
-  # The contract travels as the per-run cache handoff (design D5).
+  # SAST preparation: validates the gate's inputs (the blocking flag, the
+  # baseline format, the repository rule files, the Semgrep rules
+  # configuration) and computes the complete tool argv into the contract
+  # dotenv the sast job consumes. Python gate logic on the pinned Python
+  # image. The baseline is the platform's diff base, declared here.
   sast-prepare:
     runs-on: ubuntu-24.04
     permissions:
@@ -330,40 +288,19 @@ jobs:
           retention: "1"
 
   # Semgrep over the changes since the baseline, through the execution
-  # wrapper (design D2, D4): the wrapper consumes the argv the preparation
-  # computed (SAST_SCAN_ARGS) and holds no validation of its own. Runs
-  # after the preparation job (needs guarantees ordering). Produces
-  # reports/semgrep.sarif, kept even on failure.
-  #
-  # The official image is musl and ships no bash, so it cannot host the job
-  # shell (the measured platform fact that puts this job on the runtime
-  # fallback): the job runs on the pinned GitHub-hosted runner, loads the
-  # contract as data, and invokes the same digest-pinned image through the
-  # container runtime with the workspace mounted read-only and only the
-  # writable directories mounted read-write over it: the report directory
-  # (opened 0777 for the image's own user) and the rule-set cache. The
-  # PyYAML tracking pin (a package, not an image: no digest) is passed
-  # into the provision container by name.
-  #
-  # The invocation is split in two (design D1 of harden-pipeline-isolation):
-  # a networked provision step — the PyYAML install and the rule-set build,
-  # the fetch the scan must not carry — and the isolated scan step, whose
-  # `--network none` leaves the scan (the local rules.json and the
-  # checkout) with no egress. The builder short-circuits on the complete
-  # entry the provision step wrote, so the isolated scan needs no PyYAML.
-  #
-  # Measured amendment (first real run, 2026-12-04): the full-history
-  # checkout is what makes semgrep's own baseline handling work; and
-  # ci/common/semgrep/semgrep-rules.sh builds the rule set into ci/cache/semgrep-cache/ inside the
-  # workspace, which the read-only workspace mount must not swallow — the
-  # directory is gitignored and excluded from the SCA scan, so only it
-  # rides read-write over the read-only workspace.
-  #
-  # The rule-set cache (degrease change design D3, GitHub side): keyed on
-  # the committed rules configuration — an unchanged pin skips the rules
-  # download and the re-filter; a sha bump changes the key and rebuilds.
-  # The builder already short-circuits on a complete entry (.ok plus
-  # rules.json).
+  # wrapper — no validation of its own; the contract arrives as the run's
+  # handoff and is loaded as data. Produces reports/semgrep.sarif, kept
+  # even on failure. The official image is musl and ships no bash, so the
+  # job runs on the runtime fallback (docs/github-pipeline.md), with the
+  # report directory opened 0777 for the image's own user and the PyYAML
+  # tracking pin (a package, not an image: no digest) passed by name. The
+  # invocation is split in two (design D1 of harden-pipeline-isolation):
+  # the networked provision (the PyYAML install and the rule-set build)
+  # and the isolated scan (`--network none`; the builder short-circuits
+  # on the complete entry the provision step wrote). The full-history
+  # checkout is what makes semgrep's own baseline handling work (measured
+  # 2026-12-04), and the rule-set cache is keyed on the committed rules
+  # configuration — an unchanged pin skips the download and re-filter.
   sast:
     runs-on: ubuntu-24.04
     permissions:
@@ -372,11 +309,10 @@ jobs:
     env:
       PYYAML_VERSION: "6.0.3-r0"
     steps:
-      # Measured amendment (runs of 2026-12-04): the platform's diff base
-      # must exist in the fetched history for semgrep's own baseline
-      # handling (--baseline-commit) — the default shallow checkout lacks
-      # the pull request's base commit object (the SARIF's silent
-      # `git cat-file -e <base-sha>` exit 1).
+      # Full history (measured 2026-12-04): the diff base must exist in the
+      # fetched history for semgrep's own baseline handling
+      # (--baseline-commit); the shallow default lacks it (the SARIF's
+      # silent `git cat-file -e <base-sha>` exit 1).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: "0"
@@ -391,10 +327,9 @@ jobs:
           name: sast-contract
       - name: Load the preparation's contract as data
         run: .github/scripts/load-contract.sh reports/sast.env
-      # The provision step (design D1 of harden-pipeline-isolation): the
-      # PyYAML install (the image's own package manager, a tracking pin)
-      # and the rule-set build — the fetch the scan must not carry — run
-      # networked, writing into the mounted rule-set cache.
+      # Provision step, networked (design D1 of harden-pipeline-isolation):
+      # the PyYAML install (the image's own package manager, a tracking
+      # pin) and the rule-set build — the fetch the scan must not carry.
       - name: Provision the PyYAML install and the rule set in the pinned image
         uses: ./.github/actions/image-run
         with:
@@ -402,10 +337,10 @@ jobs:
           script: apk add --no-cache "py3-yaml=${PYYAML_VERSION}" && ci/common/semgrep/semgrep-rules.sh
           mounts: ci/cache/semgrep-cache
           envs: PYYAML_VERSION
-      # The isolated scan (design D1 of harden-pipeline-isolation): the
-      # rule set is complete (the builder short-circuits on the entry the
-      # provision step wrote), so the scan needs no network — Semgrep runs
-      # over the local rules.json and the checkout with `--network none`.
+      # Scan step, isolated (`--network none`): the rule set is complete
+      # (the builder short-circuits on the entry the provision step
+      # wrote), so Semgrep runs over the local rules.json and the checkout
+      # with no egress.
       - name: Semgrep SAST in the pinned image
         uses: ./.github/actions/image-run
         with:

@@ -1,41 +1,13 @@
-# GitHub adapter, reusable supply-chain cluster (single-run adapter design
-# D1): every job that consumes the staged image digest and/or the
-# vulnerability database — the run's single Grype prefetch, the image
-# build, the SCA pair, the CBOM chain, the SBOM catalogue, the VEX chain,
-# and the signing chain. The caller (ci.yml) composes this file into the
-# run's single pipeline; it declares only the workflow_call trigger.
-#
-# Every job is declared and executed once (zero twins): the image is
-# staged while the analysis cluster still runs, and the prefetch precedes
-# its consumers exactly as the GitLab needs: graph does — all edges live
-# inside this file.
-#
-# The jobs are the GitLab build and secure templates' shapes, carried over
-# with their measured platform facts (the runtime-fallback hosting forms,
-# the runner-uid accommodations, the buildah security options, the digest
-# identity as the only image address): every gate step is a call to a
-# committed wrapper under ci/, chained with its installer where the
-# template does so.
-#
-# Handoffs (design D5): every job-boundary carrier that is not evidence
-# rides a per-run actions/cache entry whose exact key names the run — the
-# gate contracts, the CBOM transport bundle, and the database transport
-# with its GRYPE_DB_OK verification contract inside it. The producer saves
-# at its post-step (actions/cache saves only on success — a failed
-# producer wrote no contract, and its consumers never run); the consumers
-# restore the exact key with no restore-keys fallback; a restore miss
-# fails closed through the preparations' own contract validation. The
-# cross-run shared caches (the 24-hour database window, the release
-# tarballs) keep their semantic keys.
-#
-# Least privilege: the workflow-level default is the empty map (nothing
-# inherited — every job declares its exact grant from the committed grants
-# map, ci/common/gates/job-grants.map, enforced by the governance gate); the
-# registry writes (docker-build, supply-chain-sign) and the image pulls
-# (cbom-image, supply-chain-sbom) declare their packages scopes at job level.
-# No repository secret: the registry password is the per-job workflow token,
-# minted for the job and revoked at job end. Every action is a committed
-# allowlist entry at its pinned identity (ci/common/gates/action-allowlist.list).
+# GitHub adapter, reusable supply-chain cluster: every job that consumes the
+# staged image digest and/or the vulnerability database. The caller (ci.yml)
+# composes this file into the run's single pipeline (workflow_call only);
+# job-for-job parity with the GitLab templates is enforced by the wiring
+# suite (pnpm test:py). Every gate step is a call to a committed wrapper
+# under ci/, chained with its installer where the template does so. The
+# platform facts (the runtime-fallback hosting forms, the runner-uid
+# accommodations, the buildah security options, the digest as the only
+# image address) and the handoff transport are narrated with their
+# measurement dates in docs/github-pipeline.md.
 name: supply-chain
 
 on:
@@ -44,21 +16,14 @@ on:
 permissions: {}
 
 jobs:
-  # Grype vulnerability-database prefetch (the GitLab check template's
-  # design D6): downloads the database once per 24-hour window into
-  # ci/cache/grypedb/ and shares it across runs through the shared cache; the
-  # database it produced — with the GRYPE_DB_OK verification contract it
-  # writes beside the same verification — travels to this run's consumers
-  # as the per-run handoff entry (design D5). The pinned Alpine base is
-  # musl and ships no bash, so the runner cannot host it as a job
-  # container: the image runs through the container runtime in one
-  # invocation that chains the committed scripts — the before_script/
-  # script pair — with the workspace mounted read-only and only the
-  # directories the job must write mounted read-write over it (the bin
-  # mount runner-owned, measured). It applies no severity threshold of its
-  # own: it only makes the database available, and its failure fails the
-  # run closed before the SCA jobs. A prefetch that produced no database
-  # publishes no contract, and the handoff save only runs on success.
+  # Grype database prefetch: one download per 24-hour window into
+  # ci/cache/grypedb/, shared across runs through the shared cache; this
+  # run's consumers receive the database and its GRYPE_DB_OK verification
+  # contract as run-scoped artifacts (transport measured green 2026-12-09;
+  # the platform cache carries a saved entry only to the next run — the
+  # measured refusal, docs/github-pipeline.md). No severity policy of its
+  # own: it only makes the database available, and its failure stops the
+  # run closed before the SCA jobs.
   grype-db:
     runs-on: ubuntu-24.04
     permissions:
@@ -67,10 +32,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      # The cross-run shared caches: the grype release tarball keyed on the
-      # tool version file, and the database under the shared 24-hour key
-      # (the prefix fallback is the shared window's own semantics — a stale
-      # shared entry is refreshed by the committed script).
+      # Cross-run shared caches: the grype release tarball keyed on the
+      # tool version file; the database under the shared 24-hour key (the
+      # prefix fallback is the shared window's own semantics).
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ci/cache/tarball-cache
@@ -89,11 +53,9 @@ jobs:
           writable-bin: ci/cache/grype-bin
           user: runner
           envs: GRYPE_DB_CACHE_DIR=ci/cache/grypedb TARBALL_CACHE_DIR=ci/cache/tarball-cache
-      # The run's handoff artifacts (design D5): the database and its
-      # verification contract travel as run-scoped artifacts — the
-      # transport measured green (2026-12-09); the platform's cache
-      # service carries a saved entry only to the next run, so it is used
-      # only between runs (the shared 24-hour entry above).
+      # The handoff rides run-scoped artifacts (transport measured green
+      # 2026-12-09): the platform cache carries a saved entry only to the
+      # next run, so it is used only between runs.
       - name: Publish the prefetched database for this run's consumers
         uses: ./.github/actions/publish
         with:
@@ -110,20 +72,16 @@ jobs:
           if-no-files-found: error
           retention: "1"
 
-  # The image build (the package template's single job): buildah builds
-  # the production image from the committed Dockerfile (no daemon, vfs,
+  # Image build: buildah builds the committed Dockerfile (no daemon, vfs,
   # chroot), pushes it to ghcr.io under the `staging` tag, and records the
-  # digest the registry retained. The measured runtime fallback and the
-  # two security options are the frozen facts (measured 2026-12-08: the
-  # job container form is refused — buildah's user-namespace setup dies
-  # under the runner's confinement; `seccomp=unconfined` alone is still
-  # refused; the pair with `apparmor=unconfined` lets it through). The
-  # registry variables are mapped to the platform registry: the per-job
-  # workflow token as the password, the actor as the user, and the literal
-  # lowercase image path. On a fork's pull request the token is read-only,
-  # the buildah login fails, and the job fails closed: the documented
-  # fork-safety consequence. The digest evidence is published even on
-  # failure (design D5).
+  # digest the registry retained. The runtime fallback and the two
+  # security options are measured platform facts (2026-12-08: the job
+  # container form is refused under the runner's confinement; the
+  # seccomp+apparmor unconfined pair lets it through — docs/
+  # github-pipeline.md). The registry password is the per-job workflow
+  # token, minted for the job and revoked at job end (a fork's read-only
+  # token fails the login closed — the documented fork-safety
+  # consequence). The digest evidence is published even on failure.
   docker-build:
     runs-on: ubuntu-24.04
     permissions:
@@ -160,12 +118,11 @@ jobs:
             reports/image.env
           if-no-files-found: error
 
-  # SCA preparation (the build template's design D1): validates the
-  # grype-db prefetch's published contract (the verified-database
-  # attestation, restored from the run's handoff entry), the committed VEX
-  # input and the blocking severities, and computes the complete scan argv
-  # into the contract dotenv consumed by the sca job. Runs on the pinned
-  # Python image; failure prevents the sca job from running.
+  # SCA preparation: validates the grype-db prefetch's published contract,
+  # the committed VEX input and the blocking severities, and computes the
+  # complete scan argv into the contract dotenv the sca job consumes.
+  # Python gate logic on the pinned Python image; failure prevents the
+  # sca job from running.
   sca-prepare:
     runs-on: ubuntu-24.04
     permissions:
@@ -174,11 +131,9 @@ jobs:
     needs: [grype-db]
     env:
       GRYPE_DB_CACHE_DIR: ci/cache/grypedb
-      # The justification for dependency findings that block unless a VEX
-      # statement covers them: the committed statements name the affected
-      # package PURLs. The preparation validates the file and bakes the
-      # --vex pair into the computed argv; a missing or unreadable file
-      # fails the preparation closed.
+      # The committed VEX statements: the preparation validates the file
+      # and bakes the --vex pair into the computed argv; a missing or
+      # unreadable file fails the preparation closed.
       VEX_FILE: vex/openvex.json
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -203,18 +158,14 @@ jobs:
           if-no-files-found: error
           retention: "1"
 
-  # Grype scan of the repository source — the committed dependency graph —
-  # through the execution wrapper (design D1, D2): one invocation carries
-  # the blocking verdict and both reports. Runs after the preparation job
-  # (`needs` guarantees ordering) and blocks on CRITICAL/HIGH findings
-  # that no VEX statement justifies. Produces reports/grype-sca.json and
-  # reports/grype-sca.sarif, kept even on failure.
-  #
-  # The pinned Alpine base is musl and ships no bash: it cannot host the
-  # job shell. The container runs as the runner's own uid with grype
-  # installed through the writable bin mount, the writable directories are
-  # pre-created runner-owned and mounted read-write over the read-only
-  # workspace, and the contract variables are passed in by name.
+  # Grype scan of the repository source — the committed dependency graph:
+  # one invocation carries the blocking verdict and both reports; blocks
+  # on CRITICAL/HIGH findings that no VEX statement justifies. Reports are
+  # kept even on failure. The pinned Alpine base is musl and ships no
+  # bash: the runtime-fallback form (the container runs as the runner's
+  # own uid, writable directories pre-created runner-owned), with the
+  # networked provision step and the isolated scan — `--network none`
+  # (design D1 of harden-pipeline-isolation; docs/github-pipeline.md).
   sca:
     runs-on: ubuntu-24.04
     permissions:
@@ -235,10 +186,9 @@ jobs:
           name: sca-contract
       - name: Load the preparation's contract as data
         run: .github/scripts/load-contract.sh reports/sca.env
-      # The provision step (design D1 of harden-pipeline-isolation): the
-      # Grype installer — the fetch the scan must not carry — runs
-      # networked, installing the release binary into the mounted bin
-      # directory (warm after the first run of a version).
+      # Provision step, networked (design D1 of harden-pipeline-isolation):
+      # the Grype installer — the fetch the scan must not carry — into the
+      # mounted bin directory (warm after the first run of a version).
       - name: Provision Grype in the pinned image
         uses: ./.github/actions/image-run
         with:
@@ -248,9 +198,8 @@ jobs:
           writable-bin: ci/cache/grype-bin
           user: runner
           envs: TARBALL_CACHE_DIR=ci/cache/tarball-cache
-      # The isolated scan (design D1 of harden-pipeline-isolation): the
-      # scan consumes the checkout and the run's database artifact — no
-      # network — with `--network none`.
+      # Scan step, isolated: consumes the checkout and the run's database
+      # artifact — no network (`--network none`).
       - name: Grype SCA in the pinned image
         uses: ./.github/actions/image-run
         with:
@@ -270,21 +219,14 @@ jobs:
             reports/grype-sca.json
             reports/grype-sca.sarif
 
-  # Repository CBOM pass (the GitLab secure template's cbom-repo): cdxgen's
-  # `cbom` alias catalogues the cryptographic assets of the repository
-  # source into reports/cbom.repo.cdx.json. It consumes nothing but the
-  # checkout, so it starts at run start. The pinned Alpine base cannot
-  # host the job shell: the image runs through the container runtime, the
-  # workspace mounted read-only and only the report and tarball-cache
-  # directories mounted read-write over it. The document is published even
-  # on failure.
-  #
-  # The invocation is split in two (design D1 of harden-pipeline-isolation):
-  # a networked provision step — the cdxgen installer (with its C++ runtime
-  # staging, which lands beside the binary in the mounted bin directory) —
-  # and the isolated scan step, whose `--network none` leaves the scan with
-  # no egress; the scan container carries the runtime libraries by
-  # LD_LIBRARY_PATH (the staged libs in the same mounted bin directory).
+  # Repository CBOM pass: cdxgen's `cbom` alias catalogues the
+  # cryptographic assets of the repository source into
+  # reports/cbom.repo.cdx.json; it consumes nothing but the checkout, so
+  # it starts at run start. Split in two (design D1 of
+  # harden-pipeline-isolation): the networked cdxgen provision — its C++
+  # runtime staging lands beside the binary in the mounted bin directory —
+  # and the isolated scan step (`--network none`), which carries the
+  # staged libraries by LD_LIBRARY_PATH. Published even on failure.
   cbom-repo:
     runs-on: ubuntu-24.04
     permissions:
@@ -317,19 +259,15 @@ jobs:
           name: cbom-repo
           path: reports/cbom.repo.cdx.json
 
-  # Image CBOM pass (the GitLab template's cbom-image): CBOMkit-theia scans
-  # the staged image **by digest** from the registry — certificates,
-  # keys/secrets, OpenSSL configuration — into reports/cbom.image.cdx.json.
-  # The job runs as a container: job on the pinned theia image, entrypoint
-  # cleared (the iac twin's trivy precedent; measured on the first real
-  # run, 2026-12-09: theia hosted the container form). The tool path is a
-  # fact of the pinned image, pinned as a job variable the wrapper consumes
-  # fail-closed. The staged digest is loaded as data from the docker-build
-  # job's evidence artifact; the job pulls the staged image, so it grants
-  # itself packages: read at job level. Theia logs its failure and exits 0,
-  # so the wrapper never trusts the exit code: the fresh-output check fails
-  # closed on a missing or empty document. The document is published even
-  # on failure.
+  # Image CBOM pass: CBOMkit-theia scans the staged image **by digest**
+  # from the registry — certificates, keys/secrets, OpenSSL
+  # configuration — into reports/cbom.image.cdx.json. Container job on the
+  # pinned theia image, entrypoint cleared (measured 2026-12-09: theia
+  # hosted the container form); the cleared entrypoint leaves the tool off
+  # PATH, so its image-fact path is pinned as CBOMKIT_THEIA_BIN and
+  # consumed fail-closed by the wrapper. Theia logs its failure and exits
+  # 0: the wrapper's fresh-output check fails closed on a missing or empty
+  # document. Published even on failure.
   cbom-image:
     runs-on: ubuntu-24.04
     permissions:
@@ -344,9 +282,9 @@ jobs:
       CI_REGISTRY_IMAGE: ghcr.io/woyuen/demo-pipeline
       CI_REGISTRY_USER: ${{ github.actor }}
       CI_REGISTRY_PASSWORD: ${{ github.token }}
-      # The cleared entrypoint leaves the tool off the shell's PATH: the
-      # tool path is a fact of the pinned image, pinned here as a variable
-      # the wrapper consumes fail-closed.
+      # The cleared entrypoint leaves the tool off PATH: its path is a
+      # fact of the pinned image, pinned here as a variable the wrapper
+      # consumes fail-closed.
       CBOMKIT_THEIA_BIN: /app/cbomkit-theia
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -367,15 +305,12 @@ jobs:
           name: cbom-image
           path: reports/cbom.image.cdx.json
 
-  # Merge preparation (the GitLab template's cbom-merge-prepare): Python
-  # gate logic on the pinned Python image — both CBOM documents validated
-  # (CycloneDX 1.6), the stdlib component union merged into
-  # reports/cbom.cdx.json, and the complete validation argv written as the
-  # contract dotenv. The two scan documents arrive by name from this run's
-  # CBOM passes. The validated inputs, the merged document and the
-  # contract travel to the merge execution job as the per-run CBOM handoff
-  # entry (design D5) — no artifact upload, the transport bundle is the
-  # cache.
+  # CBOM merge preparation: Python gate logic on the pinned Python image —
+  # both CBOM documents validated (CycloneDX 1.6), the stdlib component
+  # union merged into reports/cbom.cdx.json, and the complete validation
+  # argv written as the contract dotenv. The merged document and the
+  # contract travel to the merge execution job as the per-run CBOM
+  # handoff artifacts.
   cbom-merge-prepare:
     runs-on: ubuntu-24.04
     permissions:
@@ -411,13 +346,15 @@ jobs:
           if-no-files-found: error
           retention: "1"
 
-  # Merge execution (the GitLab template's cbom-merge): cyclonedx-cli
-  # validates the merged document the preparation wrote — the validation
-  # exit code is the chain's schema verdict. The wrapper word-splits
-  # exactly the contract's argv; no flags live here. The pinned Alpine
-  # base cannot host the job shell; the validated merged document is
-  # published even on failure — the single CBOM publication (design D4):
-  # the GitHub-only re-upload under a second name is gone.
+  # CBOM merge execution: cyclonedx-cli validates the merged document —
+  # the validation exit code is the chain's schema verdict; the wrapper
+  # word-splits exactly the contract's argv, no flags live here. The
+  # isolated validation runs `--network none` (design D1 of
+  # harden-pipeline-isolation); the staged runtime libraries and ICU data
+  # file ride the bin directory (LD_LIBRARY_PATH and ICU_DATA — measured
+  # 2026-12-10: without the data file the .NET runtime aborts with
+  # "Could not load ICU data. UErrorCode: 2"). Published even on failure —
+  # the single CBOM publication.
   cbom-merge:
     runs-on: ubuntu-24.04
     permissions:
@@ -437,10 +374,10 @@ jobs:
           name: cbom-contract
       - name: Load the preparation's contract as data
         run: .github/scripts/load-contract.sh reports/supply-chain-cbom.env
-      # The provision step (design D1 of harden-pipeline-isolation): the
-      # cyclonedx-cli installer — the fetch the validation must not carry —
-      # runs networked, installing the binary and its staged runtime
-      # libraries into the mounted bin directory.
+      # Provision step, networked (design D1 of harden-pipeline-isolation):
+      # the cyclonedx-cli installer — the fetch the validation must not
+      # carry — into the mounted bin directory with its staged runtime
+      # libraries.
       - name: Provision cyclonedx-cli in the pinned image
         uses: ./.github/actions/image-run
         with:
@@ -449,13 +386,10 @@ jobs:
           mounts: ci/cache/tarball-cache
           writable-bin: ci/cache/cbom-bin
           envs: TARBALL_CACHE_DIR=ci/cache/tarball-cache
-      # The isolated validation (design D1 of harden-pipeline-isolation):
-      # the validation consumes the merged document — no network — with
-      # `--network none`; the staged runtime libraries and the staged ICU
-      # data file ride the bin directory (LD_LIBRARY_PATH and ICU_DATA —
-      # measured on the first hardened run, 2026-12-10: without the data
-      # file the .NET runtime aborts with "Could not load ICU data.
-      # UErrorCode: 2").
+      # Validation step, isolated (`--network none`): consumes the merged
+      # document; the staged runtime libraries and the staged ICU data
+      # file ride the bin directory (measured 2026-12-10 — docs/
+      # github-pipeline.md).
       - name: Validate the merged CBOM in the pinned image
         uses: ./.github/actions/image-run
         with:
@@ -475,18 +409,13 @@ jobs:
           name: cbom-merged
           path: reports/cbom.cdx.json
 
-  # SBOM catalogue (the GitLab template's supply-chain-sbom): the merged
-  # trivial pair — the wrapper guards the trivial inputs it consumes (the
-  # recorded digest, validated as a sha256 identity, and the registry
-  # variables) and composes the catalogue argv itself, so no preparation
-  # job runs. One Syft pass over the staged digest — the only address —
-  # produces both CRA-recognised formats and the native Syft document (the
-  # catalogue the vex preparation's matcher consumes, so the matcher never
-  # contacts the registry). The staged digest is loaded as data from the
-  # docker-build job's evidence artifact; the job pulls the staged image,
-  # so it grants itself packages: read at job level. The pinned Alpine
-  # base cannot host the job shell. The three documents are published even
-  # on failure, one artifact (design D4).
+  # SBOM catalogue: one Syft pass over the staged digest — the only
+  # address — produces both CRA-recognised formats plus the native Syft
+  # document (the catalogue the vex preparation's matcher consumes, so the
+  # matcher never contacts the registry). The merged trivial pair: the
+  # wrapper guards the trivial inputs itself (the digest validated as a
+  # sha256 identity, the registry variables) — no preparation job. The
+  # three documents are published even on failure, one artifact.
   supply-chain-sbom:
     runs-on: ubuntu-24.04
     permissions:
@@ -527,15 +456,14 @@ jobs:
             reports/sbom.cdx.json
             reports/sbom.syft.json
 
-  # VEX matcher preparation (the GitLab template's
-  # supply-chain-vex-prepare): validates the catalogue the sbom job
+  # VEX matcher preparation: validates the catalogue the sbom job
   # produced (it must name the recorded digest), the committed VEX
-  # statements, the grype-db prefetch's published contract (restored from
-  # the run's handoff entry) and the shared blocking severities, and
-  # writes the contract dotenv consumed by the matcher job — whose argv
-  # carries the image blocking verdict (--fail-on). Runs on the pinned
-  # Python image; the database travels in the run's handoff entry, never
-  # restored or downloaded by this preparation's own bytes.
+  # statements, the grype-db prefetch's published contract and the shared
+  # blocking severities, and writes the contract dotenv the matcher job
+  # consumes — its argv carries the image blocking verdict (--fail-on).
+  # Python gate logic on the pinned Python image; the database travels in
+  # the run's handoff artifact, never restored or downloaded by this
+  # preparation's own bytes.
   supply-chain-vex-prepare:
     runs-on: ubuntu-24.04
     permissions:
@@ -582,14 +510,12 @@ jobs:
           if-no-files-found: error
           retention: "1"
 
-  # Grype matcher (the GitLab template's supply-chain-vex): the matcher
-  # never contacts the registry — it consumes the catalogue the sbom job
-  # produced (validated against the recorded digest by the preparation)
-  # and the prefetched database from the run's handoff entry. The
-  # published OpenVEX is the committed document itself; the pass carries
-  # the image blocking verdict. The pinned Alpine base cannot host the job
-  # shell. The reports are published even on failure, one artifact (design
-  # D4), so a blocking verdict keeps its evidence.
+  # Grype matcher: never contacts the registry — it consumes the catalogue
+  # the sbom job produced (validated against the recorded digest by the
+  # preparation) and the prefetched database. The published OpenVEX is the
+  # committed document itself; the pass carries the image blocking
+  # verdict. The reports are published even on failure, one artifact, so a
+  # blocking verdict keeps its evidence.
   supply-chain-vex:
     runs-on: ubuntu-24.04
     permissions:
@@ -610,19 +536,15 @@ jobs:
           name: vex-contract
       - name: Load the preparation's contract as data
         run: .github/scripts/load-contract.sh reports/supply-chain-vex.env
-      # The matcher consumes the catalogue the sbom job produced, named in
-      # the contract's argv: the document must be downloaded by name into
-      # this job's workspace too (measured on the first real run,
-      # 2026-12-09: GitLab's dependencies: did this implicitly; GitHub's
-      # artifacts move only by name).
+      # The catalogue is downloaded by name into this job's workspace too
+      # (measured 2026-12-09: GitLab's dependencies: did this implicitly;
+      # GitHub's artifacts move only by name).
       - name: Download the SBOM evidence
         uses: ./.github/actions/fetch
         with:
           name: sbom
-      # The provision step (design D1 of harden-pipeline-isolation): the
-      # Grype installer — the fetch the matcher must not carry — runs
-      # networked, installing the release binary into the mounted bin
-      # directory.
+      # Provision step, networked (design D1 of harden-pipeline-isolation):
+      # the Grype installer — the fetch the matcher must not carry.
       - name: Provision Grype in the pinned image
         uses: ./.github/actions/image-run
         with:
@@ -632,10 +554,8 @@ jobs:
           writable-bin: ci/cache/grype-bin
           user: runner
           envs: TARBALL_CACHE_DIR=ci/cache/tarball-cache
-      # The isolated matcher (design D1 of harden-pipeline-isolation): the
-      # matcher never contacts the registry — it consumes the catalogue the
-      # sbom job produced and the run's database artifact — so its
-      # invocation runs with `--network none`.
+      # Matcher step, isolated (`--network none`): consumes the validated
+      # catalogue and the run's database artifact — no registry contact.
       - name: Grype matcher pass in the pinned image
         uses: ./.github/actions/image-run
         with:
@@ -657,14 +577,12 @@ jobs:
             reports/grype.sarif
             reports/vex.openvex.json
 
-  # Signing preparation (the GitLab template's supply-chain-sign-prepare):
-  # validates every document (format identity, digest naming, component
-  # reconciliation, the published VEX equal to the committed one with
-  # non-empty statements) and writes the contract dotenv consumed by the
-  # sign driver. Runs on the pinned Python image; the severity verdict is
-  # the matcher pass's own --fail-on exit code, so this preparation
-  # applies no severity policy of its own. The documents arrive by name
-  # from this run's producers.
+  # Signing preparation: validates every document (format identity, digest
+  # naming, component reconciliation, the published VEX equal to the
+  # committed one with non-empty statements) and writes the contract
+  # dotenv the sign driver consumes. Python gate logic on the pinned
+  # Python image; it applies no severity policy of its own — the verdict
+  # is the matcher pass's own --fail-on exit code.
   supply-chain-sign-prepare:
     runs-on: ubuntu-24.04
     permissions:
@@ -709,17 +627,13 @@ jobs:
           if-no-files-found: error
           retention: "1"
 
-  # Cosign driver (the GitLab template's supply-chain-sign): the ephemeral
-  # private key must never cross a job boundary (cache entry, log, or
-  # workspace): key generation, the four attestations, the signature, and
-  # the offline verification run in this single job, driven by the
-  # contract the preparation validated. The attested documents arrive by
-  # name from this run's producers — the same named artifacts the
-  # preparation downloaded and validated. Cosign pushes the attestations
-  # and the signature into the registry, so the job grants itself
-  # packages: write at job level. The pinned Alpine base cannot host the
-  # job shell. The signing evidence is published even on failure, one
-  # bundles artifact beside the public key (design D4).
+  # Cosign driver: the ephemeral private key never crosses a job boundary
+  # (cache entry, log, or workspace) — key generation, the four
+  # attestations, the signature, and the offline verification run in this
+  # single job, driven by the contract the preparation validated. Cosign
+  # pushes the attestations and the signature into the registry, so the
+  # job grants itself packages: write. The signing evidence is published
+  # even on failure: the bundles artifact beside the public key.
   supply-chain-sign:
     runs-on: ubuntu-24.04
     permissions:
