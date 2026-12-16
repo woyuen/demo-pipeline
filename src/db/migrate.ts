@@ -45,24 +45,9 @@ export function runMigrations(options: RunMigrationsOptions): MigrationResult {
 
   const db = new DatabaseSync(options.databasePath)
   try {
-    const applied = new Set<string>()
-    if (trackingTableExists(db)) {
-      const rows = db
-        .prepare(`SELECT name FROM ${TRACKING_TABLE}`)
-        .all() as Array<{
-        name: string
-      }>
-      for (const row of rows) {
-        applied.add(row.name)
-      }
-    }
-
-    const files = readdirSync(migrationsDir)
-      .filter((file) => file.endsWith('.sql'))
-      .sort()
-
+    const applied = appliedNames(db)
     const newlyApplied: string[] = []
-    for (const file of files) {
+    for (const file of migrationFiles(migrationsDir)) {
       if (applied.has(file)) {
         continue
       }
@@ -86,6 +71,52 @@ export function runMigrations(options: RunMigrationsOptions): MigrationResult {
   } finally {
     db.close()
   }
+}
+
+/**
+ * The read-only migration check the boot performs (design D7, migration
+ * separated from boot by user decision): reports the ordered migration files
+ * that the tracking table does not record yet. The boot refuses to serve
+ * naming them and pointing at `pnpm db:migrate` — the check never applies
+ * anything, and on a fresh database it reads an absent tracking table as
+ * "nothing applied" without creating one.
+ */
+export function pendingMigrations(options: {
+  databasePath: string
+  migrationsDir?: string
+}): string[] {
+  const migrationsDir = options.migrationsDir ?? DEFAULT_MIGRATIONS_DIR
+
+  const db = new DatabaseSync(options.databasePath)
+  try {
+    const applied = appliedNames(db)
+    return migrationFiles(migrationsDir).filter((file) => !applied.has(file))
+  } finally {
+    db.close()
+  }
+}
+
+/** The migration names the tracking table records; none when it is absent. */
+function appliedNames(db: DatabaseSync): Set<string> {
+  const applied = new Set<string>()
+  if (trackingTableExists(db)) {
+    const rows = db
+      .prepare(`SELECT name FROM ${TRACKING_TABLE}`)
+      .all() as Array<{
+      name: string
+    }>
+    for (const row of rows) {
+      applied.add(row.name)
+    }
+  }
+  return applied
+}
+
+/** The `NNNN_name.sql` files of a directory, ascending. */
+function migrationFiles(migrationsDir: string): string[] {
+  return readdirSync(migrationsDir)
+    .filter((file) => file.endsWith('.sql'))
+    .sort()
 }
 
 // Runs only when executed directly as dist/db/migrate.js (pnpm db:migrate);

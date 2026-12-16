@@ -18,3 +18,8 @@ allowBuilds:
   # esbuild ships its platform binary as an optional dependency; the
   # postinstall is an optional optimization that is never required.
   esbuild: false
+  # argon2 and bcrypt are native packages whose install scripts fetch the
+  # published prebuilt binaries (design D9); without the prebuild the module
+  # cannot load, so the scripts are required for these two packages only.
+  argon2: true
+  bcrypt: true

@@ -2,7 +2,7 @@ import { copyFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { runMigrations } from '../src/db/migrate.js'
+import { pendingMigrations, runMigrations } from '../src/db/migrate.js'
 
 const FIXED_TIMESTAMP = '2026-11-26T12:00:00.000Z'
 const REPO_MIGRATIONS = join(import.meta.dirname, '..', 'migrations')
@@ -28,11 +28,12 @@ describe('runMigrations', () => {
       databasePath,
       now: FIXED_CLOCK,
     })
-    expect(result.applied).toEqual(['0001_init.sql'])
+    expect(result.applied).toEqual(['0001_init.sql', '0002_private_notes.sql'])
 
     const rows = await readRows(databasePath)
     expect(rows).toEqual([
       { name: '0001_init.sql', applied_at: FIXED_TIMESTAMP },
+      { name: '0002_private_notes.sql', applied_at: FIXED_TIMESTAMP },
     ])
   })
 
@@ -44,6 +45,7 @@ describe('runMigrations', () => {
     const rows = await readRows(databasePath)
     expect(rows).toEqual([
       { name: '0001_init.sql', applied_at: FIXED_TIMESTAMP },
+      { name: '0002_private_notes.sql', applied_at: FIXED_TIMESTAMP },
     ])
   })
 
@@ -80,6 +82,58 @@ describe('runMigrations', () => {
     ])
     expect(rows[0]?.applied_at).toBe(FIXED_TIMESTAMP)
     expect(rows[1]?.applied_at).toBe(FIXED_TIMESTAMP)
+  })
+})
+
+describe('pendingMigrations (the read-only boot check)', () => {
+  let workDir: string
+  let databasePath: string
+
+  beforeEach(() => {
+    workDir = join(tmpdir(), `demo-pipeline-pending-test-${process.pid}`)
+    rmSync(workDir, { recursive: true, force: true })
+    mkdirSync(workDir, { recursive: true })
+    databasePath = join(workDir, 'test.db')
+  })
+
+  afterEach(() => {
+    rmSync(workDir, { recursive: true, force: true })
+  })
+
+  it('lists every migration on a fresh database', () => {
+    expect(pendingMigrations({ databasePath })).toEqual([
+      '0001_init.sql',
+      '0002_private_notes.sql',
+    ])
+  })
+
+  it('lists only the unapplied migrations on a partially migrated database', () => {
+    const migrationsDir = join(workDir, 'migrations')
+    mkdirSync(migrationsDir)
+    copyFileSync(
+      join(REPO_MIGRATIONS, '0001_init.sql'),
+      join(migrationsDir, '0001_init.sql'),
+    )
+    runMigrations({ databasePath, migrationsDir, now: FIXED_CLOCK })
+
+    // Against the repository's full set, only 0002 is missing.
+    expect(pendingMigrations({ databasePath })).toEqual([
+      '0002_private_notes.sql',
+    ])
+  })
+
+  it('lists nothing when the schema is current', () => {
+    runMigrations({ databasePath, now: FIXED_CLOCK })
+    expect(pendingMigrations({ databasePath })).toEqual([])
+  })
+
+  it('never mutates the database', () => {
+    pendingMigrations({ databasePath })
+    // The tracking table does not even exist yet: the check wrote nothing.
+    expect(pendingMigrations({ databasePath })).toEqual([
+      '0001_init.sql',
+      '0002_private_notes.sql',
+    ])
   })
 })
 

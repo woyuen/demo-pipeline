@@ -19,20 +19,21 @@ context: |
     OWASP Top 10 risks that matter for this demo: Broken Access Control (IDOR and
     privilege escalation), Injection, and Cryptographic Failures.
   - Endpoint surface (the definite route list and payload contracts live in specs):
-    POST /auth/register (public), POST /auth/login (public, issues a JWT),
-    GET /notes/:id (authenticated owner only), DELETE /admin/users/:id (admin only).
+    POST /v1/auth/register (public), POST /v1/auth/login (public, issues a JWT),
+    GET /v1/notes and POST /v1/notes (authenticated), GET /v1/notes/:id,
+    PUT /v1/notes/:id, DELETE /v1/notes/:id (authenticated owner only),
+    DELETE /v1/admin/users/:id (admin only).
   - The security behaviors themselves are the product contract: passwords are stored
     with a slow salted hash (bcrypt/argon2), SQL is parameterized, a user can never
     read another user's note, and a non-admin can never delete a user.
   - JWT secret and every credential come from the environment at runtime; none is
     committed, hardcoded, or defaulted to a usable value.
   - Out of scope: refresh tokens, logout/revocation, email verification, password
-    reset, rate limiting, frontend, multi-tenancy, note listing/updates beyond the
-    listed routes.
+    reset, rate limiting, frontend, multi-tenancy.
 
   Backend stack (fixed - do not substitute)
   - Node.js LTS, TypeScript (strict mode), ES modules.
-  - express for HTTP, SQLite (better-sqlite3) for persistence.
+  - express for HTTP, SQLite (the stdlib `node:sqlite`) for persistence.
   - Password hashing (bcrypt or argon2), JWT (jsonwebtoken or equivalent), and input
     validation (Zod) at every boundary; versions are pinned and SCA-scanned.
   - Shipped as a production Dockerfile image (multi-stage, non-root user, slim runtime).

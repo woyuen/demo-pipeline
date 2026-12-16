@@ -16,17 +16,78 @@ CI-only.
 The only supported interface is the pnpm scripts below. Documentation, hooks,
 and CI call these scripts — never the underlying tools directly.
 
-| Command          | Behavior                                                  |
-| ---------------- | --------------------------------------------------------- |
-| `pnpm lint`      | Biome check: format verification plus lint rules          |
-| `pnpm typecheck` | TypeScript strict check; emits nothing                    |
-| `pnpm test`      | Vitest run; hermetic (offline, in-process, no listener)   |
-| `pnpm test:py`   | pytest run over `ci/common/gates/tests/` (the gate logic) |
-| `pnpm build`     | Compiles the production artifact into `dist/`             |
-| `pnpm start`     | Development watch server running the TypeScript sources   |
-| `pnpm serve`     | Runs the built artifact (`node dist/server.js`)           |
+| Command           | Behavior                                                  |
+| ----------------- | --------------------------------------------------------- |
+| `pnpm lint`       | Biome check: format verification plus lint rules          |
+| `pnpm typecheck`  | TypeScript strict check; emits nothing                    |
+| `pnpm test`       | Vitest run; hermetic (offline, in-process, no listener)   |
+| `pnpm test:py`    | pytest run over `ci/common/gates/tests/` (the gate logic) |
+| `pnpm build`      | Compiles the production artifact into `dist/`             |
+| `pnpm start`      | Development watch server running the TypeScript sources   |
+| `pnpm serve`      | Runs the built artifact (`node dist/server.js`)           |
+| `pnpm db:migrate` | Applies the ordered SQL migrations to `$DATABASE_PATH`    |
 
 `pnpm format` writes formatting instead of only checking it.
+
+## Running the API locally
+
+The app reads its configuration from the environment at start and refuses to
+boot — naming each missing or weak input — when a required value is absent or
+too weak — no usable default is ever built in, and the values come from the
+environment (or a gitignored `.env` file the pnpm scripts load automatically):
+
+| Variable         | Meaning                                                        |
+| ---------------- | -------------------------------------------------------------- |
+| `TOKEN_SECRET`   | Secret for the HMAC-SHA-256 tokens; at least 32 characters     |
+| `HASH_ALGORITHM` | Optional; defaults to `argon2id`. Values: `argon2id`, `bcrypt` |
+| `DATABASE_PATH`  | Path to the SQLite database file                               |
+| `PORT`           | Optional; defaults to 3000                                     |
+
+Copy `.env.example` to `.env`, replace its `TO_REPLACED` placeholder, and the
+pnpm scripts load it automatically (`node --env-file-if-exists`) — no dotenv
+library needed, the Node runtime ships the support. `.env` is gitignored and
+must never be committed. Generate the secret yourself and never commit a real
+value — the snippet below is a placeholder generator, not a credential:
+
+```sh
+openssl rand -hex 32   # placeholder material; keep it out of the repository
+```
+
+Then build, migrate, and serve — **migration is explicit and separated from
+the boot** (user decision): `pnpm db:migrate` brings the database current,
+and the server never applies migrations itself. At boot it only _checks_ the
+schema, read-only, and refuses to start — naming the pending files — until
+the migration script has run:
+
+```sh
+pnpm build
+DATABASE_PATH=./demo.db TOKEN_SECRET="<32+-character secret>" pnpm db:migrate
+
+DATABASE_PATH=./demo.db TOKEN_SECRET="<32+-character secret>" pnpm serve
+```
+
+Starting the server on a database the script has not migrated fails with, for
+example: `database schema is behind: 0001_init.sql, 0002_private_notes.sql not
+applied — run pnpm db:migrate first`.
+
+### The eight `/v1` routes
+
+Every error response carries the machine-readable body
+`{"error": {"code": <CODE>, "message": <text>, "details": [...]?}}` — one code
+per status family. Passwords are 8 to 72 bytes, note content 1 to 10 000
+characters; no password or hash material ever appears in a response or a log
+line.
+
+| Route                        | Access               | Codes                                                                                                      |
+| ---------------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `POST /v1/auth/register`     | public               | 201, 400 `VALIDATION_ERROR`, 409 `CONFLICT` (duplicate email)                                              |
+| `POST /v1/auth/login`        | public               | 200, 400 `VALIDATION_ERROR`, 401 `UNAUTHENTICATED` (identical for unknown email and wrong password)        |
+| `GET /v1/notes`              | bearer token         | 200 (the caller's notes only), 401                                                                         |
+| `POST /v1/notes`             | bearer token         | 201, 400, 401                                                                                              |
+| `GET /v1/notes/:id`          | bearer token (owner) | 200, 401, 404 (also for another user's note — indistinguishable from a nonexistent id)                     |
+| `PUT /v1/notes/:id`          | bearer token (owner) | 200, 400, 401, 404 (also foreign owner); `PATCH` answers 405 `METHOD_NOT_ALLOWED`                          |
+| `DELETE /v1/notes/:id`       | bearer token (owner) | 204, 401, 404 (also foreign owner)                                                                         |
+| `DELETE /v1/admin/users/:id` | bearer token (admin) | 204 (the deleted user's notes cascade), 401, 403 (non-admin, or an admin targeting their own account), 404 |
 
 ## Git hooks (lefthook)
 
