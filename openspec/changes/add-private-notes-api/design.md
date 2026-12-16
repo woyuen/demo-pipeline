@@ -61,19 +61,22 @@ design:
 
 **D1 — Layering and injection, following the established pattern.**
 HTTP routes parse and validate; services own the decisions (login,
-ownership, upgrade); data access sits behind an interface the services
-consume. Everything the services need from the world — hasher, token
-signer/verifier, clock, database path, log sink — is injected through the
-`createApp` options, extending the bootstrap's `readiness` injection: tests
-build the app with test doubles or cheap parameters and drive it through
-supertest; `server.ts` alone wires the real environment.
+ownership, upgrade); data access sits behind per-entity repository
+interfaces the services consume. Everything the services need from the
+world — hasher, token signer/verifier, clock, database path, log sink — is
+injected through the `createApp` options, extending the bootstrap's
+`readiness` injection: tests build the app with test doubles or cheap
+parameters and drive it through supertest; `server.ts` alone wires the real
+environment.
 
 **D2 — Crypto-agile password hashing.**
 A `PasswordHasher` interface with two adapters: argon2id (the default) and
 bcrypt (cost 12). The active algorithm is one environment value validated
-against the pinned set at startup — anything else exits non-zero naming
-the value (the sketch's silent fall-through — an unknown value hashing as
-argon2 anyway — is exactly the divergence the fail-closed rule forbids).
+against the pinned set at startup — when the value is absent, argon2id is
+the default (user decision, 2026-12-16); anything present-but-unknown exits
+non-zero naming the value (the sketch's silent fall-through — an unknown
+value hashing as argon2 anyway — is exactly the divergence the fail-closed
+rule forbids).
 Verification detects the stored hash's family by its own prefix
 (`$argon2…`, `$2a$`/`$2b$`); a stored hash matching no known prefix fails
 the login closed. On success, the login service persists a rehash when the
@@ -118,19 +121,24 @@ the query to lie.
 
 **D6 — Fail-closed startup validation.**
 One boot-time validator walks the required environment before any route
-exists: token secret present and ≥32 characters, hash algorithm inside the
-pinned set, database path present. Each failure exits non-zero naming the
-missing or weak input — the application-side mirror of the gates'
-preparation pattern: the app does to its environment what the pipeline
-does to its inputs. Tests drive it by constructing the app with each input
-removed in turn and asserting the named refusal.
+exists and resolves it to the configuration the process runs on (`BootConfig`,
+so the environment's semantics live in one module): token secret present and
+≥32 characters, hash algorithm inside the pinned set or absent (→ argon2id),
+database path present. Each failure exits non-zero naming the missing or weak
+input — the application-side mirror of the gates' preparation pattern: the
+app does to its environment what the pipeline does to its inputs. Tests drive
+it by constructing the app with each input removed in turn and asserting the
+named refusal.
 
 **D7 — Persistence and migration.**
 `migrations/0002_private_notes.sql` creates `users` (id, unique email,
 password_hash, role) and `notes` (id, owner_id, content) with the notes
 foreign key cascading on owner deletion — the admin route's cascade is the
-database's, not the service's. All statements through `node:sqlite`
-parameterized handles; the connection enables foreign keys per
+database's, not the service's. One repository interface per entity
+(`UserRepository`, `NoteRepository` in `src/data/<entity>/`, interface and
+SQLite implementation beside each other) over one shared connection opened
+by `openSqlite` — one transaction scope, one cascade scope. All statements
+through `node:sqlite` parameterized handles; foreign keys enabled per
 connection. Forward-only, ordered, applied by the existing runner with its
 injected clock.
 
@@ -183,6 +191,27 @@ database exists (the demo's registry images ship the code, not a volume).
 CI runs the change through the existing jobs unchanged; the first real run
 records the new packages in the SCA/SBOM evidence per the standing
 measured-facts pattern.
+
+**Migration is separated from the boot** (user decision, 2026-12-16):
+`pnpm db:migrate` is the only thing that applies migrations; the server
+never mutates the schema at startup. The boot performs a read-only check
+(`pendingMigrations`) and refuses to serve — naming the pending files and
+pointing at the script — when the schema is behind. Consequences, recorded
+so they are not lost:
+
+- **CI needs no migration step.** The test suite is hermetic: every test
+  creates an ephemeral on-disk SQLite and applies the migrations to it
+  itself, and no CI job starts the server (the `build` job compiles, the
+  `test` job runs the suite, the image jobs never execute the app). A
+  CI-provided `DATABASE_PATH` would introduce shared mutable state across
+  runs — the opposite of the hermeticity rule. Verified 2026-12-16: the
+  full suite passes with `DATABASE_PATH`/`TOKEN_SECRET` empty in the
+  environment. If a smoke-test job that starts the built image is ever
+  added, the migration belongs in that job, before the server — not in the
+  shared jobs.
+- Deployment runs `pnpm db:migrate` against its volume before
+  `pnpm serve`; the containerized server (the Dockerfile `CMD`) refuses to
+  start on a schema that is behind, with the same named refusal.
 
 ## Test Plan — the pyramid split and why each level
 

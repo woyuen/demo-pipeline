@@ -56,8 +56,10 @@ the pipeline, its gates, and the security behaviors they prove are the deliverab
 
 ## Domain and security behaviors
 
-- Routes: `POST /auth/register`, `POST /auth/login`, `GET /notes/:id` (owner),
-  `DELETE /admin/users/:id` (admin). The full contract lives in the specs.
+- Routes: `POST /v1/auth/register`, `POST /v1/auth/login`, `GET /v1/notes`,
+  `POST /v1/notes`, `GET /v1/notes/:id`, `PUT /v1/notes/:id`,
+  `DELETE /v1/notes/:id` (owner), `DELETE /v1/admin/users/:id` (admin). The
+  full contract lives in the specs.
 - Passwords use a slow salted hash and never appear in responses or logs.
 - A user must never read another user's note (IDOR); a non-admin must never
   delete a user (privilege escalation). SQL is parameterized.
