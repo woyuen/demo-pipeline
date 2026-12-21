@@ -37,9 +37,18 @@ digest:
 ### One pipeline per commit state
 
 The root declares the dedup `workflow: rules`: merge-request pipelines for
-change requests, branch pipelines only for the default branch, and an open
-merge request suppressing the branch pipeline — a commit state starts at
-most one pipeline on each provider. Two tradeoffs are accepted with it:
+change requests **opened within this project**, branch pipelines only for
+the default branch, and an open merge request suppressing the branch
+pipeline — a commit state starts at most one pipeline on each provider.
+The same-project guard (restrict-fork-mr-pipelines, 2026-12-21) exists
+because the merge request pipeline runs on the shared runners whose
+~400-minute monthly budget belongs to the trunk: a fork's merge request
+starts **no pipeline at all** — it would spend the trunk's minutes for a
+change request this flow never merges (GitHub is the single merge
+authority). A fork's contribution is verified where the design already
+pays for it: the GitHub pull_request run (free on a public repository)
+and the trunk run on the ported `main`. Two tradeoffs are accepted with
+the recipe:
 
 - **A branch push without an open merge request starts no pipeline.** The
   feedback moves to the change request: open (or update) the merge request

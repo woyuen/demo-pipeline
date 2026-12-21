@@ -56,7 +56,12 @@ workflow:
   # merge-request pipeline also makes the diff base resolve, so the
   # diff-scoped gates get real baselines.
   rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    # The same-project guard (restrict-fork-mr-pipelines, 2026-12-21): a
+    # merge request from a fork starts no pipeline — the monthly
+    # shared-runner budget is dedicated to the trunk; external
+    # contributions are verified by the GitHub pull_request run (free on a
+    # public repository) and the trunk run on the ported main.
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID'
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 
 # Shared setup for every Node.js job, pulled in with `extends: .node`.
