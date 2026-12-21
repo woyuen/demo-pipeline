@@ -8,7 +8,7 @@
 # image digest".
 
 ARG NODE_BUILD_IMAGE=node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9
-ARG NODE_RUNTIME_IMAGE=gcr.io/distroless/nodejs26-debian13:nonroot@sha256:a84242e747fbb5aaaa0180c273b6f7130ca34b3300082192ef58eea96089eb3c
+ARG NODE_RUNTIME_IMAGE=gcr.io/distroless/nodejs26-debian13:nonroot@sha256:1999add58ac3e8267655ac284abb7a518edd4bc39c2d41fa77beb50844421661
 
 FROM ${NODE_BUILD_IMAGE} AS build
 WORKDIR /app
