@@ -53,6 +53,8 @@ recorded, plus the later green runs both platforms kept as their record:
 | First post-showcase pipeline, green end to end                                                                                          | **6 min 42 s**                                | GitHub pull_request run of 2026-12-16 — the same confirmation on the second adapter                                                                                                                               |
 | The fork-guard change's pull-request run, green end to end                                                                              | **6 min 06 s**                                | GitHub pull_request run of the restrict-fork-mr-pipelines branch (2026-12-21, run on commit `ab5ad11b`)                                                                                                           |
 | The fork-guard change's GitLab merge-request pipeline — **the guarded recipe's positive case**: a same-project merge request still runs | **4 min 21 s** (reported possibly cache-warm) | GitLab merge-request pipeline `3228292983` of 2026-12-21, `merge_request_event` on commit `ab5ad11b` — the first live run under the guarded rules, and it started exactly as a same-project change request should |
+| The fork-guard merge's trunk run, green end to end                                                                                      | **5 min 04 s**                                | GitLab trunk pipeline `3228388205` of 2026-12-21 on commit `bdeb9d4` (created 13:11:42, finished 13:16:54) — the first trunk run under the guarded recipe                                                         |
+| The fork-guard merge's trunk run, green end to end                                                                                      | **6 min 56 s**                                | GitHub push run `50808089746` of 2026-12-21 on the same commit — both trunks verified the guarded recipe on the same history                                                                                      |
 
 Two facts ride alongside the numbers, each with its own measurement:
 
@@ -68,13 +70,11 @@ Two facts ride alongside the numbers, each with its own measurement:
 
 ## The currency of these numbers
 
-The most recent measured pipeline runs are the four runs of 2026-12-16 and
-2026-12-21 recorded in the table: the trunk runs after the
-curate-the-showcase merge (GitLab 6 min 07 s, GitHub 6 min 42 s), and the
-restrict-fork-mr-pipelines change's pull-request runs (GitHub 6 min 06 s;
-GitLab's merge-request pipeline 4 min 21 s — the guarded recipe's positive
-case, a same-project change request still running). The 2026-12-02 regime
-measurements and the earlier green runs remain the record below. The
-pattern stays: the first real pipeline run after any change re-confirms
-that nothing functional moved, and its numbers are recorded against that
-run's date when they arrive.
+The most recent measured pipeline runs are the six runs of 2026-12-16 and
+2026-12-21 recorded in the table, closing on the fork-guard merge's trunk
+runs (GitLab 5 min 04 s, GitHub 6 min 56 s — both green on the same
+commit `bdeb9d4`, the first trunk runs under the guarded recipe). The
+2026-12-02 regime measurements and the earlier green runs remain the
+record below. The pattern stays: the first real pipeline run after any
+change re-confirms that nothing functional moved, and its numbers are
+recorded against that run's date when they arrive.
