@@ -130,7 +130,17 @@ flowchart TD
   closed (the documented fork-safety consequence: a red `docker-build`
   job on the fork, the digest and signing chains never start, the
   promotion never runs, while the analysis cluster still runs and
-  publishes its evidence). The trigger policy is one pipeline per commit
+  publishes its evidence). The posture is unchanged by the
+  restrict-fork-mr-pipelines change (2026-12-21), because the cost model
+  differs per provider: a public repository's standard-runner minutes
+  carry no quota, so a fork's pull request spends nothing — the GitLab
+  twin restricts its merge-request pipelines to same-project change
+  requests (the ~400 shared-runner minutes belong to the trunk), and the
+  asymmetry is the recorded decision. The operator abuse guard is
+  **Require approval for first-time contributors** (Settings → Actions →
+  General → Actions permissions): a first contribution from a new author
+  runs only after approval, which bounds the flood without touching the
+  posture. The trigger policy is one pipeline per commit
   state (the GitLab section's tradeoffs apply symmetrically: a branch push
   without an open pull request starts no pipeline; a `pull_request` run
   promotes under the merge-commit SHA the event carries). The runner is

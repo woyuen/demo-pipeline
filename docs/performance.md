@@ -39,18 +39,20 @@ The regime measurements are the GitLab runs the
 [pipeline-duration-optimization change](../openspec/changes/archive/2026-12-02-pipeline-duration-optimization/)
 recorded, plus the later green runs both platforms kept as their record:
 
-| Measurement                                                                               | Value                              | The run that measured it                                                                                                                                              |
-| ----------------------------------------------------------------------------------------- | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Pre-change pipeline (stage barriers serialized jobs with no data dependency between them) | ~8 minutes end to end              | GitLab, measured by the single-scanner change (2026-12-02)                                                                                                            |
-| First post-change pipeline, green from `check` to `docker-promote`                        | **6 min 05 s**                     | GitLab, the first post-change run (2026-12-02) — the critical path is `max(cheap gates, docker-build) → sbom → vex → sign → promote`                                  |
-| Cold run (caches empty, cache-fill cost included)                                         | **8 min 53 s**                     | GitLab, the duration-optimization change's first run (2026-12-02)                                                                                                     |
-| Warm run, tarball cache declared but not yet named to the helper                          | **4 min 56 s**                     | GitLab run of 2026-12-02 (the `ci/cache/tarball-cache/: no matching files` warning was the symptom)                                                                   |
-| Warm run, tarball cache active (checksums fetched fresh, tarballs served from cache)      | **5 min 06 s**                     | GitLab run of 2026-12-02 — the tarball saving is within the run-to-run variance of the same pipeline                                                                  |
-| Green pipeline wall clock (the measurement the one-hour transient window sits ~4x above)  | ~10–15 minutes plus queue variance | GitLab green run of 2026-12-09                                                                                                                                        |
-| Evidence size per pipeline                                                                | ~5 MB                              | GitHub runs of 2026-12-10                                                                                                                                             |
-| The image build alone                                                                     | 75 s locally, ~2–3 minutes in CI   | measured under the build-storage decision (under the 3-minute line the build-cache decision table draws), recorded with the duration-optimization change (2026-12-02) |
-| First post-showcase pipeline, green end to end                                            | **6 min 07 s**                     | GitLab merge-request run of 2026-12-16 — the standing measured-facts run after the curate-the-showcase change: comments and docs cost nothing functional              |
-| First post-showcase pipeline, green end to end                                            | **6 min 42 s**                     | GitHub pull_request run of 2026-12-16 — the same confirmation on the second adapter                                                                                   |
+| Measurement                                                                                                                             | Value                                         | The run that measured it                                                                                                                                                                                          |
+| --------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pre-change pipeline (stage barriers serialized jobs with no data dependency between them)                                               | ~8 minutes end to end                         | GitLab, measured by the single-scanner change (2026-12-02)                                                                                                                                                        |
+| First post-change pipeline, green from `check` to `docker-promote`                                                                      | **6 min 05 s**                                | GitLab, the first post-change run (2026-12-02) — the critical path is `max(cheap gates, docker-build) → sbom → vex → sign → promote`                                                                              |
+| Cold run (caches empty, cache-fill cost included)                                                                                       | **8 min 53 s**                                | GitLab, the duration-optimization change's first run (2026-12-02)                                                                                                                                                 |
+| Warm run, tarball cache declared but not yet named to the helper                                                                        | **4 min 56 s**                                | GitLab run of 2026-12-02 (the `ci/cache/tarball-cache/: no matching files` warning was the symptom)                                                                                                               |
+| Warm run, tarball cache active (checksums fetched fresh, tarballs served from cache)                                                    | **5 min 06 s**                                | GitLab run of 2026-12-02 — the tarball saving is within the run-to-run variance of the same pipeline                                                                                                              |
+| Green pipeline wall clock (the measurement the one-hour transient window sits ~4x above)                                                | ~10–15 minutes plus queue variance            | GitLab green run of 2026-12-09                                                                                                                                                                                    |
+| Evidence size per pipeline                                                                                                              | ~5 MB                                         | GitHub runs of 2026-12-10                                                                                                                                                                                         |
+| The image build alone                                                                                                                   | 75 s locally, ~2–3 minutes in CI              | measured under the build-storage decision (under the 3-minute line the build-cache decision table draws), recorded with the duration-optimization change (2026-12-02)                                             |
+| First post-showcase pipeline, green end to end                                                                                          | **6 min 07 s**                                | GitLab merge-request run of 2026-12-16 — the standing measured-facts run after the curate-the-showcase change: comments and docs cost nothing functional                                                          |
+| First post-showcase pipeline, green end to end                                                                                          | **6 min 42 s**                                | GitHub pull_request run of 2026-12-16 — the same confirmation on the second adapter                                                                                                                               |
+| The fork-guard change's pull-request run, green end to end                                                                              | **6 min 06 s**                                | GitHub pull_request run of the restrict-fork-mr-pipelines branch (2026-12-21, run on commit `ab5ad11b`)                                                                                                           |
+| The fork-guard change's GitLab merge-request pipeline — **the guarded recipe's positive case**: a same-project merge request still runs | **4 min 21 s** (reported possibly cache-warm) | GitLab merge-request pipeline `3228292983` of 2026-12-21, `merge_request_event` on commit `ab5ad11b` — the first live run under the guarded rules, and it started exactly as a same-project change request should |
 
 Two facts ride alongside the numbers, each with its own measurement:
 
@@ -66,13 +68,13 @@ Two facts ride alongside the numbers, each with its own measurement:
 
 ## The currency of these numbers
 
-The most recent measured pipeline runs are the two green runs of
-2026-12-16 — GitLab 6 min 07 s, GitHub 6 min 42 s, both end to end on the
-same merge request: the standing measured-facts run after the
-curate-the-showcase change, which confirms that the comment passes and the
-`docs/` pages cost nothing functional (GitLab sits inside the 6 min 05 s
-first post-change run's regime; GitHub carries its own queue and hosting
-variance). The 2026-12-02 regime measurements and the earlier green runs
-remain the record below. The pattern stays: the first real pipeline run
-after any change re-confirms that nothing functional moved, and its
-numbers are recorded against that run's date when they arrive.
+The most recent measured pipeline runs are the four runs of 2026-12-16 and
+2026-12-21 recorded in the table: the trunk runs after the
+curate-the-showcase merge (GitLab 6 min 07 s, GitHub 6 min 42 s), and the
+restrict-fork-mr-pipelines change's pull-request runs (GitHub 6 min 06 s;
+GitLab's merge-request pipeline 4 min 21 s — the guarded recipe's positive
+case, a same-project change request still running). The 2026-12-02 regime
+measurements and the earlier green runs remain the record below. The
+pattern stays: the first real pipeline run after any change re-confirms
+that nothing functional moved, and its numbers are recorded against that
+run's date when they arrive.

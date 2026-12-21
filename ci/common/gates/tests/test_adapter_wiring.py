@@ -565,23 +565,30 @@ def test_a_newer_pipeline_cancels_the_outdated_ones() -> None:
 
 
 def _workflow_rules_defects(root: dict) -> list[str]:
-    """The trigger policy (design D3 of harden-pipeline-isolation): one
-    pipeline per commit state — merge-request pipelines for change
-    requests, branch pipelines only for the default branch, and an open
-    merge request suppresses the branch pipeline. The same function judges
-    the committed root and the deliberately bad samples."""
+    """The trigger policy (design D3 of harden-pipeline-isolation, guarded
+    since the restrict-fork-mr-pipelines change): one pipeline per commit
+    state — merge-request pipelines for change requests opened within the
+    project (a fork's merge request starts no pipeline: the monthly
+    shared-runner budget stays dedicated to the trunk), branch pipelines
+    only for the default branch, and an open merge request suppresses the
+    branch pipeline. The same function judges the committed root and the
+    deliberately bad samples."""
     defects = []
     rules = (root.get("workflow") or {}).get("rules") or []
     conditions = [rule.get("if") for rule in rules]
     expected = [
-        '$CI_PIPELINE_SOURCE == "merge_request_event"',
+        (
+            '$CI_PIPELINE_SOURCE == "merge_request_event" && '
+            "$CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID"
+        ),
         "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH",
     ]
     if conditions != expected:
         defects.append(
             f"the root's workflow rules are {conditions}: the dedup recipe"
-            f" is {expected} (merge-request pipelines, default-branch branch"
-            " pipelines, an open merge request suppressing the branch pipeline)"
+            f" is {expected} (merge-request pipelines guarded to same-project"
+            " change requests, default-branch branch pipelines, an open merge"
+            " request suppressing the branch pipeline)"
         )
     return defects
 
@@ -619,6 +626,28 @@ def test_a_root_with_an_open_recipe_is_refused() -> None:
     }
     defects = _workflow_rules_defects(mutated)
     assert any("$CI_COMMIT_BRANCH" in defect for defect in defects), defects
+
+
+def test_a_root_with_an_unguarded_merge_request_recipe_is_refused() -> None:
+    """The deliberate bad sample: the pre-guard recipe — a merge-request
+    rule that starts a pipeline for any change request, a fork's included —
+    fails the check naming the missing same-project restriction. This is
+    the recipe the restrict-fork-mr-pipelines change replaced: without the
+    guard, every fork's merge request spends the shared-runner minutes the
+    trunk runs need."""
+    root = yaml.safe_load((REPO_ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8"))
+    mutated = dict(root)
+    mutated["workflow"] = {
+        **(root.get("workflow") or {}),
+        "rules": [
+            {"if": '$CI_PIPELINE_SOURCE == "merge_request_event"'},
+            {"if": "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH"},
+        ],
+    }
+    defects = _workflow_rules_defects(mutated)
+    assert any(
+        "$CI_MERGE_REQUEST_SOURCE_PROJECT_ID" in defect for defect in defects
+    ), defects
 
 
 def test_the_promotion_runs_on_the_pinned_alpine_base() -> None:
