@@ -66,6 +66,16 @@ the pipeline, its gates, and the security behaviors they prove are the deliverab
   area (`promotion`, `sast`, `gates`, `gitlab`, `github`, `cache`, …);
   a breaking change carries `!`; the body explains the why and, when a
   platform fact motivated the change, names its measurement and date.
+- Commits are signed (SSH or GPG — the procedure is in `CONTRIBUTING.md`),
+  so the identity behind every commit is verifiable by both platforms: the
+  same provenance thesis the pipeline proves for images, held for the
+  history that builds them.
+- Merge authority is single: GitHub is the only merge point (pull request,
+  squash); GitLab verifies. A GitLab merge request is verification-only —
+  never merge it, and never merge on both providers. `main` reaches GitLab
+  through the ported history (push or mirror), so the trunk runs on both
+  providers publish under one and the same history, and the published
+  `<commit SHA>` tags stay anchored to it.
 
 ## Communication
 

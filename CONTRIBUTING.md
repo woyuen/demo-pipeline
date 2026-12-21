@@ -33,9 +33,10 @@ five-minute tour of the product is [docs/quickstart.md](docs/quickstart.md).
 - **Test-first, hermetic.** No production code without a failing test; no
   network, wall-clock, or randomness dependence in tests. The bar is stated
   in full in [AGENTS.md](AGENTS.md).
-- **Commits are Conventional Commits** — `type(scope): summary in the
-  imperative` (`feat`, `fix`, `docs`, `test`, `refactor`, `chore`, `ci`,
-  `build`, `perf`). The full convention is in [AGENTS.md](AGENTS.md).
+- **Commits are Conventional Commits and signed** — `type(scope): summary
+  in the imperative` (`feat`, `fix`, `docs`, `test`, `refactor`, `chore`,
+  `ci`, `build`, `perf`), signed with SSH or GPG (the procedure below). The
+  full commit convention is in [AGENTS.md](AGENTS.md).
 - **Pins move only through the procedure.** An image digest, tool version,
   or action SHA bump is a reviewable change with its own written steps:
   [docs/pins.md](docs/pins.md). Never hand-edit a digest without them.
@@ -52,6 +53,31 @@ the promotion. On a fork your token is read-only, so the registry writes
 fail closed and the promotion never runs — that is the designed behavior,
 not a bug ([what a fork sees](docs/reading-a-run.md)). You need no
 repository secrets and no registry access to contribute.
+
+**Pull requests go to GitHub, and only GitHub.** GitHub is the single
+merge authority (squash); a GitLab merge request, when one is opened, is
+verification-only and never merged — `main` reaches GitLab through the
+ported history, so both trunk runs publish under the same history.
+
+## Sign your commits
+
+A signed history makes the identity behind every commit verifiable by both
+platforms — the same provenance thesis the pipeline proves for images,
+held for the history that builds them:
+
+```sh
+# SSH signing (or GPG if you already keep a key there)
+ssh-keygen -t ed25519 -C "<your email>" -f ~/.ssh/git-signing
+git config --global gpg.format ssh
+git config --global user.signingkey ~/.ssh/git-signing.pub
+git config --global commit.gpgsign true
+```
+
+Then register the public key as a **signing key** (not an authentication
+key) on GitHub (Settings → SSH and GPG keys, with "vigilant mode" enabled
+to show the Verified badge) and on GitLab (Preferences → SSH Keys, usage
+authentication + signing). Verify locally: `git log --show-signature -1`
+answers that every commit you push is yours.
 
 ## Reporting a problem
 
